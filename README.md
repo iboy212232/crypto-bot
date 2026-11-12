@@ -10,6 +10,8 @@ Bot do memecoinów na Solanie: papier / wyceny Jupitera / prawdziwe transakcje.
 - `ai_advisor.py` - opcjonalny doradca AI (veto/review). Działa w tle, z fallbackiem modeli i przycinaniem kontekstu.
 - `memory.py` - pamięć bota: uczy się na zamkniętych transakcjach (WARN/PATTERN, TTL, scalanie, prune).
 - `live_check.py` - preflight przed trybem LIVE. Uruchom: `python live_check.py`
+- `tools/setup.py` - kreator pierwszego uruchomienia: tryb, RPC, portfel (tylko LIVE), rozmiar pozycji. Zapisuje `.env` z chmod 600.
+- `gui/app.py` - lekki panel WWW (tylko biblioteka standardowa): pozycje, wyniki, pamięć, logi, Start/Stop. Uruchom: `python gui/app.py`
 - `LIVE.md` - instrukcja obsługi LIVE i doradcy AI.
 - `.env.example` - wszystkie zmienne środowiskowe. Skopiuj do `.env`.
 - `setup.sh` - tworzy venv i kopiuje `.env.example`.
@@ -23,11 +25,26 @@ Bot do memecoinów na Solanie: papier / wyceny Jupitera / prawdziwe transakcje.
 ## Start
 
 ```bash
-./setup.sh
-cp .env.example .env   # uzupełnij klucze
+./setup.sh                     # venv + kreator .env (tryb, RPC, portfel)
 ./venv/bin/python live_check.py
 ./venv/bin/python dex_bot.py
+./venv/bin/python gui/app.py   # panel: http://127.0.0.1:8765
 ```
+
+Kreator można uruchomić ponownie: `./venv/bin/python tools/setup.py`. Pyta o tryb, źródło RPC (publiczny albo własny URL) i - tylko dla LIVE - portfel (plik JSON albo klucz base58). Zapisuje `.env` z chmod 600 i robi kopię poprzedniego pliku.
+
+## Demo / nauka bez pieniędzy
+
+Tryb `off` (domyślny) to wirtualne konto demo: bot gra na papierze wszystkimi czterema ramionami, zapisuje transakcje i uczy się w `memory.py`. Nie potrzebuje portfela, konta ani klucza API. `DEMO_START_USD` ustawia wirtualne saldo widoczne w panelu. Tryb `quote` dokłada prawdziwe wyceny Jupitera (też bez portfela). Klucze Jupiter/GMGN są opcjonalne - poprawiają limit zapytań i jakość danych, nie są wymagane do nauki.
+
+## Panel WWW
+
+`gui/app.py` czyta pliki bota i pokazuje otwarte pozycje, ostatnie transakcje (papier i LIVE), pamięć oraz logi. Przyciski Start/Stop uruchamiają `dex_bot.py` jako proces potomny. Panel nie handluje i nie zmienia logiki bota.
+
+- Domyślnie słucha tylko `127.0.0.1` - nie wystawiaj go publicznie (może startować bota).
+- Port: `GUI_PORT` (domyślnie 8765), odświeżanie: `GUI_REFRESH_MS`.
+- Jeśli bot działa już z terminala, panel to wykryje i nie pozwoli uruchomić drugiego procesu.
+- Przycisk `Konfiguracja` zapisuje `.env` (chmod 600) i restartuje bota uruchomionego z panelu - bez terminala. Tryb live wymaga wpisania `YES` i portfela.
 
 ## Źródła danych
 

@@ -1,0 +1,956 @@
+"""
+Lekki panel WWW do bota - tylko biblioteka standardowa, zero nowych zależności.
+
+Uruchom:  python gui/app.py   ->  http://127.0.0.1:8765
+
+Panel niczego nie liczy po swojemu: czyta pliki, które bot już zapisuje
+(dex_state.json, dex_trades.csv, dex_live_trades.csv, dex_memory.json)
+i pokazuje pozycje, wyniki, pamięć oraz logi. Może też wystartować i
+zatrzymać bota jako proces potomny (przycisk Start/Stop).
+
+Świadomie NIE ma tu bazy, frameworka ani API do handlu: bot pozostaje
+jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
+"""
+import os
+import sys
+import csv
+import json
+import time
+import shlex
+import signal
+import subprocess
+import threading
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
+if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy `python gui/app.py`
+    sys.path.insert(0, ROOT)
+ENV_FILE = os.path.join(ROOT, ".env")
+
+def _load_setup_module():
+    """Wspólny zapis .env z kreatorem CLI - bez kopiowania logiki."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cryptobot_setup", os.path.join(ROOT, "tools", "setup.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+SETUP = _load_setup_module()
+HOST = os.getenv("GUI_HOST", "127.0.0.1")
+PORT = int(os.getenv("GUI_PORT", "8765"))
+REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
+
+STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
+TRADES_FILE = os.getenv("DEX_TRADES_FILE", "dex_trades.csv")
+LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
+MEMORY_FILE = os.getenv("DEX_MEMORY_STATE", "dex_memory.json")
+
+
+def config_get(key, default=""):
+    """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
+    values = SETUP.read_env(ENV_FILE)
+    value = values.get(key)
+    if value not in (None, ""):
+        return value
+    return os.getenv(key, default)
+
+# --- czytanie plików bota -------------------------------------------------
+
+def path(name):
+    return name if os.path.isabs(name) else os.path.join(ROOT, name)
+
+
+def num(x, default=0.0):
+    try:
+        v = float(x)
+        return v if v == v and abs(v) != float("inf") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def read_json(name, default):
+    """Bot pisze stan zwykłym open(...,'w'), więc trafiamy też na plik w połowie
+    zapisu. Trzy szybkie próby wystarczą - w najgorszym razie jeden pusty tick."""
+    p = path(name)
+    for _ in range(3):
+        try:
+            with open(p, encoding="utf-8") as fh:
+                return json.load(fh)
+        except FileNotFoundError:
+            return default
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    return default
+
+
+_csv_cache = {}
+
+
+def read_csv(name):
+    """Cały plik, z cache po (mtime, size) - CSV rośnie, a panel odświeża się co 3 s."""
+    p = path(name)
+    try:
+        st = os.stat(p)
+    except OSError:
+        return []
+    key = (name, st.st_mtime_ns, st.st_size)
+    rows = _csv_cache.get(key)
+    if rows is not None:
+        return rows
+    try:
+        with open(p, newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return []
+    _csv_cache.clear()
+    _csv_cache[key] = rows
+    return rows
+
+
+def ts_label(ts):
+    try:
+        return datetime.fromtimestamp(int(ts)).strftime("%m-%d %H:%M")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def paper_row(r):
+    return dict(time=ts_label(r.get("ts")), arm=r.get("arm", ""), name=r.get("name", ""),
+                pnl_pct=num(r.get("pnl_pct")), pnl_usd=num(r.get("pnl_usd")),
+                reason=r.get("reason", ""), hold_min=num(r.get("hold_min")))
+
+
+def live_row(r):
+    return dict(time=ts_label(r.get("ts")), arm=r.get("arm", ""), name=r.get("name", ""),
+                sol_in=num(r.get("sol_in")), sol_out=num(r.get("sol_out")),
+                pnl_sol=num(r.get("pnl_sol")), reason=r.get("reason", ""))
+
+
+def champion_from(rows):
+    """Reuse silnika zamiast kopiować progi championa (MIN_N/WINDOW/median)."""
+    if not rows:
+        return None
+    try:
+        import dex_bot
+    except (Exception, SystemExit):
+        return None                    # np. zły LIVE_MODE w .env - panel ma dalej działać
+    try:
+        eng = dex_bot.Engine(persist=False)
+        eng.trades = rows
+        return eng.champion()
+    except Exception:
+        return None
+
+
+def snapshot():
+    state = read_json(STATE_FILE, {}) or {}
+    positions, now = [], time.time()
+    for key, p in (state.get("pos") or {}).items():
+        entry, last = num(p.get("entry")) or num(p.get("ref")), num(p.get("last_price"))
+        pnl = (last / entry - 1) * 100 if entry > 0 and last > 0 else None
+        positions.append(dict(
+            arm=p.get("arm") or key.rsplit("|", 1)[-1],
+            name=p.get("name") or "?",
+            entry=entry, last=last or None,
+            pnl_pct=round(pnl, 2) if pnl is not None else None,
+            age_min=round((now - num(p.get("t0"))) / 60, 1) if p.get("t0") else None,
+            real=bool(p.get("real")),
+            sol_in=p.get("sol_in"),
+        ))
+    positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
+
+    paper = [paper_row(r) for r in read_csv(TRADES_FILE) if r.get("arm")]
+    live = [live_row(r) for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")]
+    pnls = [r["pnl_pct"] for r in paper]
+    total_pnl = sum(r["pnl_usd"] for r in paper)
+    demo_start = num(config_get("DEMO_START_USD", "1000"))
+    paper_sum = dict(
+        n=len(paper),
+        win=round(100 * sum(1 for x in pnls if x > 0) / len(pnls), 1) if pnls else None,
+        pnl_usd=round(total_pnl, 2),
+        equity_usd=round(demo_start + total_pnl, 2),
+        start_usd=demo_start,
+        return_pct=round(total_pnl / demo_start * 100, 2) if demo_start else None,
+        trades=paper[-50:][::-1],
+    )
+
+    mem = read_json(MEMORY_FILE, {}) or {}
+    lessons = []
+    for key, v in (mem.get("lessons") or {}).items():
+        kind, ttl = v.get("kind"), num(v.get("ttl"))
+        if kind not in ("warn", "pattern") or (ttl and ttl < now):
+            continue
+        n = int(num(v.get("n")))
+        lessons.append(dict(
+            kind=kind, key=key, n=n, shock=bool(v.get("shock")),
+            win=round(100 * num(v.get("wins")) / max(n, 1), 1),
+            avg=round(num(v.get("pnl_sum")) / max(n, 1), 1),
+            ema=round(100 * num(v.get("ema_win")), 1) if v.get("ema_win") is not None else None,
+            ttl_d=round((ttl - now) / 86400, 1) if ttl else None,
+        ))
+    lessons.sort(key=lambda x: (x["kind"] != "warn", -x["n"]))
+
+    try:
+        state_age = round(now - os.stat(path(STATE_FILE)).st_mtime)
+    except OSError:
+        state_age = None
+
+    if BOT.running():
+        status, pid, ext = "running", BOT.proc.pid, None
+    else:
+        pids = external_pids()
+        status, pid, ext = ("external", None, pids[0]) if pids else ("stopped", None, None)
+
+    mode = config_get("LIVE_MODE", "off").strip().lower()
+    rpc = config_get("SOLANA_RPC", SETUP.PUBLIC_RPC)
+    wallet_path = config_get("SOLANA_KEYPAIR_PATH", "")
+    wallet_b58 = config_get("WALLET_PRIVATE_KEY", "")
+    configured = os.path.exists(ENV_FILE)
+    config = dict(
+        configured=configured,
+        rpc_mode="public" if rpc in ("", SETUP.PUBLIC_RPC) else "custom",
+        rpc_label="publiczny" if rpc in ("", SETUP.PUBLIC_RPC) else SETUP.mask(rpc),
+        wallet=os.path.basename(wallet_path) if wallet_path else ("base58" if wallet_b58 else ""),
+        jupiter=bool(config_get("JUPITER_API_KEY", "")),
+        min_age=config_get("MIN_AGE_MIN", "10"),
+        min_liq=config_get("MIN_LIQ", "15000"),
+        scan_sec=config_get("SCAN_SEC", "150"),
+    )
+
+    return dict(
+        now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
+        trade_sol=num(config_get("TRADE_SOL", "0.05")),
+        status=status, pid=pid, ext_pid=ext,
+        state_age=state_age, champion=champion_from(paper),
+        live_net=round(num(state.get("live_net")), 6),
+        positions=positions, paper=paper_sum,
+        live=dict(trades=live[-30:][::-1]),
+        memory=lessons[:40], logs=list(BOT.logs),
+        configured=configured, config=config,
+    )
+
+# --- proces bota ----------------------------------------------------------
+
+class Bot:
+    """Panel startuje bota jako osobny proces - dokładnie to samo, co ręczne
+    `python dex_bot.py`, tylko z przechwyconym wyjściem."""
+
+    def __init__(self):
+        self.proc = None
+        self.logs = deque(maxlen=500)
+        self.lock = threading.Lock()
+
+    def command(self):
+        cmd = os.getenv("GUI_BOT_CMD", "").strip()
+        return shlex.split(cmd) if cmd else [sys.executable, path("dex_bot.py")]
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def pump(self, line):
+        self.logs.append(line)
+
+    def _reader(self, proc):
+        for line in proc.stdout:
+            self.pump(line.rstrip())
+        self.pump(f"GUI: proces zakończony (kod {proc.wait()})")
+
+    def start(self):
+        with self.lock:
+            if self.running():
+                return False, f"już działa (PID {self.proc.pid})"
+            pids = external_pids()
+            if pids:
+                return False, f"bot już działa poza panelem (PID {pids[0]})"
+            cmd = self.command()
+            try:
+                self.proc = subprocess.Popen(
+                    cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, bufsize=1, env=os.environ.copy())
+            except Exception as e:
+                return False, f"nie mogę wystartować: {e}"
+            self.pump("GUI: start " + " ".join(cmd))
+            threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+            return True, f"uruchomiony (PID {self.proc.pid})"
+
+    def stop(self):
+        with self.lock:
+            if not self.running():
+                return False, "bot nie działa z panelu"
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            return True, "zatrzymany"
+
+
+BOT = Bot()
+
+
+def external_pids():
+    """Bot uruchomiony z terminala poza panelem - żeby nie odpalić drugiego
+    procesu na tych samych plikach stanu. Linux: /proc, bez zależności."""
+    if not os.path.isdir("/proc"):
+        return []
+    me, out = os.getpid(), []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == me:
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                parts = fh.read().split(b"\0")
+        except OSError:
+            continue
+        if any(os.path.basename(p.decode(errors="ignore")) == "dex_bot.py" for p in parts if p):
+            out.append(int(entry))
+    return out
+
+
+def _positive(value, label):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None, f"{label} musi być liczbą"
+    if not (v > 0) or v != v or v == float("inf"):
+        return None, f"{label} musi być większe od zera"
+    return f"{v:g}", ""
+
+
+def save_setup(data):
+    """Zapisuje konfigurację z panelu. Zwraca (ok, komunikat, dodatki)."""
+    if not isinstance(data, dict):
+        return False, "zły format danych", {}
+
+    mode = str(data.get("mode") or "off").strip().lower()
+    if mode not in ("off", "quote", "live"):
+        return False, "nieznany tryb", {}
+
+    current = SETUP.read_env(ENV_FILE)
+    rpc_mode = str(data.get("rpc_mode") or "public")
+    warning = ""
+    if rpc_mode == "custom":
+        rpc = str(data.get("rpc_url") or "").strip() or current.get("SOLANA_RPC", "")
+        if not rpc.startswith(("http://", "https://")):
+            return False, "URL RPC musi zaczynać się od http:// lub https://", {}
+        if rpc != SETUP.PUBLIC_RPC:
+            ok, why = SETUP.valid_rpc(rpc)
+            if not ok:
+                warning = f"RPC nie odpowiedział ({why}) - zapisano mimo to"
+    else:
+        rpc = SETUP.PUBLIC_RPC
+
+    values = {
+        "LIVE_MODE": mode,
+        "LIVE_CONFIRM": "YES" if mode == "live" else "",
+        "SOLANA_RPC": rpc,
+    }
+
+    if mode == "live":
+        trade, err = _positive(data.get("trade_sol") or current.get("TRADE_SOL") or "0.05", "TRADE_SOL")
+        if err:
+            return False, err, {}
+        values["TRADE_SOL"] = trade
+    else:
+        trade, err = _positive(data.get("trade_usd") or current.get("TRADE_USD") or "10", "TRADE_USD")
+        if err:
+            return False, err, {}
+        demo, err = _positive(data.get("demo_start") or current.get("DEMO_START_USD") or "1000",
+                              "saldo demo")
+        if err:
+            return False, err, {}
+        values["TRADE_USD"] = trade
+        values["DEMO_START_USD"] = demo
+
+    wallet_pub = ""
+    if mode == "live":
+        if str(data.get("confirm") or "").strip().upper() != "YES":
+            return False, "tryb live: wpisz YES w polu potwierdzenia", {}
+        kind = str(data.get("wallet_kind") or "file")
+        value = str(data.get("wallet") or "").strip()
+        if value:
+            try:
+                wallet_pub, _ = SETUP.wallet_pubkey(kind, value)
+            except ValueError as e:
+                return False, str(e), {}
+            if kind == "file":
+                values["SOLANA_KEYPAIR_PATH"] = os.path.expanduser(value)
+                values["WALLET_PRIVATE_KEY"] = ""
+            else:
+                values["WALLET_PRIVATE_KEY"] = value
+                values["SOLANA_KEYPAIR_PATH"] = ""
+        elif not (current.get("SOLANA_KEYPAIR_PATH") or current.get("WALLET_PRIVATE_KEY")):
+            return False, "tryb live wymaga portfela (plik JSON albo klucz base58)", {}
+
+    jupiter = str(data.get("jupiter") or "").strip()
+    if jupiter:
+        values["JUPITER_API_KEY"] = jupiter
+
+    for field, env_key, label in (
+        ("min_age", "MIN_AGE_MIN", "min. wiek tokena"),
+        ("min_liq", "MIN_LIQ", "min. płynność"),
+        ("scan_sec", "SCAN_SEC", "skan co"),
+    ):
+        raw = data.get(field)
+        if raw not in (None, ""):
+            value, err = _positive(raw, label)
+            if err:
+                return False, err, {}
+            values[env_key] = value
+
+    try:
+        SETUP.write_env(values)
+    except SystemExit as e:
+        return False, str(e), {}
+
+    # Natychmiast dla panelu i dla procesu bota startowanego po tej zmianie.
+    for key, value in values.items():
+        if value == "":
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+    msg = "zapisano .env"
+    if mode == "live" and wallet_pub:
+        msg += f" · portfel {wallet_pub}"
+    if warning:
+        msg += " · " + warning
+
+    restarted = False
+    if BOT.running():
+        BOT.stop()
+        restarted, bot_msg = BOT.start()
+        msg += " · bot: " + bot_msg
+    elif external_pids():
+        msg += " · bot działa poza panelem, zrestartuj go ręcznie"
+    else:
+        msg += " · bot zatrzymany, kliknij Start"
+
+    return True, msg, {"restarted": restarted, "warning": warning, "wallet": wallet_pub}
+
+# --- HTTP ----------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "cryptobot-gui"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass                                  # polling co 3 s nie zaśmieca terminala
+
+    def _send(self, body, ctype, code=200):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, obj, code=200):
+        self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
+
+    def do_GET(self):
+        route = self.path.split("?")[0]
+        if route in ("/", "/index.html"):
+            # Pierwszy render od razu z danymi - bez mignięcia pustych kart.
+            initial = json.dumps(snapshot(), ensure_ascii=False).replace("</", "<\\/")
+            page = (HTML.replace("__REFRESH__", str(REFRESH_MS))
+                        .replace("__INITIAL_DATA__", initial))
+            self._send(page, "text/html; charset=utf-8")
+        elif route == "/api/state":
+            self._json(snapshot())
+        else:
+            self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
+
+    def do_POST(self):
+        # Custom header = prosty CSRF guard: obca strona nie wyśle go bez preflightu,
+        # a my nie odpowiadamy na OPTIONS/CORS.
+        if self.headers.get("X-GUI") != "1":
+            self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
+            return
+        if self.path == "/api/start":
+            ok, msg = BOT.start()
+        elif self.path == "/api/stop":
+            ok, msg = BOT.stop()
+        elif self.path == "/api/setup":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > 65536:
+                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                return
+            try:
+                payload = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                return
+            ok, msg, extra = save_setup(payload)
+            self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
+            return
+        else:
+            ok, msg = False, "nie ma takiej akcji"
+        self._json({"ok": ok, "msg": msg}, 200 if ok else 409)
+
+# --- strona ---------------------------------------------------------------
+
+HTML = r"""<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cryptobot</title>
+<style>
+:root{--bg:#0b0e14;--panel:#121722;--line:#1f2937;--txt:#d7dee8;--dim:#7d8aa0;
+      --pos:#3ddc84;--neg:#ff5c6c;--accent:#5b8cff}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+body{margin:0;background:var(--bg);color:var(--txt);
+     font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;
+       padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;
+       background:rgba(11,14,20,.94);backdrop-filter:blur(6px);z-index:2}
+h1{font-size:16px;margin:0;letter-spacing:.3px}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);margin:0 0 8px}
+main{padding:18px 20px 40px;max-width:1400px;margin:0 auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.card .k{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
+.card .v{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
+.card .s{font-size:11px;color:var(--dim)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        padding:12px 14px;margin-bottom:16px;overflow:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:16px}
+.grid section{margin:0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th{text-align:left;color:var(--dim);font-weight:500;font-size:10px;text-transform:uppercase;
+   letter-spacing:.06em;padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:5px 8px;border-bottom:1px solid rgba(31,41,55,.55);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.num{text-align:right}
+.pos{color:var(--pos)}.neg{color:var(--neg)}.dim{color:var(--dim)}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;
+       border:1px solid var(--line);background:#0f1420}
+.badge.live{color:var(--neg);border-color:#5c2330}
+.badge.quote{color:#ffc857;border-color:#54441c}
+.badge.off{color:var(--pos);border-color:#1e4a33}
+button{background:#1a2233;color:var(--txt);border:1px solid var(--line);border-radius:8px;
+       padding:6px 14px;font:inherit;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.danger:hover:not(:disabled){border-color:var(--neg);color:var(--neg)}
+label.chk{font-size:12px;color:var(--dim);display:inline-flex;gap:5px;align-items:center}
+#msg{font-size:12px;color:var(--dim);min-width:110px}
+pre#logs{margin:0;max-height:260px;overflow:auto;color:#aab6c8;
+         font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+         white-space:pre-wrap;word-break:break-word}
+.empty{color:var(--dim);font-size:12px;padding:8px 2px}
+button.primary{background:#1d2f57;border-color:#31508f}
+.modal{position:fixed;inset:0;background:rgba(5,8,13,.72);display:flex;align-items:flex-start;
+       justify-content:center;padding:5vh 16px;z-index:10;overflow:auto}
+.modal[hidden]{display:none}
+.modal .box{width:min(620px,96vw);background:var(--panel);border:1px solid var(--line);
+            border-radius:12px;padding:16px 18px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.field{display:grid;gap:4px;margin-bottom:10px}
+.field label{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.field input,.field select{background:#0b0f17;border:1px solid var(--line);border-radius:7px;
+                           color:var(--txt);padding:7px 9px;font:inherit;width:100%}
+.field input:focus,.field select:focus{outline:none;border-color:var(--accent)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hint{font-size:11px;color:var(--dim);margin:-2px 0 10px}
+.warn{font-size:11px;color:#ffc857;margin-bottom:10px}
+.modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+#s_msg{font-size:12px;min-height:18px;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <h1>cryptobot</h1>
+    <span id="mode" class="badge">—</span>
+    <span id="status" class="dim">…</span>
+    <span id="age" class="dim"></span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px">
+    <span id="msg"></span>
+    <button id="config">Konfiguracja</button>
+    <button id="start">Start</button>
+    <button id="stop" class="danger">Stop</button>
+    <label class="chk"><input type="checkbox" id="auto" checked> auto</label>
+  </div>
+</header>
+<div id="setup" class="modal" hidden>
+  <div class="box">
+    <h2>Konfiguracja</h2>
+    <div class="hint">Zapisuje <code>.env</code> z chmod 600 i restartuje bota uruchomionego z panelu. Klucze wpisujesz lokalnie; panel słucha tylko 127.0.0.1.</div>
+    <div class="field">
+      <label for="s_mode">Tryb pracy</label>
+      <select id="s_mode">
+        <option value="off">demo / papier - bez portfela</option>
+        <option value="quote">quote - papier + wyceny Jupitera</option>
+        <option value="live">live - prawdziwe środki</option>
+      </select>
+    </div>
+    <div class="two">
+      <div class="field">
+        <label for="s_rpc_mode">RPC</label>
+        <select id="s_rpc_mode">
+          <option value="public">publiczny</option>
+          <option value="custom">własny URL</option>
+        </select>
+      </div>
+      <div class="field" id="s_rpc_wrap" hidden>
+        <label for="s_rpc_url">URL RPC (z kluczem API)</label>
+        <input id="s_rpc_url" autocomplete="off" placeholder="https://...">
+      </div>
+    </div>
+    <div class="hint" id="s_rpc_now"></div>
+    <div class="two" id="s_paper">
+      <div class="field"><label for="s_usd">TRADE_USD / pozycja</label><input id="s_usd" type="number" min="0.01" step="any"></div>
+      <div class="field"><label for="s_demo">Saldo demo (USD)</label><input id="s_demo" type="number" min="0.01" step="any"></div>
+    </div>
+    <div id="s_live" hidden>
+      <div class="two">
+        <div class="field"><label for="s_sol">TRADE_SOL / pozycja</label><input id="s_sol" type="number" min="0.000001" step="any"></div>
+        <div class="field">
+          <label for="s_wallet_kind">Portfel</label>
+          <select id="s_wallet_kind">
+            <option value="file">plik JSON (zalecane)</option>
+            <option value="b58">klucz base58</option>
+          </select>
+        </div>
+      </div>
+      <div class="field" id="s_path_wrap"><label for="s_path">Ścieżka pliku klucza</label><input id="s_path" placeholder="~/.config/solana/id.json" autocomplete="off"></div>
+      <div class="field" id="s_b58_wrap" hidden><label for="s_b58">Klucz base58</label><input id="s_b58" type="password" autocomplete="off" placeholder="wpisz tylko przy zmianie"></div>
+      <div class="hint" id="s_wallet_hint"></div>
+      <div class="field"><label for="s_confirm">Potwierdzenie LIVE</label><input id="s_confirm" placeholder="wpisz YES" autocomplete="off"></div>
+      <div class="warn">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
+    </div>
+    <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+    <details>
+      <summary class="hint" style="cursor:pointer">Filtry bezpieczeństwa (zaawansowane)</summary>
+      <div class="two">
+        <div class="field"><label for="s_min_age">Min. wiek tokena (min)</label><input id="s_min_age" type="number" min="0.5" step="0.5"></div>
+        <div class="field"><label for="s_min_liq">Min. płynność (USD)</label><input id="s_min_liq" type="number" min="100" step="100"></div>
+      </div>
+      <div class="field"><label for="s_scan">Skan nowych pul co (s)</label><input id="s_scan" type="number" min="30" step="30"></div>
+      <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 120 s.</div>
+    </details>
+    <div class="actions">
+      <button id="s_skip">Demo bez konfiguracji</button>
+      <button id="s_close">Zamknij</button>
+      <button id="s_save" class="primary">Zapisz i zastosuj</button>
+    </div>
+    <div id="s_msg"></div>
+  </div>
+</div>
+<main>
+  <div class="cards">
+    <div class="card"><div class="k">Tryb</div><div class="v" id="c_mode">—</div><div class="s" id="c_mode_s"></div></div>
+    <div class="card"><div class="k">Otwarte pozycje</div><div class="v" id="c_open">—</div><div class="s" id="c_open_s"></div></div>
+    <div class="card"><div class="k">Champion</div><div class="v" id="c_champ">—</div><div class="s">min. 30 transakcji</div></div>
+    <div class="card"><div class="k">Demo (papier)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div></div>
+    <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
+  </div>
+
+  <section>
+    <h2>Otwarte pozycje</h2>
+    <table>
+      <thead><tr><th>Ramię</th><th>Token</th><th class="num">Wejście</th>
+      <th class="num">Ostatnia</th><th class="num">PnL</th><th class="num">Wiek</th><th>Typ</th></tr></thead>
+      <tbody id="positions"></tbody>
+    </table>
+  </section>
+
+  <div class="grid">
+    <section>
+      <h2>Ostatnie transakcje (papier)</h2>
+      <table>
+        <thead><tr><th>Czas</th><th>Ramię</th><th>Token</th><th class="num">PnL</th>
+        <th class="num">USD</th><th>Powód</th><th class="num">Czas</th></tr></thead>
+        <tbody id="paper"></tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Ostatnie transakcje (LIVE)</h2>
+      <table>
+        <thead><tr><th>Czas</th><th>Ramię</th><th>Token</th><th class="num">SOL in</th>
+        <th class="num">SOL out</th><th class="num">PnL</th><th>Powód</th></tr></thead>
+        <tbody id="live"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section>
+    <h2>Pamięć – aktywne lekcje</h2>
+    <table>
+      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
+      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
+      <tbody id="memory"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
+    <pre id="logs"></pre>
+  </section>
+</main>
+<script>window.__INITIAL__ = __INITIAL_DATA__;</script>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nstr = (x, d) => Number(x).toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d});
+const price = (x) => !x ? '—' : (x >= 1 ? nstr(x, 4) : Number(x).toPrecision(4));
+const cls = (x) => x > 0 ? 'pos' : x < 0 ? 'neg' : '';
+const pct = (x) => x === null || x === undefined ? '—' : (x > 0 ? '+' : '') + Number(x).toFixed(2) + '%';
+const empty = (cols, txt) => `<tr><td colspan="${cols}" class="empty">${txt}</td></tr>`;
+
+let lastLog = null;
+let lastState = null;
+let setupAuto = false;
+
+function setHTML(id, rows) { $(id).innerHTML = rows; }
+
+function toggleSetup() {
+  const live = $('s_mode').value === 'live';
+  $('s_live').hidden = !live;
+  $('s_paper').hidden = live;
+  $('s_rpc_wrap').hidden = $('s_rpc_mode').value !== 'custom';
+  $('s_path_wrap').hidden = $('s_wallet_kind').value !== 'file';
+  $('s_b58_wrap').hidden = $('s_wallet_kind').value !== 'b58';
+}
+
+function fillSetup(s) {
+  if (!s) return;
+  $('s_mode').value = s.mode;
+  $('s_rpc_mode').value = s.config.rpc_mode;
+  $('s_rpc_url').value = '';
+  $('s_rpc_now').textContent = 'obecnie: ' + s.config.rpc_label +
+    (s.config.rpc_mode === 'custom' ? ' · puste pole zachowuje obecny URL' : '');
+  $('s_usd').value = s.trade_usd;
+  $('s_demo').value = s.paper.start_usd;
+  $('s_sol').value = s.trade_sol;
+  $('s_path').value = '';
+  $('s_b58').value = '';
+  $('s_jup').value = '';
+  $('s_confirm').value = '';
+  $('s_min_age').value = s.config.min_age;
+  $('s_min_liq').value = s.config.min_liq;
+  $('s_scan').value = s.config.scan_sec;
+  $('s_wallet_hint').textContent = 'obecnie: ' + (s.config.wallet || 'brak portfela') +
+    (s.config.wallet ? ' · puste pole = bez zmian' : ' · live wymaga portfela');
+  $('s_skip').hidden = !!s.configured;
+  $('s_msg').textContent = '';
+  $('s_msg').className = '';
+  toggleSetup();
+}
+
+function openSetup() {
+  $('setup').hidden = false;
+  fillSetup(lastState);
+}
+
+function closeSetup() {
+  $('setup').hidden = true;
+}
+
+async function saveSetup(skip) {
+  const kind = $('s_wallet_kind').value;
+  const payload = {
+    mode: skip ? 'off' : $('s_mode').value,
+    rpc_mode: skip ? 'public' : $('s_rpc_mode').value,
+    rpc_url: skip ? '' : $('s_rpc_url').value,
+    trade_usd: skip ? 10 : $('s_usd').value,
+    trade_sol: skip ? '' : $('s_sol').value,
+    demo_start: skip ? 1000 : $('s_demo').value,
+    wallet_kind: kind,
+    wallet: skip ? '' : (kind === 'file' ? $('s_path').value : $('s_b58').value),
+    jupiter: skip ? '' : $('s_jup').value,
+    confirm: skip ? '' : $('s_confirm').value,
+    min_age: skip ? '' : $('s_min_age').value,
+    min_liq: skip ? '' : $('s_min_liq').value,
+    scan_sec: skip ? '' : $('s_scan').value,
+  };
+  $('s_msg').textContent = 'zapisuję…';
+  $('s_msg').className = 'dim';
+  try {
+    const r = await fetch('/api/setup', {
+      method: 'POST',
+      headers: {'X-GUI': '1', 'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json();
+    $('s_msg').textContent = j.msg || '';
+    $('s_msg').className = j.ok ? 'pos' : 'neg';
+    if (j.ok) {
+      $('s_b58').value = '';
+      $('s_jup').value = '';
+      $('s_confirm').value = '';
+      refresh();
+      setTimeout(closeSetup, 1200);
+    }
+  } catch (e) {
+    $('s_msg').textContent = 'brak połączenia z panelem';
+    $('s_msg').className = 'neg';
+  }
+}
+
+function render(s) {
+  lastState = s;
+  $('mode').textContent = s.mode.toUpperCase();
+  $('mode').className = 'badge ' + s.mode;
+  const live = s.status === 'running';
+  $('status').textContent = live ? `● działa (PID ${s.pid})`
+    : s.status === 'external' ? `● działa poza panelem (PID ${s.ext_pid})` : '○ zatrzymany';
+  $('status').className = live ? 'pos' : 'dim';
+  $('age').textContent = s.state_age === null ? '' :
+    `stan: ${s.state_age < 90 ? s.state_age + ' s' : s.state_age < 5400 ? Math.round(s.state_age / 60) + ' min'
+      : s.state_age < 172800 ? (s.state_age / 3600).toFixed(1) + ' h' : (s.state_age / 86400).toFixed(1) + ' d'} temu`;
+  $('start').disabled = s.status !== 'stopped';
+  $('stop').disabled = s.status !== 'running';
+
+  $('c_mode').textContent = s.mode.toUpperCase();
+  $('c_mode_s').textContent = s.mode === 'live' ? `${s.trade_sol} SOL / poz.` :
+    s.mode === 'quote' ? `papier + wyceny · $${s.trade_usd} / poz.` : `$${s.trade_usd} / poz.`;
+  $('c_open').textContent = s.positions.length;
+  const real = s.positions.filter(p => p.real).length;
+  $('c_open_s').textContent = real ? `${real} LIVE` : 'tylko papier';
+  $('c_champ').textContent = s.champion || 'brak';
+  $('c_paper').textContent = '$' + nstr(s.paper.equity_usd, 2);
+  $('c_paper').className = 'v ' + cls(s.paper.pnl_usd);
+  $('c_paper_s').textContent = s.paper.n
+    ? `${s.paper.n} transakcji · win ${s.paper.win}% · ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ (${pct(s.paper.return_pct)})`
+    : `start $${nstr(s.paper.start_usd, 0)} · brak transakcji`;
+  $('c_live').textContent = (s.live_net >= 0 ? '+' : '') + Number(s.live_net).toFixed(4);
+  $('c_live').className = 'v ' + cls(s.live_net);
+
+  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr>
+    <td>${esc(p.arm)}</td>
+    <td>${esc(p.name)}</td>
+    <td class="num">${price(p.entry)}</td>
+    <td class="num">${price(p.last)}</td>
+    <td class="num ${cls(p.pnl_pct)}">${pct(p.pnl_pct)}</td>
+    <td class="num">${p.age_min === null ? '—' : p.age_min.toFixed(0) + ' min'}</td>
+    <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
+  </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
+
+  setHTML('paper', s.paper.trades.length ? s.paper.trades.map(t => `<tr>
+    <td>${esc(t.time)}</td>
+    <td>${esc(t.arm)}</td>
+    <td>${esc(t.name)}</td>
+    <td class="num ${cls(t.pnl_pct)}">${pct(t.pnl_pct)}</td>
+    <td class="num ${cls(t.pnl_usd)}">${t.pnl_usd >= 0 ? '+' : ''}${nstr(t.pnl_usd, 2)}$</td>
+    <td>${esc(t.reason)}</td>
+    <td class="num">${t.hold_min.toFixed(0)} min</td>
+  </tr>`).join('') : empty(7, 'brak zamkniętych transakcji'));
+
+  setHTML('live', s.live.trades.length ? s.live.trades.map(t => `<tr>
+    <td>${esc(t.time)}</td>
+    <td>${esc(t.arm)}</td>
+    <td>${esc(t.name)}</td>
+    <td class="num">${t.sol_in.toFixed(4)}</td>
+    <td class="num">${t.sol_out.toFixed(4)}</td>
+    <td class="num ${cls(t.pnl_sol)}">${t.pnl_sol >= 0 ? '+' : ''}${t.pnl_sol.toFixed(4)}</td>
+    <td>${esc(t.reason)}</td>
+  </tr>`).join('') : empty(7, 'brak transakcji LIVE'));
+
+  setHTML('memory', s.memory.length ? s.memory.map(m => `<tr>
+    <td class="${m.kind === 'warn' ? 'neg' : 'pos'}">${m.kind.toUpperCase()}${m.shock ? ' (szok)' : ''}</td>
+    <td>${esc(m.key)}</td>
+    <td class="num">${m.n}</td>
+    <td class="num">${m.win.toFixed(0)}%</td>
+    <td class="num ${cls(m.avg)}">${m.avg > 0 ? '+' : ''}${m.avg.toFixed(1)}%</td>
+    <td class="num ${cls(m.ema)}">${m.ema === null ? '—' : m.ema.toFixed(0) + '%'}</td>
+    <td class="num">${m.ttl_d === null ? '—' : m.ttl_d.toFixed(0) + ' d'}</td>
+  </tr>`).join('') : empty(7, 'brak aktywnych lekcji'));
+
+  const logs = s.logs.join("\n");
+  if (logs !== lastLog) {
+    const box = $('logs');
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.textContent = logs || 'brak logów';
+    if (atBottom) box.scrollTop = box.scrollHeight;
+    lastLog = logs;
+  }
+
+  if (!s.configured && !setupAuto) {
+    setupAuto = true;
+    openSetup();
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state', {cache: 'no-store'});
+    if (!r.ok) throw new Error();
+    render(await r.json());
+  } catch (e) {
+    $('status').textContent = '● brak połączenia z panelem';
+    $('status').className = 'neg';
+  }
+}
+
+async function action(route) {
+  $('msg').textContent = '…';
+  try {
+    const r = await fetch(route, {method: 'POST', headers: {'X-GUI': '1'}});
+    const j = await r.json();
+    $('msg').textContent = j.msg || (j.ok ? 'ok' : 'błąd');
+  } catch (e) {
+    $('msg').textContent = 'brak połączenia';
+  }
+  setTimeout(() => { $('msg').textContent = ''; }, 5000);
+  refresh();
+}
+
+$('start').onclick = () => action('/api/start');
+$('stop').onclick = () => action('/api/stop');
+$('config').onclick = openSetup;
+$('s_close').onclick = closeSetup;
+$('s_save').onclick = () => saveSetup(false);
+$('s_skip').onclick = () => saveSetup(true);
+$('s_mode').onchange = toggleSetup;
+$('s_rpc_mode').onchange = toggleSetup;
+$('s_wallet_kind').onchange = toggleSetup;
+
+setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
+if (window.__INITIAL__) render(window.__INITIAL__);
+if (new URLSearchParams(location.search).has('setup')) { setupAuto = true; openSetup(); }
+refresh();
+</script>
+</body>
+</html>
+"""
+
+
+def main():
+    try:
+        srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as e:
+        raise SystemExit(f"Nie mogę otworzyć http://{HOST}:{PORT}: {e}\n"
+                         f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8766 python gui.py")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C kończy panel i bota z panelu)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        if BOT.running():
+            print("Zatrzymuję bota uruchomionego z panelu...")
+            BOT.stop()
+
+
+if __name__ == "__main__":
+    main()

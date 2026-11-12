@@ -6,11 +6,12 @@ source venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 if [ ! -f .env ]; then
-  cp .env.example .env
-  echo "Utworzono .env - uzupełnij klucze (nie commituj tego pliku)."
+  python tools/setup.py
+else
+  echo "Plik .env już istnieje - kreator pominięty (uruchom: python tools/setup.py)."
 fi
 echo
 echo "Gotowe. Aktywacja venv:  source venv/bin/activate"
-echo "Bot CEX:                 python bot.py"
 echo "Bot DEX (papier):        python dex_bot.py"
+echo "Panel WWW:               python gui/app.py"
 echo "Preflight przed LIVE:    python live_check.py"

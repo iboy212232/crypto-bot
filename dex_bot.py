@@ -75,7 +75,7 @@ FEE = 0.005                 # opłata DEX + priority fee (na stronę)
 BASE_SLIP = 0.01            # bazowy poślizg 1%
 RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 
-SCAN_SEC = float(os.getenv("SCAN_SEC", "120"))
+SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
 TICK_SEC = float(os.getenv("TICK_SEC", "30"))
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
@@ -352,7 +352,17 @@ class Engine:
         try:
             s = json.load(open(STATE_FILE))
             self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
-            for k, v in self.pos.items():          # wznów obserwację otwartych pozycji
+            for k, v in list(self.pos.items()):
+                # Po restarcie pozycja papierowa starsza niż max_min i tak by się zamknęła,
+                # ale na nieświeżej cenie - to dawało fałszywe -100% i truło pamięć.
+                # Bez danych = bez wyniku: po prostu ją pomijamy.
+                limit = ARMS.get(v.get("arm"), {}).get("max_min", 0)
+                held = (self.now() - float(v.get("t0") or 0)) / 60
+                if not v.get("real") and held >= limit:
+                    self.pos.pop(k)
+                    log.warning(f"pomijam przeterminowaną pozycję {v.get('name')} [{v.get('arm')}] "
+                                f"({held:.0f} min, limit {limit} min) - bez wyniku")
+                    continue
                 self.watch[v["pool"]] = {"p": {"pool": v["pool"]}, "safe": (True, "restored")}
         except Exception:
             pass
@@ -762,7 +772,7 @@ def main():
                 raise SystemExit(f"Za mało SOL: {bal:.4f}, potrzeba min. {TRADE_SOL + LIVE_MIN_SOL:.4f}")
     eng, src = Engine(executor=executor), LiveSource()
     eng.reconcile()
-    label = {"off": "PAPER", "quote": "QUOTE (wyceny, bez transakcji)", "live": "LIVE"}[LIVE_MODE]
+    label = {"off": "PAPER (papier)", "quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
     next_scan = next_tick = next_report = next_live = 0.0
