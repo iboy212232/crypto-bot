@@ -45,6 +45,12 @@ Tryb `off` (domyślny) to wirtualne konto demo: bot gra na papierze wszystkimi c
 - Port: `GUI_PORT` (domyślnie 8765), odświeżanie: `GUI_REFRESH_MS`.
 - Jeśli bot działa już z terminala, panel to wykryje i nie pozwoli uruchomić drugiego procesu.
 - Przycisk `Konfiguracja` zapisuje `.env` (chmod 600) i restartuje bota uruchomionego z panelu - bez terminala. Tryb live wymaga wpisania `YES` i portfela.
+- Saldo demo rezerwuje kapitał natychmiast po wejściu (otwarta pozycja zmniejsza wolne środki), a otwarte pozycje są zachowywane po restarcie bota. Opłaty DEX (FEE) są wliczone w PnL.
+
+## Dynamiczne ryzyko
+
+- Wielkość pozycji nie jest sztywna: bot liczy mnożnik ryzyka z zbiegu sygnałów (płynność, margines momentum/buy-flow, presja kupna, pamięć PATTERN, pewność AI). Zakres: `1.0` do `MAX_RISK_MULT` (domyślnie 2.5). Limit bezwzględny: `MAX_POSITION_USD` (0 = `TRADE_USD * MAX_RISK_MULT`).
+- Więcej równoległych pozycji: `MAX_OPEN_PER_ARM` (domyślnie 10), `LIVE_MAX_OPEN` (domyślnie 4), `MAX_WATCH` (domyślnie 100).
 
 ## Źródła danych
 
