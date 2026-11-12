@@ -11,6 +11,7 @@ MIN_ROWS = 100
 MIN_MINTS = 50
 MIN_TEST_ROWS = 20
 MIN_TEST_MINTS = 10
+DEFAULT_MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
 
 
 def load_frame(db_path=DEFAULT_DB):
@@ -115,7 +116,7 @@ def train(db_path=DEFAULT_DB, output_dir=None):
     if not mae < baseline:
         raise ValueError("Candidate rejected: MAE did not beat baseline. " + json.dumps(report))
 
-    output = Path(output_dir or Path(__file__).resolve().parents[1] / "models")
+    output = Path(output_dir or DEFAULT_MODEL_DIR)
     output.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     import joblib

@@ -1,12 +1,16 @@
 import argparse
-from .store import connect, DEFAULT_DB
+import json
+from .store import connect, DEFAULT_DB, shadow_metrics
 p=argparse.ArgumentParser(description="CryptoBot isolated ML research scaffold")
-p.add_argument("command",choices=["init-db","train"])
+p.add_argument("command",choices=["init-db","train","status"])
 p.add_argument("--db",default=str(DEFAULT_DB))
 p.add_argument("--output")
 a=p.parse_args()
 if a.command=="init-db":
     c=connect(a.db); c.close(); print("ML event DB ready:",a.db)
+elif a.command=="status":
+    from .shadow import readiness
+    print(json.dumps({"readiness":readiness(a.db),"shadow_metrics":shadow_metrics(a.db)},indent=2))
 else:
     from .train import train
     try:

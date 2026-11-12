@@ -114,10 +114,10 @@ SOL_MINT = "So11111111111111111111111111111111111111112"
 
 # ---------- Ramiona strategii ----------
 ARMS = {
-    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.30, trail=0.12, sl=0.12, max_min=45),
-    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.60, trail=0.20, sl=0.15, max_min=120),
-    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.25, trail=0.10, sl=0.12, max_min=90),
-    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.40, trail=0.15, sl=0.12, max_min=60),
+    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.10, trail=0.05, sl=0.10, max_min=15),
+    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.12, trail=0.06, sl=0.12, max_min=15),
+    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.08, trail=0.04, sl=0.10, max_min=15),
+    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.10, trail=0.05, sl=0.10, max_min=15),
 }
 
 def entry_signal(c, p):
@@ -612,6 +612,11 @@ class Engine:
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
+            try:
+                from ml.ml_base.shadow import on_paper_decision
+                on_paper_decision(pos["decision_id"], features)
+            except Exception as e:
+                log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
             log.warning(f"ML snapshot not recorded for {pos.get('name')}: {e}")
 
@@ -635,6 +640,9 @@ class Engine:
             reason = "liq-collapse"
         elif price <= pos["ref"] * (1 - ARMS[pos["arm"]]["sl"]):
             reason = "stop"
+        elif price >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]):
+            # TP means an actual exit once observed, not just permission to trail.
+            reason = "target"
         elif pos["peak"] >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]) and price <= pos["peak"] * (1 - ARMS[pos["arm"]]["trail"]):
             reason = "trailing"
         if reason:
@@ -681,6 +689,12 @@ class Engine:
                 label_outcome(pos["decision_id"], pct, reason)
             except Exception as e:
                 log.warning(f"ML outcome not recorded for {pos.get('name')}: {e}")
+            else:
+                try:
+                    from ml.ml_base.shadow import on_paper_outcome
+                    on_paper_outcome(pos["decision_id"])
+                except Exception as e:
+                    log.warning(f"ML candidate training was not queued: {e}")
         self.pos.pop(key, None)
         self._save()
 
@@ -838,6 +852,9 @@ class Engine:
             reason = "liq-collapse"
         elif value <= pos["sol_in"] * (1 - c["sl"]):
             reason = "stop"
+        elif value >= pos["sol_in"] * (1 + c["tp"]):
+            # Use executable Jupiter quote value for a real take-profit.
+            reason = "target"
         elif pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"]) and value <= pos["sol_peak"] * (1 - c["trail"]):
             reason = "trailing"
         if not reason:

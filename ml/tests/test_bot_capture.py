@@ -17,11 +17,13 @@ class BotCaptureTests(unittest.TestCase):
             "_source": "geckoterminal", "_flow_window": "m5",
         }
         with patch.object(dex_bot, "record_decision", return_value="decision-0") as record:
-            engine._record_ml_decision(position, pool)
+            with patch("ml.ml_base.shadow.on_paper_decision") as shadow:
+                engine._record_ml_decision(position, pool)
         self.assertEqual(position["decision_id"], "decision-0")
         features = record.call_args.args[1]
         self.assertEqual(features["liquidity_usd"], 12000)
         self.assertEqual(record.call_args.kwargs["ts"], 123.0)
+        shadow.assert_called_once_with("decision-0", features)
 
     def test_storage_failure_does_not_abort_entry_capture_call(self):
         engine = dex_bot.Engine(persist=False)
@@ -35,6 +37,20 @@ class BotCaptureTests(unittest.TestCase):
         with patch.object(dex_bot, "record_decision", side_effect=OSError("disk full")):
             engine._record_ml_decision(position, pool)
         self.assertNotIn("decision_id", position)
+
+    def test_shadow_prediction_failure_does_not_undo_recorded_decision(self):
+        engine = dex_bot.Engine(persist=False)
+        position = {"arm": "momentum_fast", "mint": "mint", "name": "token"}
+        pool = {
+            "liq": 12000, "age": 10, "pc_m5": 6, "pc_h1": 8,
+            "price": 0.00001, "buys": 9, "sells": 3,
+            "buyers": 7, "sellers": 2,
+            "_source": "geckoterminal", "_flow_window": "m5",
+        }
+        with patch.object(dex_bot, "record_decision", return_value="decision-safe"), \
+             patch("ml.ml_base.shadow.on_paper_decision", side_effect=RuntimeError("model error")):
+            engine._record_ml_decision(position, pool)
+        self.assertEqual(position["decision_id"], "decision-safe")
 
     def test_accepted_paper_entry_records_and_persists_its_decision_id(self):
         engine = dex_bot.Engine(now=lambda: 123.0, persist=False)
@@ -83,13 +99,12 @@ class BotCaptureTests(unittest.TestCase):
         }
         with patch.object(dex_bot, "memory", None), patch.object(
             dex_bot, "label_outcome"
-        ) as label:
-            engine._close_position(
-                "pool|momentum_fast", position,
-                {"price": 0.000012, "liq": 20_000}, "target", 1,
-            )
+        ) as label, patch("ml.ml_base.shadow.on_paper_outcome") as learned:
+            engine._close_position("pool|momentum_fast", position,
+                                   {"price": 0.000012, "liq": 20_000}, "target", 1)
         row = engine.trades[-1]
         label.assert_called_once_with("decision-2", row["pnl_pct"], "target")
+        learned.assert_called_once_with("decision-2")
 
     def test_live_position_is_never_labeled_as_paper(self):
         engine = dex_bot.Engine(now=lambda: 200.0, persist=False)
@@ -100,9 +115,10 @@ class BotCaptureTests(unittest.TestCase):
         }
         with patch.object(dex_bot, "memory", None), patch.object(
             dex_bot, "label_outcome"
-        ) as label:
+        ) as label, patch("ml.ml_base.shadow.on_paper_outcome") as learned:
             engine._close_position("pool|momentum_fast", position, None, "target", 1)
         label.assert_not_called()
+        learned.assert_not_called()
 
 
 if __name__ == "__main__":

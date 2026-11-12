@@ -1,5 +1,5 @@
 """SQLite event store for decision snapshots and later trade outcomes."""
-import json, sqlite3, uuid, time
+import json, math, sqlite3, uuid, time
 from pathlib import Path
 from .schema import validate_features, SCHEMA_VERSION
 
@@ -25,6 +25,16 @@ def connect(db_path=DEFAULT_DB):
     );
     CREATE INDEX IF NOT EXISTS idx_decisions_ts ON decisions(ts);
     CREATE INDEX IF NOT EXISTS idx_decisions_mint ON decisions(mint);
+    CREATE TABLE IF NOT EXISTS shadow_predictions (
+      decision_id TEXT PRIMARY KEY,
+      candidate_id TEXT NOT NULL,
+      estimated_return_pct REAL NOT NULL,
+      FOREIGN KEY(decision_id) REFERENCES decisions(decision_id)
+    );
+    CREATE TABLE IF NOT EXISTS learning_state (
+      state_key TEXT PRIMARY KEY,
+      state_value TEXT NOT NULL
+    );
     """)
     return con
 
@@ -64,5 +74,91 @@ def label_outcome(decision_id: str, net_return_pct: float, exit_reason: str,
         con.commit()
         if cur.rowcount != 1:
             raise ValueError("Unknown decision_id or outcome already labelled")
+    finally:
+        con.close()
+
+
+def record_shadow_prediction(decision_id: str, candidate_id: str,
+                             estimated_return_pct: float, db_path=DEFAULT_DB):
+    """Store one research-only candidate prediction for a captured decision."""
+    estimate = float(estimated_return_pct)
+    if not math.isfinite(estimate):
+        raise ValueError("estimated_return_pct must be finite")
+    if not candidate_id or not str(candidate_id).strip():
+        raise ValueError("candidate_id is required")
+    con = connect(db_path)
+    try:
+        if not con.execute(
+            "SELECT 1 FROM decisions WHERE decision_id=?", (decision_id,)
+        ).fetchone():
+            raise ValueError("Unknown decision_id")
+        try:
+            con.execute(
+                "INSERT INTO shadow_predictions(decision_id,candidate_id,estimated_return_pct) VALUES(?,?,?)",
+                (decision_id, str(candidate_id), estimate),
+            )
+            con.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Shadow prediction already exists for decision") from exc
+    finally:
+        con.close()
+
+
+def shadow_metrics(db_path=DEFAULT_DB):
+    """Summarize shadow estimates against outcomes once decisions are labeled."""
+    con = connect(db_path)
+    try:
+        rows = con.execute(
+            """SELECT p.candidate_id,p.estimated_return_pct,d.net_return_pct
+               FROM shadow_predictions p JOIN decisions d USING(decision_id)
+               ORDER BY p.candidate_id"""
+        ).fetchall()
+    finally:
+        con.close()
+    candidates = {}
+    for row in rows:
+        item = candidates.setdefault(row["candidate_id"], {
+            "predictions": 0, "labeled_predictions": 0, "absolute_error_sum": 0.0,
+        })
+        item["predictions"] += 1
+        if row["net_return_pct"] is not None:
+            item["labeled_predictions"] += 1
+            item["absolute_error_sum"] += abs(
+                row["estimated_return_pct"] - row["net_return_pct"]
+            )
+    for item in candidates.values():
+        count = item.pop("labeled_predictions")
+        error_sum = item.pop("absolute_error_sum")
+        item["labeled_predictions"] = count
+        item["mae"] = error_sum / count if count else None
+    labeled = [row for row in rows if row["net_return_pct"] is not None]
+    return {
+        "predictions": len(rows),
+        "labeled_predictions": len(labeled),
+        "mae": (sum(abs(r["estimated_return_pct"] - r["net_return_pct"])
+                     for r in labeled) / len(labeled)) if labeled else None,
+        "by_candidate": candidates,
+    }
+
+
+def claim_training_attempt(row_count: int, db_path=DEFAULT_DB, cadence=10) -> bool:
+    """Atomically reserve a training attempt at the initial gate and each cadence."""
+    con = connect(db_path)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT state_value FROM learning_state WHERE state_key='last_attempt_rows'"
+        ).fetchone()
+        last = int(row[0]) if row else None
+        if last is not None and row_count < last + cadence:
+            con.rollback()
+            return False
+        con.execute(
+            "INSERT INTO learning_state(state_key,state_value) VALUES('last_attempt_rows',?) "
+            "ON CONFLICT(state_key) DO UPDATE SET state_value=excluded.state_value",
+            (str(int(row_count)),),
+        )
+        con.commit()
+        return True
     finally:
         con.close()
