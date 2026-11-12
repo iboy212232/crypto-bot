@@ -113,12 +113,20 @@ ARMS = {
 
 def entry_signal(c, p):
     buys, sells = p["buys"], max(p["sells"], 1)
+    gmgn_style = p.get("sells", 0) == 0 and p.get("pc_h1", 0) == 0
     if c["kind"] == "momentum":
-        return p["pc_m5"] >= c["m5"] and p["pc_h1"] >= c["h1"] and buys > sells
+        h1_ok = True if gmgn_style else p["pc_h1"] >= c["h1"]
+        sells_ok = True if gmgn_style else buys > sells
+        return p["pc_m5"] >= c["m5"] and h1_ok and sells_ok
     if c["kind"] == "dip":
+        if gmgn_style:
+            return False
         return p["pc_h1"] >= c["h1"] and -20 < p["pc_m5"] <= c["m5"] and buys >= 0.7 * sells
     if c["kind"] == "flow":
-        return p["buyers"] >= c["buyers"] and buys / sells >= c["ratio"] and p["pc_m5"] > 0
+        buyers_min = 5 if gmgn_style else c["buyers"]
+        ratio_min = 1.2 if gmgn_style else c["ratio"]
+        ratio = buys / sells if p.get("sells", 0) > 0 else buys
+        return p["buyers"] >= buyers_min and ratio >= ratio_min and p["pc_m5"] > 0
     return False
 
 # ---------- Źródła danych ----------
@@ -188,6 +196,8 @@ class LiveSource:
         self._hard = {}                  # mint -> (ok, powód)  - cechy NIEZMIENNE
         self._soft = {}                  # mint -> (ok, powód, do_kiedy) - RugCheck z TTL
         self._gsec = {}                  # mint -> (ok, powód, do_kiedy) - GMGN security z TTL
+        self._gmgn_cache = {}            # pool -> p (dla pul GMGN, bo GeckoTerminal ich nie zna)
+        self._gmgn_last = 0.0
 
     def new_pools(self):
         # GMGN (jeśli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
@@ -195,15 +205,32 @@ class LiveSource:
         if gmgn is not None and gmgn.available():
             pools = gmgn.trenches()
             if pools:                      # GMGN może zwrócić [] przy 429 - wtedy fallback
+                for p in pools:
+                    self._gmgn_cache[p["pool"]] = dict(p)
+                self._gmgn_last = time.time()
                 return pools
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
         return [parse_pool(i) for i in (j or {}).get("data", [])]
 
     def multi(self, addrs):
+        # Odśwież cache GMGN co 30 s, żeby pule GMGN miały aktualne ceny/płynność.
+        if gmgn is not None and gmgn.available() and time.time() - self._gmgn_last > 30:
+            try:
+                for p in (gmgn.trenches() or []):
+                    self._gmgn_cache[p["pool"]] = dict(p)
+                self._gmgn_last = time.time()
+            except Exception:
+                pass
         out = []
-        for i in range(0, len(addrs), 30):
-            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(addrs[i:i+30])}", None, self.H)
+        # GeckoTerminal zna tylko swoje pule; dla GMGN używamy cache.
+        gecko = [a for a in addrs if a not in self._gmgn_cache]
+        for i in range(0, len(gecko), 30):
+            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(gecko[i:i+30])}", None, self.H)
             out += [parse_pool(x) for x in (j or {}).get("data", [])]
+        found = {p["pool"] for p in out}
+        for a in addrs:
+            if a not in found and a in self._gmgn_cache:
+                out.append(dict(self._gmgn_cache[a]))
         return out
 
     # --- bezpieczeństwo: twarde cechy batchowo, RugCheck z cache
