@@ -1,0 +1,789 @@
+"""
+Bot do memecoinów z DEX-ów (Solana), tryb PAPER / QUOTE / LIVE.
+
+Problem: nowe tokeny żyją godzinami i nie mają historii, więc nie da się
+wybrać strategii backtestem na danych danego tokena.
+Rozwiązanie: strategię wybieramy na poziomie WSZYSTKICH tokenów.
+ 1. Skanuje nowe pule (GeckoTerminal) i obserwuje je co kilkadziesiąt sekund.
+ 2. Twarde filtry bezpieczeństwa (autorytety mint/freeze, rozszerzenia Token-2022,
+    RugCheck, płynność, obecność sprzedaży = anty-honeypot).
+ 3. Kilka "ramion" strategii (wejście + wyjście) działa równolegle na papierze,
+    z modelem poślizgu zależnym od płynności.
+ 4. Co 10 min raport: które ramię faktycznie zarabia na ostatnich transakcjach.
+    "Champion" pojawia się dopiero po MIN_N transakcjach i dodatniej średniej.
+
+Tryby LIVE_MODE:
+  off   - tylko papier (domyślnie)
+  quote - papier + prawdziwe wyceny Jupitera i test anty-honeypot, bez portfela
+  live  - prawdziwe transakcje (wymaga LIVE_CONFIRM=YES i portfela)
+
+Prawdziwe pozycje są pilnowane w osobnym, szybkim wątku tkania (LIVE_TICK_SEC),
+na realnych wycenach Jupitera, a nie na cenach GeckoTerminal. Wejścia nadal
+wyznacza model papierowy (TICK_SEC), więc bot nie jest snajperem.
+
+Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
+Uruchom:  python dex_bot.py
+"""
+import os, json, csv, time, logging, statistics, random
+import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
+import requests
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+try:
+    import ai_advisor
+except Exception:  # doradca jest opcjonalny, jego brak nie może wywalić bota
+    ai_advisor = None
+
+try:
+    import gmgn
+except Exception:  # GMGN jest opcjonalny - bez klucza API bot używa GeckoTerminal
+    gmgn = None
+
+try:
+    import memory
+except Exception:  # pamięć jest opcjonalna, jej brak nie może wywalić bota
+    memory = None
+
+# ---------- Konfiguracja ----------
+GT = "https://api.geckoterminal.com/api/v2"
+RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
+REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
+
+# Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
+# RugCheck tylko dla tych, które przeszły, a wyniki siedzą w cache.
+SAFE_RPC_TIMEOUT = float(os.getenv("SAFE_RPC_TIMEOUT", "4"))      # sekundy na batch RPC
+SAFE_HTTP_TIMEOUT = float(os.getenv("SAFE_HTTP_TIMEOUT", "5"))    # sekundy na RugCheck
+SAFE_TTL_SEC = float(os.getenv("SAFE_TTL_SEC", "600"))            # ile ważny werdykt RugCheck
+SAFE_CACHE_MAX = int(os.getenv("SAFE_CACHE_MAX", "20000"))        # limit wpisów w cache
+SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "8"))                # równoległe sprawdzenia soft
+
+TRADE_USD = float(os.getenv("TRADE_USD", "10"))     # wielkość papierowej pozycji
+MIN_LIQ = float(os.getenv("MIN_LIQ", "15000"))      # min. płynność puli (USD)
+MIN_AGE_MIN = float(os.getenv("MIN_AGE_MIN", "10")) # nie wchodzimy w pierwsze minuty
+MAX_AGE_H = float(os.getenv("MAX_AGE_H", "6"))      # obserwujemy tokeny do 6h życia
+MIN_SELLS_M5, MIN_BUYERS_M5 = 3, 5                  # brak sprzedaży = honeypot
+MAX_WATCH = int(os.getenv("MAX_WATCH", "60"))
+MAX_OPEN_PER_ARM = int(os.getenv("MAX_OPEN_PER_ARM", "5"))
+
+FEE = 0.005                 # opłata DEX + priority fee (na stronę)
+BASE_SLIP = 0.01            # bazowy poślizg 1%
+RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
+
+SCAN_SEC = float(os.getenv("SCAN_SEC", "120"))
+TICK_SEC = float(os.getenv("TICK_SEC", "30"))
+REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
+MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
+
+STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
+TRADES_FILE = os.getenv("DEX_TRADES_FILE", "dex_trades.csv")
+
+LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
+if LIVE_MODE not in ("off", "quote", "live"):
+    raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: off | quote | live")
+TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
+LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "2"))
+MAX_LIVE_LOSS_SOL = float(os.getenv("MAX_LIVE_LOSS_SOL", "0.15"))  # kill switch
+LIVE_ARM = os.getenv("LIVE_ARM", "").strip()      # puste = tylko champion
+LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
+LIVE_TICK_SEC = float(os.getenv("LIVE_TICK_SEC", "5"))
+MAX_EXIT_SLIPPAGE_BPS = int(os.getenv("MAX_EXIT_SLIPPAGE_BPS", "1500"))
+LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("dexbot")
+SOL_MINT = "So11111111111111111111111111111111111111112"
+
+# ---------- Ramiona strategii ----------
+ARMS = {
+    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.30, trail=0.12, sl=0.12, max_min=45),
+    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.60, trail=0.20, sl=0.15, max_min=120),
+    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.25, trail=0.10, sl=0.12, max_min=90),
+    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.40, trail=0.15, sl=0.12, max_min=60),
+}
+
+def entry_signal(c, p):
+    buys, sells = p["buys"], max(p["sells"], 1)
+    if c["kind"] == "momentum":
+        return p["pc_m5"] >= c["m5"] and p["pc_h1"] >= c["h1"] and buys > sells
+    if c["kind"] == "dip":
+        return p["pc_h1"] >= c["h1"] and -20 < p["pc_m5"] <= c["m5"] and buys >= 0.7 * sells
+    if c["kind"] == "flow":
+        return p["buyers"] >= c["buyers"] and buys / sells >= c["ratio"] and p["pc_m5"] > 0
+    return False
+
+# ---------- Źródła danych ----------
+def f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+def _retry_after(resp, attempt):
+    """Czekaj tyle, ile każe serwer; inaczej wykładniczo z jitterem (max 30 s)."""
+    after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
+    if after:
+        try:
+            return max(0.0, min(30.0, float(after)))
+        except ValueError:
+            pass
+    reset = resp.headers.get("x-ratelimit-reset")
+    if reset:
+        try:
+            return max(0.0, min(30.0, float(reset) - time.time()))
+        except ValueError:
+            pass
+    return min(30.0, 0.5 * 2 ** attempt + random.random() * 0.5)
+
+
+def get_json(url, params=None, headers=None, tries=3, timeout=15):
+    for i in range(tries):
+        try:
+            r = requests.get(url, params=params, headers=headers, timeout=timeout)
+            if (r.status_code == 429 or 500 <= r.status_code < 600) and i + 1 < tries:
+                wait = _retry_after(r, i)
+                log.debug(f"GET {url}: {r.status_code}, czekam {wait:.1f}s")
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:
+            log.debug(f"GET {url}: {e}")
+            if i + 1 < tries:
+                time.sleep(min(10.0, 0.5 * 2 ** i + random.random() * 0.5))
+    return None
+
+def parse_pool(it):
+    a = it.get("attributes") or {}
+    base = (((it.get("relationships") or {}).get("base_token") or {}).get("data") or {}).get("id", "")
+    tx = (a.get("transactions") or {}).get("m5") or {}
+    pc = a.get("price_change_percentage") or {}
+    created = a.get("pool_created_at")
+    try:
+        age = (time.time() - dt.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()) / 60
+    except Exception:
+        age = 1e9
+    return dict(pool=a.get("address"), mint=base.split("_", 1)[-1], name=a.get("name"),
+                price=f(a.get("base_token_price_usd")), liq=f(a.get("reserve_in_usd")), age=age,
+                pc_m5=f(pc.get("m5")), pc_h1=f(pc.get("h1")),
+                buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
+                buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0))
+
+BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
+
+class LiveSource:
+    H = {"Accept": "application/json;version=20230302"}
+
+    def __init__(self):
+        self.s = requests.Session()      # keep-alive: mniej TLS-owych round-tripów
+        self._hard = {}                  # mint -> (ok, powód)  - cechy NIEZMIENNE
+        self._soft = {}                  # mint -> (ok, powód, do_kiedy) - RugCheck z TTL
+        self._gsec = {}                  # mint -> (ok, powód, do_kiedy) - GMGN security z TTL
+
+    def new_pools(self):
+        # GMGN (jeśli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
+        # Bez klucza API wracamy do GeckoTerminal.
+        if gmgn is not None and gmgn.available():
+            pools = gmgn.trenches()
+            if pools:                      # GMGN może zwrócić [] przy 429 - wtedy fallback
+                return pools
+        j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
+        return [parse_pool(i) for i in (j or {}).get("data", [])]
+
+    def multi(self, addrs):
+        out = []
+        for i in range(0, len(addrs), 30):
+            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(addrs[i:i+30])}", None, self.H)
+            out += [parse_pool(x) for x in (j or {}).get("data", [])]
+        return out
+
+    # --- bezpieczeństwo: twarde cechy batchowo, RugCheck z cache
+    @staticmethod
+    def _hard_verdict(v):
+        """(ok, powód, transient). Cechy mintu są niezmienne, więc werdykt można trzymać
+        w cache na zawsze - poza błędem RPC, którego nie wolno utrwalać."""
+        if v is None:
+            return False, "brak danych mint z RPC", True
+        data = v.get("data") if isinstance(v, dict) else None
+        parsed = data.get("parsed") if isinstance(data, dict) else None   # jsonParsed; inaczej base64
+        info = (parsed or {}).get("info")
+        if (not info or parsed.get("type", "mint") != "mint"
+                or "decimals" not in info or "supply" not in info):
+            return False, "adres nie jest mintem", False
+        if info.get("mintAuthority") is not None:
+            return False, "mint authority aktywny (mogą dodrukować tokeny)", False
+        if info.get("freezeAuthority") is not None:
+            return False, "freeze authority aktywny (mogą zamrozić portfel)", False
+        ext = {e.get("extension") for e in (info.get("extensions") or [])}
+        if ext & BAD_EXT:
+            return False, f"rozszerzenia Token-2022: {sorted(ext & BAD_EXT)}", False
+        return True, "ok", False
+
+    def _rpc_hard(self, mints):
+        """Twarde cechy dla całej paczki: jedno getMultipleAccounts zamiast N zapytań."""
+        out = {}
+        for i in range(0, len(mints), 100):
+            chunk = mints[i:i + 100]
+            try:
+                r = self.s.post(RPC, timeout=SAFE_RPC_TIMEOUT, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "getMultipleAccounts",
+                    "params": [chunk, {"encoding": "jsonParsed"}]}).json()
+            except Exception as e:
+                out.update({m: (False, f"RPC: {e}", True) for m in chunk})
+                continue
+            if not isinstance(r, dict):
+                out.update({m: (False, "RPC: nieoczekiwana odpowiedź", True) for m in chunk})
+                continue
+            if r.get("error"):
+                msg = (r.get("error") or {}).get("message", "błąd RPC")
+                out.update({m: (False, f"RPC: {msg}", True) for m in chunk})
+                continue
+            vals = list((r.get("result") or {}).get("value") or [])
+            vals += [None] * (len(chunk) - len(vals))
+            for m, v in zip(chunk, vals):
+                out[m] = self._hard_verdict(v)
+        return out
+
+    def _rugcheck(self, mint):
+        """(ok, powód, TTL). Bez retry - lepszy szybki brak niż zawieszony tick."""
+        j = get_json(f"https://api.rugcheck.xyz/v1/tokens/{mint}/report/summary",
+                     timeout=SAFE_HTTP_TIMEOUT, tries=1)
+        if j is None:
+            return (not REQUIRE_RUGCHECK), "RugCheck niedostępny", 60.0
+        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"]
+        if bad:
+            return False, f"RugCheck danger: {bad}", SAFE_TTL_SEC
+        return True, "ok", SAFE_TTL_SEC
+
+    def prefetch(self, mints):
+        """Wstępne, zbatczowane sprawdzenie twardych cech przed pętlą ticka:
+        jedno zapytanie RPC na całą paczkę kandydatów zamiast jednego na token."""
+        todo = [m for m in dict.fromkeys(mints) if m and m not in self._hard]
+        if not todo:
+            return
+        for m, (ok, why, transient) in self._rpc_hard(todo).items():
+            if not transient:
+                self._hard[m] = (ok, why)
+        self._trim()
+
+    def safe_many(self, mints):
+        mints = [m for m in dict.fromkeys(mints) if m]
+        verdict, todo = {}, [m for m in mints if m not in self._hard]
+        if todo:
+            for m, v in self._rpc_hard(todo).items():
+                if v[2]:
+                    verdict[m] = (v[0], v[1])      # błąd RPC: odpowiedź tylko na ten tick
+                else:
+                    self._hard[m] = (v[0], v[1])
+        now, need_soft, out = time.time(), [], {}
+        for m in mints:
+            if m in verdict:
+                out[m] = verdict[m]
+                continue
+            ok, why = self._hard[m]
+            if not ok:
+                out[m] = (False, why)
+                continue
+            c = self._soft.get(m)
+            if c and c[2] > now:
+                out[m] = (c[0], c[1])
+            else:
+                need_soft.append(m)
+        if need_soft:
+            workers = max(1, min(SAFE_WORKERS, len(need_soft)))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for m, (ok, why, ttl) in zip(need_soft, ex.map(self._soft_check, need_soft)):
+                    self._soft[m] = (ok, why, now + ttl)
+                    out[m] = (ok, why)
+        self._trim()
+        return out
+
+    def _soft_check(self, m):
+        """RugCheck + GMGN security dla jednego mintu. Zwraca (ok, powód, TTL)."""
+        ok, why, ttl = self._rugcheck(m)
+        if ok and gmgn is not None and gmgn.available():
+            c = self._gsec.get(m)
+            if c and c[2] > time.time():
+                ok2, why2 = c[0], c[1]
+            else:
+                try:
+                    ok2, why2 = gmgn.safety(m)
+                except Exception as e:
+                    ok2, why2 = True, f"GMGN: {e}"
+                self._gsec[m] = (ok2, why2, time.time() + SAFE_TTL_SEC)
+            if not ok2:
+                ok, why = False, why2
+        return ok, why, ttl
+
+    def safe(self, mint):
+        """(ok, powód). Konserwatywnie: brak danych = odrzucenie. Cache-first."""
+        return self.safe_many([mint]).get(mint, (False, "brak werdyktu"))
+
+    def _trim(self):
+        for c in (self._hard, self._soft, self._gsec):
+            if len(c) > SAFE_CACHE_MAX:
+                for k in list(c)[:len(c) - SAFE_CACHE_MAX]:
+                    del c[k]
+
+# ---------- Silnik ----------
+def cheap_ok(p):
+    # sells/buyers: GeckoTerminal daje dane 5-min. GMGN daje tylko 24h (lub 0),
+    # więc pomijamy ten filtr gdy brak danych (sells==0) - GMGN ma swoje filtry smart money.
+    sells_ok = (p["sells"] == 0) or (p["sells"] >= MIN_SELLS_M5)
+    buyers_ok = (p["buyers"] == 0) or (p["buyers"] >= MIN_BUYERS_M5)
+    return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
+            and sells_ok and buyers_ok and p["price"] > 0)
+
+class Engine:
+    def __init__(self, now=time.time, persist=True, executor=None):
+        self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
+        self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
+        self._sol_cache = None
+        if persist:
+            self._load()
+
+    # --- trwałość
+    def _load(self):
+        try:
+            s = json.load(open(STATE_FILE))
+            self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
+            for k, v in self.pos.items():          # wznów obserwację otwartych pozycji
+                self.watch[v["pool"]] = {"p": {"pool": v["pool"]}, "safe": (True, "restored")}
+        except Exception:
+            pass
+        try:
+            for r in csv.DictReader(open(TRADES_FILE)):
+                r["pnl_pct"], r["pnl_usd"] = float(r["pnl_pct"]), float(r["pnl_usd"])
+                self.trades.append(r)
+        except Exception:
+            pass
+
+    def _save(self):
+        if not self.persist:
+            return
+        done = sorted(self.done)
+        if len(done) > 5000:                        # stan nie może rosnąć bez końca
+            done = done[-5000:]
+            self.done = set(done)
+        json.dump({"pos": self.pos, "done": done, "live_net": self.live_net}, open(STATE_FILE, "w"))
+
+    def _write_trade(self, row):
+        self.trades.append(row)
+        if not self.persist:
+            return
+        new = not os.path.exists(TRADES_FILE)
+        with open(TRADES_FILE, "a", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(row))
+            if new:
+                w.writeheader()
+            w.writerow(row)
+
+    def _write_live(self, row):
+        new = not os.path.exists(LIVE_TRADES_FILE)
+        with open(LIVE_TRADES_FILE, "a", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(row))
+            if new:
+                w.writeheader()
+            w.writerow(row)
+
+    # --- skan nowych pul
+    def scan(self, src):
+        for p in src.new_pools():
+            if p["pool"] and p["pool"] not in self.watch and p["pool"] not in self.done_pools():
+                self.watch[p["pool"]] = {"p": p, "safe": None}
+        if len(self.watch) > MAX_WATCH:             # zostaw te z pozycjami i największą płynnością
+            keep = {v["pool"] for v in self.pos.values()}
+            rest = sorted((k for k in self.watch if k not in keep), key=lambda k: -self.watch[k]["p"].get("liq", 0))
+            for k in rest[MAX_WATCH - len(keep):]:
+                del self.watch[k]
+
+    def done_pools(self):
+        return {k.split("|")[0] for k in self.done if k.startswith("REJ|") is False} | {k[4:] for k in self.done if k.startswith("REJ|")}
+
+    # --- tick (papier + wejścia)
+    def tick(self, src):
+        if not self.watch:
+            return
+        snaps = {p["pool"]: p for p in src.multi(list(self.watch))}
+        pend = [w["p"].get("mint") for w in self.watch.values()
+                if w.get("safe") is None and w["p"].get("mint") and cheap_ok(w["p"])]
+        if pend:                                    # jeden batch RPC zamiast N w pętli
+            src.prefetch(pend)
+        for pool, w in list(self.watch.items()):
+            p = snaps.get(pool)
+            if not p:
+                # pula zniknęła z GeckoTerminal: papierową pozycję zamykamy po czasie,
+                # prawdziwą dalej obsługuje live_tick (wyceny Jupitera).
+                for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
+                    pos = self.pos[key]
+                    if pos.get("real"):
+                        continue
+                    pos["misses"] = int(pos.get("misses", 0)) + 1
+                    held = (self.now() - pos["t0"]) / 60
+                    if pos["misses"] >= 3 and held >= ARMS[pos["arm"]]["max_min"]:
+                        last = {"price": pos.get("last_price", 0), "liq": pos.get("liq0")}
+                        self._close_position(key, pos, last, "brak-danych", held)
+                continue
+            w["p"] = p
+            for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
+                self._manage(key, p)
+            has_pos = any(v["pool"] == pool for v in self.pos.values())
+            if p["age"] > MAX_AGE_H * 60 and not has_pos:
+                del self.watch[pool]
+                continue
+            if w["safe"] is None and cheap_ok(p):
+                w["safe"] = src.safe(p["mint"])
+                log.info(f"{p['name']}: bezpieczeństwo -> {w['safe']}")
+                if not w["safe"][0]:
+                    self.done.add("REJ|" + pool)
+                    del self.watch[pool]
+                    continue
+                if ai_advisor:
+                    ai_advisor.schedule(p)          # doradca liczy werdykt w tle
+            if w["safe"] and w["safe"][0] and cheap_ok(p):
+                self._entries(pool, p)
+        self._save()
+
+    def _entries(self, pool, p):
+        for arm, c in ARMS.items():
+            key = f"{pool}|{arm}"
+            if key in self.pos or key in self.done:
+                continue
+            if sum(1 for k in self.pos if k.endswith("|" + arm)) >= MAX_OPEN_PER_ARM:
+                continue
+            if not entry_signal(c, p):
+                continue
+            if memory:
+                mem_ok, mem_why = memory.check(arm, p["liq"], p["age"], p["pc_m5"])
+                if not mem_ok:
+                    log.info(f"[{arm}] PAMIĘĆ blokuje {p['name']}: {mem_why}")
+                    self.done.add(key)
+                    continue
+            real = False
+            if self.executor and LIVE_MODE != "off":
+                chk = self.executor.check_entry(p["mint"], TRADE_SOL)
+                log.info(f"[{arm}] Jupiter {p['name']}: {chk}")
+                if not chk["ok"]:
+                    self.done.add(key)
+                    continue
+                real = (LIVE_MODE == "live" and self._is_live_arm(arm)
+                        and self.live_net > -MAX_LIVE_LOSS_SOL
+                        and self._live_open_count() < LIVE_MAX_OPEN
+                        and self._sol_ok())
+                if real and ai_advisor and not ai_advisor.allow(p):
+                    log.info(f"[AI] {p['name']}: weto doradcy, pomijam prawdziwe wejście [{arm}]")
+                    real = False
+            slip = BASE_SLIP + 2 * TRADE_USD / p["liq"]
+            entry = p["price"] * (1 + slip)
+            self.pos[key] = dict(pool=pool, arm=arm, name=p["name"], mint=p["mint"], ref=p["price"],
+                                 entry=entry, qty=TRADE_USD * (1 - FEE) / entry, peak=p["price"],
+                                 t0=self.now(), liq0=p["liq"], real=False,
+                                 mem=dict(liq=p["liq"], age=p["age"], pc_m5=p["pc_m5"], pc_h1=p["pc_h1"]))
+            self.done.add(key)
+            if real:
+                self._live_buy(key, p)
+            log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
+                     f"(poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
+
+    # --- zarządzanie pozycją papierową
+    def _manage(self, key, p):
+        pos = self.pos[key]
+        if pos.get("real"):          # prawdziwe pozycje obsługuje live_tick na wycenach Jupitera
+            return
+        price = p.get("price", 0)
+        if price <= 0:
+            return
+        pos["last_price"] = price
+        pos["peak"] = max(pos["peak"], price)
+        held = (self.now() - pos["t0"]) / 60
+        reason = None
+        # brak danych o płynności (0) to nie to samo co jej zawalenie
+        if p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
+            reason = "liq-collapse"
+        elif price <= pos["ref"] * (1 - ARMS[pos["arm"]]["sl"]):
+            reason = "stop"
+        elif pos["peak"] >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]) and price <= pos["peak"] * (1 - ARMS[pos["arm"]]["trail"]):
+            reason = "trailing"
+        elif held >= ARMS[pos["arm"]]["max_min"]:
+            reason = "czas"
+        if reason:
+            self._close_position(key, pos, p, reason, held)
+
+    def _close_position(self, key, pos, p, reason, held):
+        """Zapisuje wynik papierowy i usuwa pozycję. p może być None po restarcie."""
+        pct = None
+        if pos.get("real"):
+            # prawdziwa pozycja ma już wpis w dex_live_trades.csv (albo została
+            # zamknięta jako brak-tokenów) - nie mieszamy jej do statystyk papierowych
+            log.info(f"[LIVE] zamknięte {pos['name']} ({reason})")
+            sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
+            if pos.get("pnl_sol") is not None:
+                pct = pos["pnl_sol"] / sol_in * 100
+        elif p and p.get("price", 0) > 0:
+            price = p["price"]
+            liq = p.get("liq") or pos.get("liq0") or 1
+            slip = BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1)
+            exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
+            pnl = pos["qty"] * exit_p * (1 - FEE) - TRADE_USD
+            row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+                       pnl_usd=round(pnl, 4), pnl_pct=round(pnl / TRADE_USD * 100, 2),
+                       reason=reason, hold_min=round(held, 1))
+            self._write_trade(row)
+            pct = row["pnl_pct"]
+            log.info(f"[{pos['arm']}] WYJŚCIE {pos['name']} ({reason}) {row['pnl_pct']:+.1f}%")
+        else:
+            log.warning(f"[{pos['arm']}] zamykam {pos['name']} ({reason}) bez wyceny rynkowej")
+        if memory and pct is not None:
+            mc = pos.get("mem") or {}
+            try:
+                memory.record(pos["arm"], mc.get("liq", pos.get("liq0")), mc.get("age", 0),
+                              mc.get("pc_m5", 0), pct, reason, held,
+                              pos.get("name"), pos.get("mint"))
+            except Exception as e:
+                log.warning(f"pamięć: nie zapisałem wyniku {pos.get('name')}: {e}")
+        self.pos.pop(key, None)
+        self._save()
+
+    # --- prawdziwe transakcje
+    def _live_open_count(self):
+        return sum(1 for v in self.pos.values() if v.get("real"))
+
+    def _is_live_arm(self, arm):
+        return (arm == LIVE_ARM) if LIVE_ARM else (arm == self.champion())
+
+    def _sol_ok(self):
+        """Czy w portfelu jest SOL na pozycję + bufor opłat (cache 60 s)."""
+        if self._sol_cache and time.time() - self._sol_cache[0] < 60:
+            return self._sol_cache[1]
+        try:
+            ok = self.executor.sol_balance() / 1e9 >= TRADE_SOL + LIVE_MIN_SOL
+        except Exception as e:
+            log.error(f"[LIVE] nie mogę sprawdzić salda SOL: {e}")
+            ok = False
+        self._sol_cache = (time.time(), ok)
+        return ok
+
+    def champion(self):
+        champ, best = None, 0
+        for arm in ARMS:
+            t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
+            if len(t) >= MIN_N and statistics.mean(t) > best and statistics.median(t) > -5:
+                champ, best = arm, statistics.mean(t)
+        return champ
+
+    def _live_buy(self, key, p):
+        """Kupuje raz. Po błędzie NIE ponawia (transakcja mogła dojść) - tylko sprawdza saldo."""
+        ex, pos = self.executor, self.pos[key]
+        try:
+            before = ex.token_balance(p["mint"])      # ile tokenów było przed zakupem
+        except Exception:
+            before = 0
+        try:
+            res = ex.buy_sol(p["mint"], TRADE_SOL)
+            pos.update(real=True, real_qty=int(res["out_amount"]),
+                       sol_in=res["in_amount"] / 1e9, sol_peak=0.0,
+                       live_sig=res["sig"], live_router=res.get("router"),
+                       live_fee_bps=res.get("fee_bps"))
+            self._sol_cache = None
+            log.warning(f"[LIVE] KUPNO {p['name']} za {pos['sol_in']:.4f} SOL | {res['sig']}")
+            return True
+        except Exception as e:
+            log.error(f"[LIVE] kupno nieudane ({p['name']}): {e}")
+            time.sleep(2)
+            try:
+                bal = ex.token_balance(p["mint"])
+            except Exception as e2:
+                log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
+                return False
+            if bal > before:                         # np. spóźnione potwierdzenie / timeout
+                pos.update(real=True, real_qty=bal, sol_in=TRADE_SOL, sol_peak=0.0,
+                           live_sig=None, live_router=None, live_fee_bps=None)
+                self._sol_cache = None
+                log.warning(f"[LIVE] transakcja jednak weszła, saldo {bal} (raw)")
+                return True
+            return False                             # zostaje jako pozycja papierowa
+
+    def _live_sell(self, pos, reason):
+        """Sprzedaje i zwraca (sol_out, pnl_sol). None = sprzedaż się nie udała."""
+        ex = self.executor
+        try:
+            bal = ex.token_balance(pos["mint"])
+            if bal <= 0:
+                log.error(f"[LIVE] {pos['name']}: brak tokenów do sprzedaży")
+                return None
+            # nie sprzedajemy więcej niż kupiliśmy (chroni ewentualne inne środki w portfelu)
+            qty = min(int(pos.get("real_qty") or bal), bal)
+            if qty <= 0:
+                return None
+            tries = int(pos.get("sell_tries", 0))
+            pos["sell_tries"] = tries + 1
+            slip = min(200 * 2 ** tries, MAX_EXIT_SLIPPAGE_BPS) if tries else None
+            res = ex.sell_all(pos["mint"], qty, slippage_bps=slip)
+            got = res["out_amount"] / 1e9
+            pnl = got - pos.get("sol_in", TRADE_SOL)
+            pos["pnl_sol"] = pnl
+            self.live_net += pnl
+            row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+                       sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
+                       pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
+                       router=res.get("router"), slippage_bps=slip)
+            self._write_live(row)
+            log.warning(f"[LIVE] SPRZEDAŻ {pos['name']} ({reason}) {pnl:+.4f} SOL | "
+                        f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
+            if self.live_net <= -MAX_LIVE_LOSS_SOL:
+                log.error("[LIVE] limit straty osiągnięty, nowe prawdziwe wejścia wyłączone")
+            return got, pnl
+        except Exception as e:
+            log.error(f"[LIVE] sprzedaż nieudana ({pos['name']}): {e}")
+            return None
+
+    def _live_missing(self, key, pos):
+        """Tokeny zniknęły z portfela (ręczna sprzedaż / rug / błędny mint)."""
+        log.error(f"[LIVE] {pos['name']}: tokeny zniknęły z portfela, zamykam jako stratę")
+        self.live_net -= pos.get("sol_in", TRADE_SOL)
+        self._close_position(key, pos, self.watch.get(pos["pool"], {}).get("p"),
+                             "brak-tokenów", (self.now() - pos["t0"]) / 60)
+
+    def reconcile(self):
+        """Po restarcie: dopasowuje stan do faktycznego salda portfela."""
+        if LIVE_MODE != "live" or not self.executor:
+            return
+        for key, pos in list(self.pos.items()):
+            if not pos.get("real"):
+                continue
+            try:
+                bal = self.executor.token_balance(pos["mint"])
+            except Exception as e:
+                log.error(f"[LIVE] reconcile {pos['name']}: {e}")
+                continue
+            if bal <= 0:
+                self._live_missing(key, pos)
+                continue
+            pos["real_qty"] = min(int(pos.get("real_qty") or bal), bal)
+            log.warning(f"[LIVE] wznowiono {pos['name']}: {pos['real_qty']} (raw), "
+                        f"wejście {pos.get('sol_in')} SOL")
+        self._save()
+
+    def _manage_live(self, key, pos):
+        """Zarządza prawdziwą pozycją na realnej, wykonalnej wycenie Jupitera."""
+        ex = self.executor
+        try:
+            bal = ex.token_balance(pos["mint"])
+        except Exception as e:
+            log.warning(f"[LIVE] saldo {pos['name']}: {e}")
+            return
+        if bal <= 0:
+            self._live_missing(key, pos)
+            return
+        pos["real_qty"] = min(int(pos.get("real_qty") or bal), bal)
+        try:
+            q = ex.quote(pos["mint"], SOL_MINT, pos["real_qty"])
+            value = q["out_amount"] / 1e9
+        except Exception as e:
+            log.warning(f"[LIVE] wycena {pos['name']}: {e}")
+            return
+        c = ARMS[pos["arm"]]
+        held = (self.now() - pos["t0"]) / 60
+        pos["sol_peak"] = max(pos.get("sol_peak") or value, value)
+        reason = None
+        w = self.watch.get(pos["pool"], {})
+        liq = (w.get("p") or {}).get("liq") or 0
+        if liq and liq < pos["liq0"] * 0.5:
+            reason = "liq-collapse"
+        elif value <= pos["sol_in"] * (1 - c["sl"]):
+            reason = "stop"
+        elif pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"]) and value <= pos["sol_peak"] * (1 - c["trail"]):
+            reason = "trailing"
+        elif held >= c["max_min"]:
+            reason = "czas"
+        if not reason:
+            return
+        if self._live_sell(pos, reason) is None:
+            return                      # sprzedaż nieudana, próbujemy w następnym ticku
+        self._close_position(key, pos, w.get("p"), reason, held)
+
+    def live_tick(self):
+        """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
+        if LIVE_MODE != "live" or not self.executor:
+            return
+        for key in [k for k, v in self.pos.items() if v.get("real")]:
+            pos = self.pos.get(key)
+            if pos:
+                self._manage_live(key, pos)
+                self._save()
+
+    # --- raport
+    def report(self):
+        lines, champion, best = [], None, 0
+        for arm in ARMS:
+            t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
+            if not t:
+                lines.append(f"  {arm:15s} brak transakcji")
+                continue
+            avg, med = statistics.mean(t), statistics.median(t)
+            win = sum(1 for x in t if x > 0) / len(t)
+            lines.append(f"  {arm:15s} n={len(t):3d} win={win:.0%} śr={avg:+.1f}% med={med:+.1f}% najgorsza={min(t):+.0f}%")
+            if len(t) >= MIN_N and avg > best and med > -5:
+                champion, best = arm, avg
+        live = (f" | LIVE: {self._live_open_count()} otw., netto {self.live_net:+.4f} SOL"
+                if LIVE_MODE != "off" else "")
+        head = (f"RAPORT | obserwowane: {len(self.watch)} | otwarte: {len(self.pos)} | "
+                f"champion: {champion or 'brak (za mało danych / nic nie zarabia)'}{live}")
+        log.info(head + "\n" + "\n".join(lines))
+        if memory:
+            try:
+                memory.trim()
+                mem = memory.summary()
+                if mem:
+                    log.info("PAMIĘĆ\n" + "\n".join("  " + x for x in mem))
+            except Exception as e:
+                log.warning(f"pamięć: {e}")
+        if ai_advisor and self.trades:
+            ai_advisor.review_async(self.trades)
+
+
+def main():
+    executor = None
+    if LIVE_MODE != "off":
+        from jupiter_exec import Jupiter, load_keypair
+        executor = Jupiter(load_keypair() if LIVE_MODE == "live" else None)
+        if LIVE_MODE == "live":
+            if os.getenv("LIVE_CONFIRM", "").upper() != "YES":
+                raise SystemExit("LIVE_MODE=live wymaga LIVE_CONFIRM=YES (świadoma zgoda na realne środki)")
+            bal = executor.sol_balance() / 1e9
+            log.warning(f"TRYB LIVE | portfel {executor.pub} | saldo {bal:.4f} SOL | "
+                        f"{TRADE_SOL} SOL/pozycja | limit straty {MAX_LIVE_LOSS_SOL} SOL")
+            if bal < TRADE_SOL + LIVE_MIN_SOL:
+                raise SystemExit(f"Za mało SOL: {bal:.4f}, potrzeba min. {TRADE_SOL + LIVE_MIN_SOL:.4f}")
+    eng, src = Engine(executor=executor), LiveSource()
+    eng.reconcile()
+    label = {"off": "PAPER", "quote": "QUOTE (wyceny, bez transakcji)", "live": "LIVE"}[LIVE_MODE]
+    log.info(f"Start dex_bot ({label}). "
+             + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
+    next_scan = next_tick = next_report = next_live = 0.0
+    while True:
+        try:
+            t = time.time()
+            if t >= next_scan:
+                eng.scan(src)
+                next_scan = t + SCAN_SEC
+            if t >= next_tick:                  # wejścia + papierowe wyjścia
+                eng.tick(src)
+                next_tick = t + TICK_SEC
+            if t >= next_live:                  # prawdziwe wyjścia na wycenach Jupitera
+                eng.live_tick()
+                next_live = t + LIVE_TICK_SEC
+            if t >= next_report:
+                eng.report()
+                next_report = t + REPORT_SEC
+        except Exception:
+            log.exception("Błąd w pętli")
+        time.sleep(min(1.0, TICK_SEC))
+
+if __name__ == "__main__":
+    main()

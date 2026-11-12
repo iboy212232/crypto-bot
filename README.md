@@ -1,0 +1,56 @@
+# cryptobot
+
+Bot do memecoinów na Solanie: papier / wyceny Jupitera / prawdziwe transakcje.
+
+## Pliki (co robi co)
+
+- `dex_bot.py` - główny bot (skan, strategie, pozycje, raporty). Uruchom: `python dex_bot.py`
+- `gmgn.py` - opcjonalne źródło danych GMGN (Smart Money, KOL, trenches). Bez klucza API używa GeckoTerminal.
+- `jupiter_exec.py` - egzekucja na Jupiterze V2 (wyceny, kupno, sprzedaż, saldo).
+- `ai_advisor.py` - opcjonalny doradca AI (veto/review). Działa w tle, z fallbackiem modeli i przycinaniem kontekstu.
+- `memory.py` - pamięć bota: uczy się na zamkniętych transakcjach (WARN/PATTERN, TTL, scalanie, prune).
+- `live_check.py` - preflight przed trybem LIVE. Uruchom: `python live_check.py`
+- `LIVE.md` - instrukcja obsługi LIVE i doradcy AI.
+- `.env.example` - wszystkie zmienne środowiskowe. Skopiuj do `.env`.
+- `setup.sh` - tworzy venv i kopiuje `.env.example`.
+
+## Tryby (LIVE_MODE)
+
+- `off` - tylko papier (domyślnie)
+- `quote` - papier + prawdziwe wyceny Jupitera, bez portfela
+- `live` - prawdziwe transakcje (wymaga LIVE_CONFIRM=YES i portfela)
+
+## Start
+
+```bash
+./setup.sh
+cp .env.example .env   # uzupełnij klucze
+./venv/bin/python live_check.py
+./venv/bin/python dex_bot.py
+```
+
+## Źródła danych
+
+Domyślnie GeckoTerminal. Ustaw `GMGN_API_KEY`, aby użyć GMGN (bogatsze dane: smart money, KOL, rug ratio, bundler).
+Demo key (tylko testy): `gmgn_solbscbaseethmonadtron`.
+
+## Weryfikacja bezpieczeństwa tokena
+
+Trzy warstwy, wszystkie muszą przejść:
+1. **Twarde cechy mintu** (batch RPC): mint/freeze authority, rozszerzenia Token-2022 (transfer fee, permanent delegate itd.).
+2. **RugCheck**: raport danger (np. `Low Liquidity`, `Creator history of rugged tokens`).
+3. **GMGN token/security** (gdy klucz ustawiony): honeypot, blacklist, buy/sell tax > `SAFE_MAX_TAX_PCT`, top-10 holderzy > `SAFE_MAX_TOP10`, LP spalony < `SAFE_MIN_LP_BURN`, aktywne flagi ryzyka. Sprawdzane równolegle (`SAFE_WORKERS`), wyniki w cache (`SAFE_TTL_SEC`).
+
+## Stan i logi (gitignored)
+
+- `dex_state.json` - stan pozycji
+- `dex_trades.csv` - wyniki papierowe
+- `dex_live_trades.csv` - wyniki LIVE
+- `ai_audit.jsonl`, `ai_review.md` - audyt doradcy AI
+- `dex_memory.json`, `dex_memory.jsonl` - pamięć (lekcje + surowe zdarzenia)
+
+## Pamięć i odporność
+
+- Pamięć: kubełki warunków wejścia (ramię + płynność + wiek + m5). Po `MEMORY_MIN_SAMPLES` strat kubełek dostaje WARN i blokuje podobne wejścia; po seriach wygranych dostaje PATTERN. WARN żyje 60 dni, PATTERN 90. Lekcje scalają się przy 70% podobieństwa, a PATTERN spada poniżej 30% wygranych jest usuwany.
+- Szybka adaptacja: EMA (`MEMORY_EMA_ALPHA`) waży ostatnie transakcje mocniej, więc WARN/PATTERN zapada już po `MEMORY_FAST_SAMPLES` (domyślnie 3) zamiast czekać na 8. Jedna katastrofa (`MEMORY_SHOCK_PCT`, np. rug / zawalenie płynności) daje natychmiastowy WARN na `MEMORY_SHOCK_TTL_D` dni. Gdy skuteczność EMA wróci powyżej `MEMORY_RECOVER_WIN`, blokada znika.
+- Odporność: `get_json` respektuje `Retry-After`/`x-ratelimit-reset` i używa backoffu z jitterem. Doradca AI ma fallback modeli (`AI_ADVISOR_MODEL_FALLBACKS`) i przycina kontekst (`AI_MAX_INPUT_CHARS`).

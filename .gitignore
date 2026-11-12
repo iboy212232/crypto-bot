@@ -1,0 +1,23 @@
+# sekrety
+.env
+*.json.key
+*keypair*.json
+id.json
+
+# stan bota i logi transakcji
+state.json
+dex_state.json
+dex_trades.csv
+dex_live_trades.csv
+dex_memory.json
+dex_memory.jsonl
+ai_audit.jsonl
+ai_review.md
+
+# python
+venv/
+__pycache__/
+*.pyc
+
+# systemowe
+.DS_Store
