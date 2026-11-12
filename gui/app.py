@@ -123,13 +123,15 @@ def ts_label(ts):
 
 
 def paper_row(r):
-    return dict(time=ts_label(r.get("ts")), arm=r.get("arm", ""), name=r.get("name", ""),
+    return dict(ts=num(r.get("ts")), time=ts_label(r.get("ts")),
+                arm=r.get("arm", ""), name=r.get("name", ""),
                 pnl_pct=num(r.get("pnl_pct")), pnl_usd=num(r.get("pnl_usd")),
                 reason=r.get("reason", ""), hold_min=num(r.get("hold_min")))
 
 
 def live_row(r):
-    return dict(time=ts_label(r.get("ts")), arm=r.get("arm", ""), name=r.get("name", ""),
+    return dict(ts=num(r.get("ts")), time=ts_label(r.get("ts")),
+                arm=r.get("arm", ""), name=r.get("name", ""),
                 sol_in=num(r.get("sol_in")), sol_out=num(r.get("sol_out")),
                 pnl_sol=num(r.get("pnl_sol")), reason=r.get("reason", ""))
 
@@ -169,6 +171,8 @@ def snapshot():
 
     paper = [paper_row(r) for r in read_csv(TRADES_FILE) if r.get("arm")]
     live = [live_row(r) for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")]
+    paper.sort(key=lambda trade: trade["ts"], reverse=True)
+    live.sort(key=lambda trade: trade["ts"], reverse=True)
     pnls = [r["pnl_pct"] for r in paper]
     total_pnl = sum(r["pnl_usd"] for r in paper)
     demo_start = num(config_get("DEMO_START_USD", "1000"))
@@ -187,7 +191,7 @@ def snapshot():
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         return_pct=round(total_pnl / demo_start * 100, 2) if demo_start else None,
-        trades=paper[::-1],
+        trades=paper,
     )
 
     mem = read_json(MEMORY_FILE, {}) or {}
@@ -242,7 +246,7 @@ def snapshot():
         state_age=state_age, champion=champion_from(paper),
         live_net=round(num(state.get("live_net")), 6),
         positions=positions, paper=paper_sum,
-        live=dict(trades=live[::-1]),
+        live=dict(trades=live),
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
     )
@@ -570,6 +574,10 @@ button{background:#1a2233;color:var(--txt);border:1px solid var(--line);border-r
 button:hover:not(:disabled){border-color:var(--accent)}
 button:disabled{opacity:.4;cursor:not-allowed}
 button.danger:hover:not(:disabled){border-color:var(--neg);color:var(--neg)}
+button.sort-btn{background:transparent;color:inherit;border:0;border-radius:0;padding:0;font:inherit}
+button.sort-btn:hover:not(:disabled){border-color:transparent;color:var(--txt)}
+button.sort-btn:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+.sort-mark{display:inline-block;width:1em;text-align:center;color:var(--accent)}
 label.chk{font-size:12px;color:var(--dim);display:inline-flex;gap:5px;align-items:center}
 #msg{font-size:12px;color:var(--dim);min-width:110px}
 pre#logs{margin:0;max-height:260px;overflow:auto;color:#aab6c8;
@@ -713,8 +721,15 @@ button.primary{background:#1d2f57;border-color:#31508f}
         </select>
       </h2>
       <table>
-        <thead><tr><th>Czas</th><th>Ramię</th><th>Token</th><th class="num">PnL</th>
-        <th class="num">USD</th><th>Powód</th><th class="num">Czas</th></tr></thead>
+        <thead><tr>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_pct">PnL <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_usd">USD <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="hold_min">Czas <span class="sort-mark">↕</span></button></th>
+        </tr></thead>
         <tbody id="paper"></tbody>
       </table>
     </section>
@@ -734,8 +749,15 @@ button.primary{background:#1d2f57;border-color:#31508f}
         </select>
       </h2>
       <table>
-        <thead><tr><th>Czas</th><th>Ramię</th><th>Token</th><th class="num">SOL in</th>
-        <th class="num">SOL out</th><th class="num">PnL</th><th>Powód</th></tr></thead>
+        <thead><tr>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_in">SOL in <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_out">SOL out <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="pnl_sol">PnL <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
+        </tr></thead>
         <tbody id="live"></tbody>
       </table>
     </section>
@@ -768,8 +790,44 @@ const empty = (cols, txt) => `<tr><td colspan="${cols}" class="empty">${txt}</td
 let lastLog = null;
 let lastState = null;
 let setupAuto = false;
+const tradeSort = {
+  paper: {key: 'ts', direction: -1},
+  live: {key: 'ts', direction: -1},
+};
 
 function setHTML(id, rows) { $(id).innerHTML = rows; }
+
+function sortedTrades(rows, table) {
+  const {key, direction} = tradeSort[table];
+  return rows.slice().sort((a, b) => {
+    if (typeof a[key] === 'number' && typeof b[key] === 'number') {
+      return (a[key] - b[key]) * direction;
+    }
+    return String(a[key] ?? '').localeCompare(String(b[key] ?? ''), undefined,
+      {numeric: true, sensitivity: 'base'}) * direction;
+  });
+}
+
+function chooseTradeSort(table, key) {
+  const current = tradeSort[table];
+  if (current.key === key) current.direction *= -1;
+  else {
+    current.key = key;
+    current.direction = key === 'ts' ? -1 : 1;
+  }
+  if (lastState) render(lastState);
+}
+
+function updateTradeSortHeaders() {
+  document.querySelectorAll('.sort-btn').forEach(button => {
+    const current = tradeSort[button.dataset.sortTable];
+    const active = current.key === button.dataset.sortKey;
+    button.querySelector('.sort-mark').textContent = active
+      ? (current.direction < 0 ? '▼' : '▲') : '↕';
+    button.setAttribute('aria-label', `${button.dataset.sortKey}, ${active
+      ? (current.direction < 0 ? 'descending' : 'ascending') : 'not sorted'}`);
+  });
+}
 
 function toggleSetup() {
   const live = $('s_mode').value === 'live';
@@ -898,9 +956,9 @@ function render(s) {
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
 
-  const paperTrades = s.paper.trades.filter(t =>
+  const paperTrades = sortedTrades(s.paper.trades.filter(t =>
     !$('paper_filter_arm').value || t.arm === $('paper_filter_arm').value)
-    .slice(0, $('paper_filter_time').value === 'all' ? s.paper.trades.length : Number($('paper_filter_time').value));
+    .slice(0, $('paper_filter_time').value === 'all' ? s.paper.trades.length : Number($('paper_filter_time').value)), 'paper');
   setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
@@ -911,9 +969,9 @@ function render(s) {
     <td class="num">${t.hold_min.toFixed(0)} min</td>
   </tr>`).join('') : empty(7, 'brak zamkniętych transakcji'));
 
-  const liveTrades = s.live.trades.filter(t =>
+  const liveTrades = sortedTrades(s.live.trades.filter(t =>
     !$('live_filter_arm').value || t.arm === $('live_filter_arm').value)
-    .slice(0, $('live_filter_time').value === 'all' ? s.live.trades.length : Number($('live_filter_time').value));
+    .slice(0, $('live_filter_time').value === 'all' ? s.live.trades.length : Number($('live_filter_time').value)), 'live');
   setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
@@ -947,6 +1005,7 @@ function render(s) {
     setupAuto = true;
     openSetup();
   }
+  updateTradeSortHeaders();
 }
 
 async function refresh() {
@@ -984,6 +1043,9 @@ $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
 ['paper_filter_arm', 'paper_filter_time', 'live_filter_arm', 'live_filter_time'].forEach(id => {
   $(id).onchange = () => { if (lastState) render(lastState); };
+});
+document.querySelectorAll('.sort-btn').forEach(button => {
+  button.onclick = () => chooseTradeSort(button.dataset.sortTable, button.dataset.sortKey);
 });
 
 setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
