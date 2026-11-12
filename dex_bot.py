@@ -354,16 +354,9 @@ class Engine:
             s = json.load(open(STATE_FILE))
             self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
             for k, v in list(self.pos.items()):
-                # Po restarcie pozycja papierowa starsza niż max_min i tak by się zamknęła,
-                # ale na nieświeżej cenie - to dawało fałszywe -100% i truło pamięć.
-                # Bez danych = bez wyniku: po prostu ją pomijamy.
-                limit = ARMS.get(v.get("arm"), {}).get("max_min", 0)
-                held = (self.now() - float(v.get("t0") or 0)) / 60
-                if not v.get("real") and held >= limit:
-                    self.pos.pop(k)
-                    log.warning(f"pomijam przeterminowaną pozycję {v.get('name')} [{v.get('arm')}] "
-                                f"({held:.0f} min, limit {limit} min) - bez wyniku")
-                    continue
+                # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
+                # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
+                # a brak danych nie truje pamięci (brak wyceny = brak zapisu).
                 self.watch[v["pool"]] = {"p": {"pool": v["pool"]}, "safe": (True, "restored")}
         except Exception:
             pass
@@ -573,15 +566,16 @@ class Engine:
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60
         reason = None
-        # brak danych o płynności (0) to nie to samo co jej zawalenie
-        if p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
+        # najpierw limit czasu - przeterminowana pozycja zamyka się jako "czas",
+        # a nie jako sztuczny liq-collapse po nieświeżej cenie
+        if held >= ARMS[pos["arm"]]["max_min"]:
+            reason = "czas"
+        elif p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
             reason = "liq-collapse"
         elif price <= pos["ref"] * (1 - ARMS[pos["arm"]]["sl"]):
             reason = "stop"
         elif pos["peak"] >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]) and price <= pos["peak"] * (1 - ARMS[pos["arm"]]["trail"]):
             reason = "trailing"
-        elif held >= ARMS[pos["arm"]]["max_min"]:
-            reason = "czas"
         if reason:
             self._close_position(key, pos, p, reason, held)
 
@@ -769,14 +763,14 @@ class Engine:
         reason = None
         w = self.watch.get(pos["pool"], {})
         liq = (w.get("p") or {}).get("liq") or 0
-        if liq and liq < pos["liq0"] * 0.5:
+        if held >= c["max_min"]:
+            reason = "czas"
+        elif liq and liq < pos["liq0"] * 0.5:
             reason = "liq-collapse"
         elif value <= pos["sol_in"] * (1 - c["sl"]):
             reason = "stop"
         elif pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"]) and value <= pos["sol_peak"] * (1 - c["trail"]):
             reason = "trailing"
-        elif held >= c["max_min"]:
-            reason = "czas"
         if not reason:
             return
         if self._live_sell(pos, reason) is None:

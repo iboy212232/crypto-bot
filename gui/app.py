@@ -172,11 +172,19 @@ def snapshot():
     pnls = [r["pnl_pct"] for r in paper]
     total_pnl = sum(r["pnl_usd"] for r in paper)
     demo_start = num(config_get("DEMO_START_USD", "1000"))
+    trade_usd = num(config_get("TRADE_USD", "10"))
+    # Otwarte pozycje rezerwują kapitał natychmiast - pieniądze "znikają" przy wejściu,
+    # a wracają (z PnL) dopiero po zamknięciu.
+    open_cost = sum(num(p.get("usd") or trade_usd) for p in (state.get("pos") or {}).values()
+                    if not p.get("real"))
+    cash = demo_start - open_cost + total_pnl
     paper_sum = dict(
         n=len(paper),
         win=round(100 * sum(1 for x in pnls if x > 0) / len(pnls), 1) if pnls else None,
         pnl_usd=round(total_pnl, 2),
-        equity_usd=round(demo_start + total_pnl, 2),
+        equity_usd=round(cash, 2),
+        cash_usd=round(cash, 2),
+        open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         return_pct=round(total_pnl / demo_start * 100, 2) if demo_start else None,
         trades=paper[-50:][::-1],
@@ -834,8 +842,8 @@ function render(s) {
   $('c_paper').textContent = '$' + nstr(s.paper.equity_usd, 2);
   $('c_paper').className = 'v ' + cls(s.paper.pnl_usd);
   $('c_paper_s').textContent = s.paper.n
-    ? `${s.paper.n} transakcji · win ${s.paper.win}% · ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ (${pct(s.paper.return_pct)})`
-    : `start $${nstr(s.paper.start_usd, 0)} · brak transakcji`;
+    ? `${s.paper.n} transakcji · win ${s.paper.win}% · ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ (${pct(s.paper.return_pct)}) · wolne $${nstr(s.paper.cash_usd, 2)}`
+    : `start $${nstr(s.paper.start_usd, 0)} · brak transakcji · wolne $${nstr(s.paper.cash_usd, 2)}`;
   $('c_live').textContent = (s.live_net >= 0 ? '+' : '') + Number(s.live_net).toFixed(4);
   $('c_live').className = 'v ' + cls(s.live_net);
 
