@@ -18,6 +18,7 @@ ai_review.md
 # optional ML research data/artifacts
 ml/data/
 ml/models/
+archives/
 
 # python
 venv/
