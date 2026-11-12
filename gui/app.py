@@ -705,21 +705,7 @@ button.primary{background:#1d2f57;border-color:#31508f}
 
   <div class="grid">
     <section>
-      <h2>Ostatnie transakcje (papier)
-        <select id="paper_filter_arm" class="filter" style="font-size:11px;padding:2px 6px;margin-left:8px">
-          <option value="">Wszystkie ramiona</option>
-          <option value="momentum_fast">momentum_fast</option>
-          <option value="momentum_slow">momentum_slow</option>
-          <option value="dip_after_pump">dip_after_pump</option>
-          <option value="buy_flow">buy_flow</option>
-        </select>
-        <select id="paper_filter_time" class="filter" style="font-size:11px;padding:2px 6px;margin-left:4px">
-          <option value="50">ostatnie 50</option>
-          <option value="100">ostatnie 100</option>
-          <option value="200">ostatnie 200</option>
-          <option value="all">wszystkie</option>
-        </select>
-      </h2>
+      <h2>Ostatnie transakcje (papier)</h2>
       <table>
         <thead><tr>
           <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
@@ -734,20 +720,7 @@ button.primary{background:#1d2f57;border-color:#31508f}
       </table>
     </section>
     <section>
-      <h2>Ostatnie transakcje (LIVE)
-        <select id="live_filter_arm" class="filter" style="font-size:11px;padding:2px 6px;margin-left:8px">
-          <option value="">Wszystkie ramiona</option>
-          <option value="momentum_fast">momentum_fast</option>
-          <option value="momentum_slow">momentum_slow</option>
-          <option value="dip_after_pump">dip_after_pump</option>
-          <option value="buy_flow">buy_flow</option>
-        </select>
-        <select id="live_filter_time" class="filter" style="font-size:11px;padding:2px 6px;margin-left:4px">
-          <option value="30">ostatnie 30</option>
-          <option value="100">ostatnie 100</option>
-          <option value="all">wszystkie</option>
-        </select>
-      </h2>
+      <h2>Ostatnie transakcje (LIVE)</h2>
       <table>
         <thead><tr>
           <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
@@ -956,9 +929,7 @@ function render(s) {
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
 
-  const paperTrades = sortedTrades(s.paper.trades.filter(t =>
-    !$('paper_filter_arm').value || t.arm === $('paper_filter_arm').value)
-    .slice(0, $('paper_filter_time').value === 'all' ? s.paper.trades.length : Number($('paper_filter_time').value)), 'paper');
+  const paperTrades = sortedTrades(s.paper.trades, 'paper');
   setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
@@ -969,9 +940,7 @@ function render(s) {
     <td class="num">${t.hold_min.toFixed(0)} min</td>
   </tr>`).join('') : empty(7, 'brak zamkniętych transakcji'));
 
-  const liveTrades = sortedTrades(s.live.trades.filter(t =>
-    !$('live_filter_arm').value || t.arm === $('live_filter_arm').value)
-    .slice(0, $('live_filter_time').value === 'all' ? s.live.trades.length : Number($('live_filter_time').value)), 'live');
+  const liveTrades = sortedTrades(s.live.trades, 'live');
   setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
@@ -1041,9 +1010,6 @@ $('s_skip').onclick = () => saveSetup(true);
 $('s_mode').onchange = toggleSetup;
 $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
-['paper_filter_arm', 'paper_filter_time', 'live_filter_arm', 'live_filter_time'].forEach(id => {
-  $(id).onchange = () => { if (lastState) render(lastState); };
-});
 document.querySelectorAll('.sort-btn').forEach(button => {
   button.onclick = () => chooseTradeSort(button.dataset.sortTable, button.dataset.sortKey);
 });
