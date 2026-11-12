@@ -187,7 +187,7 @@ def snapshot():
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         return_pct=round(total_pnl / demo_start * 100, 2) if demo_start else None,
-        trades=paper[-50:][::-1],
+        trades=paper[::-1],
     )
 
     mem = read_json(MEMORY_FILE, {}) or {}
@@ -242,7 +242,7 @@ def snapshot():
         state_age=state_age, champion=champion_from(paper),
         live_net=round(num(state.get("live_net")), 6),
         positions=positions, paper=paper_sum,
-        live=dict(trades=live[-30:][::-1]),
+        live=dict(trades=live[::-1]),
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
     )
@@ -697,7 +697,21 @@ button.primary{background:#1d2f57;border-color:#31508f}
 
   <div class="grid">
     <section>
-      <h2>Ostatnie transakcje (papier)</h2>
+      <h2>Ostatnie transakcje (papier)
+        <select id="paper_filter_arm" class="filter" style="font-size:11px;padding:2px 6px;margin-left:8px">
+          <option value="">Wszystkie ramiona</option>
+          <option value="momentum_fast">momentum_fast</option>
+          <option value="momentum_slow">momentum_slow</option>
+          <option value="dip_after_pump">dip_after_pump</option>
+          <option value="buy_flow">buy_flow</option>
+        </select>
+        <select id="paper_filter_time" class="filter" style="font-size:11px;padding:2px 6px;margin-left:4px">
+          <option value="50">ostatnie 50</option>
+          <option value="100">ostatnie 100</option>
+          <option value="200">ostatnie 200</option>
+          <option value="all">wszystkie</option>
+        </select>
+      </h2>
       <table>
         <thead><tr><th>Czas</th><th>Ramię</th><th>Token</th><th class="num">PnL</th>
         <th class="num">USD</th><th>Powód</th><th class="num">Czas</th></tr></thead>
@@ -705,7 +719,20 @@ button.primary{background:#1d2f57;border-color:#31508f}
       </table>
     </section>
     <section>
-      <h2>Ostatnie transakcje (LIVE)</h2>
+      <h2>Ostatnie transakcje (LIVE)
+        <select id="live_filter_arm" class="filter" style="font-size:11px;padding:2px 6px;margin-left:8px">
+          <option value="">Wszystkie ramiona</option>
+          <option value="momentum_fast">momentum_fast</option>
+          <option value="momentum_slow">momentum_slow</option>
+          <option value="dip_after_pump">dip_after_pump</option>
+          <option value="buy_flow">buy_flow</option>
+        </select>
+        <select id="live_filter_time" class="filter" style="font-size:11px;padding:2px 6px;margin-left:4px">
+          <option value="30">ostatnie 30</option>
+          <option value="100">ostatnie 100</option>
+          <option value="all">wszystkie</option>
+        </select>
+      </h2>
       <table>
         <thead><tr><th>Czas</th><th>Ramię</th><th>Token</th><th class="num">SOL in</th>
         <th class="num">SOL out</th><th class="num">PnL</th><th>Powód</th></tr></thead>
@@ -871,7 +898,10 @@ function render(s) {
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
 
-  setHTML('paper', s.paper.trades.length ? s.paper.trades.map(t => `<tr>
+  const paperTrades = s.paper.trades.filter(t =>
+    !$('paper_filter_arm').value || t.arm === $('paper_filter_arm').value)
+    .slice(0, $('paper_filter_time').value === 'all' ? s.paper.trades.length : num($('paper_filter_time').value));
+  setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
     <td>${esc(t.name)}</td>
@@ -881,7 +911,10 @@ function render(s) {
     <td class="num">${t.hold_min.toFixed(0)} min</td>
   </tr>`).join('') : empty(7, 'brak zamkniętych transakcji'));
 
-  setHTML('live', s.live.trades.length ? s.live.trades.map(t => `<tr>
+  const liveTrades = s.live.trades.filter(t =>
+    !$('live_filter_arm').value || t.arm === $('live_filter_arm').value)
+    .slice(0, $('live_filter_time').value === 'all' ? s.live.trades.length : num($('live_filter_time').value));
+  setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
     <td>${esc(t.name)}</td>
@@ -949,6 +982,9 @@ $('s_skip').onclick = () => saveSetup(true);
 $('s_mode').onchange = toggleSetup;
 $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
+['paper_filter_arm', 'paper_filter_time', 'live_filter_arm', 'live_filter_time'].forEach(id => {
+  $(id).onchange = () => { if (lastState) render(lastState); };
+});
 
 setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
 if (window.__INITIAL__) render(window.__INITIAL__);
