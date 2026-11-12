@@ -232,6 +232,7 @@ def snapshot():
         min_liq=config_get("MIN_LIQ", "15000"),
         scan_sec=config_get("SCAN_SEC", "150"),
         max_risk_mult=config_get("MAX_RISK_MULT", "2.5"),
+        max_position_usd=config_get("MAX_POSITION_USD", "0"),
     )
 
     return dict(
@@ -403,6 +404,16 @@ def save_setup(data):
     jupiter = str(data.get("jupiter") or "").strip()
     if jupiter:
         values["JUPITER_API_KEY"] = jupiter
+
+    raw = data.get("max_position")
+    if raw not in (None, ""):
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return False, "max pozycja musi być liczbą", {}
+        if v < 0 or v != v or v == float("inf"):
+            return False, "max pozycja nie może być ujemna", {}
+        values["MAX_POSITION_USD"] = f"{v:g}"
 
     for field, env_key, label in (
         ("min_age", "MIN_AGE_MIN", "min. wiek tokena"),
@@ -655,6 +666,7 @@ button.primary{background:#1d2f57;border-color:#31508f}
       </div>
       <div class="field"><label for="s_scan">Skan nowych pul co (s)</label><input id="s_scan" type="number" min="30" step="30"></div>
       <div class="field"><label for="s_risk">Max mnożnik ryzyka</label><input id="s_risk" type="number" min="1" step="0.1"></div>
+      <div class="field"><label for="s_maxpos">Max pozycja (USD, 0=auto)</label><input id="s_maxpos" type="number" min="0" step="1"></div>
       <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 150 s, mnożnik 2.5.</div>
     </details>
     <div class="actions">
@@ -759,6 +771,7 @@ function fillSetup(s) {
   $('s_min_liq').value = s.config.min_liq;
   $('s_scan').value = s.config.scan_sec;
   $('s_risk').value = s.config.max_risk_mult;
+  $('s_maxpos').value = s.config.max_position_usd;
   $('s_wallet_hint').textContent = 'obecnie: ' + (s.config.wallet || 'brak portfela') +
     (s.config.wallet ? ' · puste pole = bez zmian' : ' · live wymaga portfela');
   $('s_skip').hidden = !!s.configured;
@@ -793,6 +806,7 @@ async function saveSetup(skip) {
     min_liq: skip ? '' : $('s_min_liq').value,
     scan_sec: skip ? '' : $('s_scan').value,
     risk_mult: skip ? '' : $('s_risk').value,
+    max_position: skip ? '' : $('s_maxpos').value,
   };
   $('s_msg').textContent = 'zapisuję…';
   $('s_msg').className = 'dim';
