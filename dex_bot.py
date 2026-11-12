@@ -65,6 +65,9 @@ SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "12"))               # równoległe
 
 TRADE_USD = float(os.getenv("TRADE_USD", "10"))     # wielkość papierowej pozycji
 MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.5"))  # max mnożnik ryzyka przy wysokiej pewności
+MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
+if MAX_POSITION_USD <= 0:
+    MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
 MIN_LIQ = float(os.getenv("MIN_LIQ", "15000"))      # min. płynność puli (USD)
 MIN_AGE_MIN = float(os.getenv("MIN_AGE_MIN", "10")) # nie wchodzimy w pierwsze minuty
 MAX_AGE_H = float(os.getenv("MAX_AGE_H", "6"))      # obserwujemy tokeny do 6h życia
@@ -525,8 +528,8 @@ class Engine:
                     self.done.add(key)
                     continue
             risk_mult = self._risk_mult(arm, c, p)
-            usd = TRADE_USD * risk_mult
-            sol_target = TRADE_SOL * risk_mult
+            usd = min(TRADE_USD * risk_mult, MAX_POSITION_USD)
+            sol_target = min(TRADE_SOL * risk_mult, TRADE_SOL * MAX_RISK_MULT)
             real = False
             if self.executor and LIVE_MODE != "off":
                 chk = self.executor.check_entry(p["mint"], sol_target)
