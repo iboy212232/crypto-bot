@@ -109,6 +109,8 @@ def trenches(chain="sol", limit=40, preset=None):
             "sells": 0,
             "buyers": int(t.get("holder_count") or 0),
             "sellers": 0,
+            "_source": "gmgn",
+            "_flow_window": "24h",
             # sygnały smart money (używane przez filtry / logi)
             "_smart": int(t.get("smart_degen_count") or 0),
             "_kol": int(t.get("renowned_count") or 0),

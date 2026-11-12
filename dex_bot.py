@@ -101,6 +101,15 @@ LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("dexbot")
+
+try:
+    from ml.ml_base.features import features_from_pool
+    from ml.ml_base.store import label_outcome, record_decision
+except ImportError as e:  # ML capture is optional; it never gates trading.
+    features_from_pool = record_decision = label_outcome = None
+    ML_IMPORT_ERROR = str(e)
+else:
+    ML_IMPORT_ERROR = ""
 SOL_MINT = "So11111111111111111111111111111111111111112"
 
 # ---------- Ramiona strategii ----------
@@ -184,7 +193,8 @@ def parse_pool(it):
                 price=f(a.get("base_token_price_usd")), liq=f(a.get("reserve_in_usd")), age=age,
                 pc_m5=f(pc.get("m5")), pc_h1=f(pc.get("h1")),
                 buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
-                buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0))
+                buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
+                _source="geckoterminal", _flow_window="m5")
 
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
@@ -381,7 +391,8 @@ class Engine:
     # --- trwałość
     def _load(self):
         try:
-            s = json.load(open(STATE_FILE))
+            with open(STATE_FILE, encoding="utf-8") as fh:
+                s = json.load(fh)
             self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
             for k, v in list(self.pos.items()):
                 # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
@@ -391,9 +402,10 @@ class Engine:
         except Exception:
             pass
         try:
-            for r in csv.DictReader(open(TRADES_FILE)):
-                r["pnl_pct"], r["pnl_usd"] = float(r["pnl_pct"]), float(r["pnl_usd"])
-                self.trades.append(r)
+            with open(TRADES_FILE, newline="", encoding="utf-8") as fh:
+                for r in csv.DictReader(fh):
+                    r["pnl_pct"], r["pnl_usd"] = float(r["pnl_pct"]), float(r["pnl_usd"])
+                    self.trades.append(r)
         except Exception:
             pass
 
@@ -404,7 +416,8 @@ class Engine:
         if len(done) > 5000:                        # stan nie może rosnąć bez końca
             done = done[-5000:]
             self.done = set(done)
-        json.dump({"pos": self.pos, "done": done, "live_net": self.live_net}, open(STATE_FILE, "w"))
+        with open(STATE_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"pos": self.pos, "done": done, "live_net": self.live_net}, fh)
 
     def _write_trade(self, row):
         self.trades.append(row)
@@ -584,8 +597,23 @@ class Engine:
             self.done.add(key)
             if real:
                 self._live_buy(key, p)
+            if not self.pos[key].get("real"):
+                self._record_ml_decision(self.pos[key], p)
             log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
                      f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
+
+    def _record_ml_decision(self, pos, pool):
+        """Store decision-time features without affecting entry authorization."""
+        if not record_decision or not features_from_pool:
+            log.warning(f"ML capture disabled: {ML_IMPORT_ERROR or 'import unavailable'}")
+            return
+        try:
+            features = features_from_pool(pos["arm"], pool)
+            pos["decision_id"] = record_decision(
+                pos["mint"], features, ts=self.now()
+            )
+        except Exception as e:
+            log.warning(f"ML snapshot not recorded for {pos.get('name')}: {e}")
 
     # --- zarządzanie pozycją papierową
     def _manage(self, key, p):
@@ -648,6 +676,11 @@ class Engine:
                                     mc.get("pc_m5", 0), 30)
             except Exception as e:
                 log.warning(f"pamięć: nie zapisałem wyniku {pos.get('name')}: {e}")
+        if not pos.get("real") and pct is not None and pos.get("decision_id"):
+            try:
+                label_outcome(pos["decision_id"], pct, reason)
+            except Exception as e:
+                log.warning(f"ML outcome not recorded for {pos.get('name')}: {e}")
         self.pos.pop(key, None)
         self._save()
 

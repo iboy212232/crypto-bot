@@ -15,6 +15,10 @@ dex_memory.jsonl
 ai_audit.jsonl
 ai_review.md
 
+# optional ML research data/artifacts
+ml/data/
+ml/models/
+
 # python
 venv/
 __pycache__/

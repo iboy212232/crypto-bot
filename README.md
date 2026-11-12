@@ -9,6 +9,7 @@ Bot do memecoinów na Solanie: papier / wyceny Jupitera / prawdziwe transakcje.
 - `jupiter_exec.py` - egzekucja na Jupiterze V2 (wyceny, kupno, sprzedaż, saldo).
 - `ai_advisor.py` - opcjonalny doradca AI (veto/review). Działa w tle, z fallbackiem modeli i przycinaniem kontekstu.
 - `memory.py` - pamięć bota: uczy się na zamkniętych transakcjach (WARN/PATTERN, TTL, scalanie, prune).
+- `ml/` - opcjonalne, offline ML research: zapis cech paper-entry, etykiety po zamknięciu, chronologiczny trening kandydatów. Modele nie wpływają na handel; instrukcja: `ml/README.md`.
 - `live_check.py` - preflight przed trybem LIVE. Uruchom: `python live_check.py`
 - `tools/setup.py` - kreator pierwszego uruchomienia: tryb, RPC, portfel (tylko LIVE), rozmiar pozycji. Zapisuje `.env` z chmod 600.
 - `gui/app.py` - lekki panel WWW (tylko biblioteka standardowa): pozycje, wyniki, pamięć, logi, Start/Stop. Uruchom: `python gui/app.py`
