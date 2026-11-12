@@ -900,7 +900,7 @@ function render(s) {
 
   const paperTrades = s.paper.trades.filter(t =>
     !$('paper_filter_arm').value || t.arm === $('paper_filter_arm').value)
-    .slice(0, $('paper_filter_time').value === 'all' ? s.paper.trades.length : num($('paper_filter_time').value));
+    .slice(0, $('paper_filter_time').value === 'all' ? s.paper.trades.length : Number($('paper_filter_time').value));
   setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
@@ -913,7 +913,7 @@ function render(s) {
 
   const liveTrades = s.live.trades.filter(t =>
     !$('live_filter_arm').value || t.arm === $('live_filter_arm').value)
-    .slice(0, $('live_filter_time').value === 'all' ? s.live.trades.length : num($('live_filter_time').value));
+    .slice(0, $('live_filter_time').value === 'all' ? s.live.trades.length : Number($('live_filter_time').value));
   setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td>${esc(t.arm)}</td>
