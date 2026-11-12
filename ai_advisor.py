@@ -250,6 +250,28 @@ def allow(p):
     return FAIL_MODE != "closed"
 
 
+def confidence(mint):
+    """Zwraca confidence (0..1) z cache werdyktu albo None, jeśli brak werdyktu."""
+    if not _enabled() or MODE != "veto" or not mint:
+        return None
+    now = time.time()
+    with _lock:
+        item = _verdicts.get(mint)
+        if item is None:
+            pend = _pending.get(mint)
+            if pend and pend[1].done():
+                verdict = pend[1].result()
+                _verdicts[mint] = (now, verdict)
+                _pending.pop(mint, None)
+                item = _verdicts[mint]
+        if item and now - item[0] < VERDICT_TTL and item[1] is not None:
+            try:
+                return float(item[1].get("confidence"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 def review_async(trades):
     """W trybie review: analiza ostatnich transakcji w tle, wynik do ai_review.md."""
     global _last_review

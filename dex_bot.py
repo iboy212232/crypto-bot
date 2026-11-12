@@ -61,15 +61,16 @@ SAFE_RPC_TIMEOUT = float(os.getenv("SAFE_RPC_TIMEOUT", "4"))      # sekundy na b
 SAFE_HTTP_TIMEOUT = float(os.getenv("SAFE_HTTP_TIMEOUT", "5"))    # sekundy na RugCheck
 SAFE_TTL_SEC = float(os.getenv("SAFE_TTL_SEC", "600"))            # ile ważny werdykt RugCheck
 SAFE_CACHE_MAX = int(os.getenv("SAFE_CACHE_MAX", "20000"))        # limit wpisów w cache
-SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "8"))                # równoległe sprawdzenia soft
+SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "12"))               # równoległe sprawdzenia soft
 
 TRADE_USD = float(os.getenv("TRADE_USD", "10"))     # wielkość papierowej pozycji
+MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.5"))  # max mnożnik ryzyka przy wysokiej pewności
 MIN_LIQ = float(os.getenv("MIN_LIQ", "15000"))      # min. płynność puli (USD)
 MIN_AGE_MIN = float(os.getenv("MIN_AGE_MIN", "10")) # nie wchodzimy w pierwsze minuty
 MAX_AGE_H = float(os.getenv("MAX_AGE_H", "6"))      # obserwujemy tokeny do 6h życia
 MIN_SELLS_M5, MIN_BUYERS_M5 = 3, 5                  # brak sprzedaży = honeypot
-MAX_WATCH = int(os.getenv("MAX_WATCH", "60"))
-MAX_OPEN_PER_ARM = int(os.getenv("MAX_OPEN_PER_ARM", "5"))
+MAX_WATCH = int(os.getenv("MAX_WATCH", "100"))
+MAX_OPEN_PER_ARM = int(os.getenv("MAX_OPEN_PER_ARM", "10"))
 
 FEE = 0.005                 # opłata DEX + priority fee (na stronę)
 BASE_SLIP = 0.01            # bazowy poślizg 1%
@@ -87,7 +88,7 @@ LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
 if LIVE_MODE not in ("off", "quote", "live"):
     raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: off | quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
-LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "2"))
+LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "4"))
 MAX_LIVE_LOSS_SOL = float(os.getenv("MAX_LIVE_LOSS_SOL", "0.15"))  # kill switch
 LIVE_ARM = os.getenv("LIVE_ARM", "").strip()      # puste = tylko champion
 LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
@@ -459,6 +460,62 @@ class Engine:
                 self._entries(pool, p)
         self._save()
 
+    def _risk_mult(self, arm, c, p):
+        """Mnożnik wielkości pozycji: więcej ryzyka tylko przy zbiegu dobrych sygnałów."""
+        mult = 1.0
+        # płynność: większa = mniejszy poślizg, bezpieczniej skalować
+        if p["liq"] >= 100000:
+            mult += 0.75
+        elif p["liq"] >= 50000:
+            mult += 0.5
+        elif p["liq"] >= 2 * MIN_LIQ:
+            mult += 0.25
+        # margines nad progiem sygnału
+        if c.get("kind") == "momentum":
+            if p["pc_m5"] >= c["m5"] + 25:
+                mult += 0.5
+            elif p["pc_m5"] >= c["m5"] + 10:
+                mult += 0.25
+            if p["pc_h1"] >= c["h1"] + 25:
+                mult += 0.25
+        elif c.get("kind") == "dip":
+            if p["pc_h1"] >= c["h1"] + 20:
+                mult += 0.25
+            if p["pc_m5"] <= c["m5"] - 5:
+                mult += 0.25
+        elif c.get("kind") == "flow":
+            ratio = p["buys"] / max(p["sells"], 1)
+            if ratio >= c["ratio"] * 2:
+                mult += 0.5
+            elif ratio >= c["ratio"] * 1.5:
+                mult += 0.25
+            if p["buyers"] >= c["buyers"] * 2:
+                mult += 0.25
+        # presja kupna
+        ratio = p["buys"] / max(p["sells"], 1)
+        if ratio >= 3:
+            mult += 0.25
+        if p["buyers"] >= 50:
+            mult += 0.25
+        # pamięć: dobry kubełek wzmacnia ryzyko
+        if memory:
+            try:
+                if memory.pattern(arm, p["liq"], p["age"], p["pc_m5"]):
+                    mult += 0.5
+            except Exception:
+                pass
+        # AI: wysoka pewność wzmacnia ryzyko
+        if ai_advisor:
+            try:
+                conf = ai_advisor.confidence(p.get("mint"))
+                if conf is not None and conf >= 0.8:
+                    mult += 0.5
+                elif conf is not None and conf >= 0.6:
+                    mult += 0.25
+            except Exception:
+                pass
+        return min(mult, MAX_RISK_MULT)
+
     def _entries(self, pool, p):
         for arm, c in ARMS.items():
             key = f"{pool}|{arm}"
@@ -474,9 +531,12 @@ class Engine:
                     log.info(f"[{arm}] PAMIĘĆ blokuje {p['name']}: {mem_why}")
                     self.done.add(key)
                     continue
+            risk_mult = self._risk_mult(arm, c, p)
+            usd = TRADE_USD * risk_mult
+            sol_target = TRADE_SOL * risk_mult
             real = False
             if self.executor and LIVE_MODE != "off":
-                chk = self.executor.check_entry(p["mint"], TRADE_SOL)
+                chk = self.executor.check_entry(p["mint"], sol_target)
                 log.info(f"[{arm}] Jupiter {p['name']}: {chk}")
                 if not chk["ok"]:
                     self.done.add(key)
@@ -484,21 +544,22 @@ class Engine:
                 real = (LIVE_MODE == "live" and self._is_live_arm(arm)
                         and self.live_net > -MAX_LIVE_LOSS_SOL
                         and self._live_open_count() < LIVE_MAX_OPEN
-                        and self._sol_ok())
+                        and self._sol_ok(sol_target))
                 if real and ai_advisor and not ai_advisor.allow(p):
                     log.info(f"[AI] {p['name']}: weto doradcy, pomijam prawdziwe wejście [{arm}]")
                     real = False
-            slip = BASE_SLIP + 2 * TRADE_USD / p["liq"]
+            slip = BASE_SLIP + 2 * usd / p["liq"]
             entry = p["price"] * (1 + slip)
             self.pos[key] = dict(pool=pool, arm=arm, name=p["name"], mint=p["mint"], ref=p["price"],
-                                 entry=entry, qty=TRADE_USD * (1 - FEE) / entry, peak=p["price"],
-                                 t0=self.now(), liq0=p["liq"], real=False,
+                                 entry=entry, qty=usd * (1 - FEE) / entry, peak=p["price"],
+                                 t0=self.now(), liq0=p["liq"], real=False, usd=usd, risk=risk_mult,
+                                 sol_target=sol_target,
                                  mem=dict(liq=p["liq"], age=p["age"], pc_m5=p["pc_m5"], pc_h1=p["pc_h1"]))
             self.done.add(key)
             if real:
                 self._live_buy(key, p)
             log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
-                     f"(poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
+                     f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
 
     # --- zarządzanie pozycją papierową
     def _manage(self, key, p):
@@ -539,9 +600,10 @@ class Engine:
             liq = p.get("liq") or pos.get("liq0") or 1
             slip = BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
-            pnl = pos["qty"] * exit_p * (1 - FEE) - TRADE_USD
+            size_usd = pos.get("usd") or TRADE_USD
+            pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
             row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
-                       pnl_usd=round(pnl, 4), pnl_pct=round(pnl / TRADE_USD * 100, 2),
+                       pnl_usd=round(pnl, 4), pnl_pct=round(pnl / size_usd * 100, 2),
                        reason=reason, hold_min=round(held, 1))
             self._write_trade(row)
             pct = row["pnl_pct"]
@@ -566,16 +628,19 @@ class Engine:
     def _is_live_arm(self, arm):
         return (arm == LIVE_ARM) if LIVE_ARM else (arm == self.champion())
 
-    def _sol_ok(self):
+    def _sol_ok(self, amount=None):
         """Czy w portfelu jest SOL na pozycję + bufor opłat (cache 60 s)."""
-        if self._sol_cache and time.time() - self._sol_cache[0] < 60:
-            return self._sol_cache[1]
+        need = (amount if amount is not None else TRADE_SOL) + LIVE_MIN_SOL
+        now = time.time()
+        if (self._sol_cache and now - self._sol_cache[0] < 60
+                and abs(self._sol_cache[1] - need) < 1e-12):
+            return self._sol_cache[2]
         try:
-            ok = self.executor.sol_balance() / 1e9 >= TRADE_SOL + LIVE_MIN_SOL
+            ok = self.executor.sol_balance() / 1e9 >= need
         except Exception as e:
             log.error(f"[LIVE] nie mogę sprawdzić salda SOL: {e}")
             ok = False
-        self._sol_cache = (time.time(), ok)
+        self._sol_cache = (now, need, ok)
         return ok
 
     def champion(self):
@@ -589,12 +654,13 @@ class Engine:
     def _live_buy(self, key, p):
         """Kupuje raz. Po błędzie NIE ponawia (transakcja mogła dojść) - tylko sprawdza saldo."""
         ex, pos = self.executor, self.pos[key]
+        amount = pos.get("sol_target", TRADE_SOL)
         try:
             before = ex.token_balance(p["mint"])      # ile tokenów było przed zakupem
         except Exception:
             before = 0
         try:
-            res = ex.buy_sol(p["mint"], TRADE_SOL)
+            res = ex.buy_sol(p["mint"], amount)
             pos.update(real=True, real_qty=int(res["out_amount"]),
                        sol_in=res["in_amount"] / 1e9, sol_peak=0.0,
                        live_sig=res["sig"], live_router=res.get("router"),
@@ -611,7 +677,7 @@ class Engine:
                 log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
                 return False
             if bal > before:                         # np. spóźnione potwierdzenie / timeout
-                pos.update(real=True, real_qty=bal, sol_in=TRADE_SOL, sol_peak=0.0,
+                pos.update(real=True, real_qty=bal, sol_in=amount, sol_peak=0.0,
                            live_sig=None, live_router=None, live_fee_bps=None)
                 self._sol_cache = None
                 log.warning(f"[LIVE] transakcja jednak weszła, saldo {bal} (raw)")

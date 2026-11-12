@@ -218,6 +218,23 @@ def check(arm, liq, age_min, pc_m5):
     return True, ""
 
 
+def pattern(arm, liq, age_min, pc_m5):
+    """True jeśli dla tych warunków jest aktywna lekcja PATTERN (dobry kubełek)."""
+    st = _load()
+    key = bucket(arm, liq, age_min, pc_m5)
+    now = _now()
+    les = st["lessons"]
+    candidates = [key] + [k for k in les if k != key and _similar(k, key) >= SIM and les[k].get("arm") == arm]
+    for k in candidates:
+        item = les.get(k)
+        if not item or item.get("kind") != "pattern":
+            continue
+        if item.get("ttl", 0) and item["ttl"] < now:
+            continue
+        return True
+    return False
+
+
 def trim():
     """Usuwa wygasłe lekcje i przycina zbiór do MAX_LESSONS."""
     global _dirty
