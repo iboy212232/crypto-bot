@@ -231,8 +231,8 @@ def snapshot():
         min_age=config_get("MIN_AGE_MIN", "10"),
         min_liq=config_get("MIN_LIQ", "15000"),
         scan_sec=config_get("SCAN_SEC", "150"),
-        max_risk_mult=config_get("MAX_RISK_MULT", "2.5"),
-        max_position_usd=config_get("MAX_POSITION_USD", "0"),
+        max_risk_mult=config_get("MAX_RISK_MULT", "2.0"),
+        max_position_usd=config_get("MAX_POSITION_USD", "100"),
     )
 
     return dict(
