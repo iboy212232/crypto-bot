@@ -64,7 +64,7 @@ SAFE_CACHE_MAX = int(os.getenv("SAFE_CACHE_MAX", "20000"))        # limit wpisó
 SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "12"))               # równoległe sprawdzenia soft
 
 TRADE_USD = float(os.getenv("TRADE_USD", "10"))     # wielkość papierowej pozycji
-MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.5"))  # max mnożnik ryzyka przy wysokiej pewności
+MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka przy wysokiej pewności
 MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
 if MAX_POSITION_USD <= 0:
     MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
@@ -540,6 +540,9 @@ class Engine:
         return min(mult, MAX_RISK_MULT)
 
     def _entries(self, pool, p):
+        # jeden arm na token na skan - mniej koncentracji przy słabej jakości
+        if any(k.startswith(pool + "|") for k in self.pos):
+            return
         for arm, c in ARMS.items():
             key = f"{pool}|{arm}"
             if key in self.pos or key in self.done:
@@ -640,6 +643,9 @@ class Engine:
                 memory.record(pos["arm"], mc.get("liq", pos.get("liq0")), mc.get("age", 0),
                               mc.get("pc_m5", 0), pct, reason, held,
                               pos.get("name"), pos.get("mint"))
+                if pct < 0:
+                    memory.cooldown(pos["arm"], mc.get("liq", pos.get("liq0")), mc.get("age", 0),
+                                    mc.get("pc_m5", 0), 30)
             except Exception as e:
                 log.warning(f"pamięć: nie zapisałem wyniku {pos.get('name')}: {e}")
         self.pos.pop(key, None)

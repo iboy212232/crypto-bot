@@ -37,7 +37,7 @@ PRUNE_WIN = float(os.getenv("MEMORY_PRUNE_WIN", "0.30"))      # poniżej = usuń
 RECOVER_WIN = float(os.getenv("MEMORY_RECOVER_WIN", "0.50"))  # powyżej = zdejmij WARN
 EMA_ALPHA = float(os.getenv("MEMORY_EMA_ALPHA", "0.35"))      # 0..1, większe = szybsza adaptacja
 SHOCK_PCT = float(os.getenv("MEMORY_SHOCK_PCT", "-50"))       # jedna taka strata = natychmiast WARN
-SHOCK_TTL = float(os.getenv("MEMORY_SHOCK_TTL_D", "14")) * 86400
+SHOCK_TTL = float(os.getenv("MEMORY_SHOCK_TTL_D", "0.25")) * 86400
 SHOCK_REASONS = {"rug", "liq-collapse", "brak-tokenów"}
 SIM = float(os.getenv("MEMORY_SIM", "0.70"))                  # próg scalania
 MAX_LESSONS = int(os.getenv("MEMORY_MAX_LESSONS", "500"))
@@ -196,6 +196,27 @@ def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=
         log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
     _dirty = True
     _save()
+
+
+def cooldown(arm, liq, age_min, pc_m5, minutes=30):
+    """Krótka blokada po stracie - nie czekamy na 3 próbki."""
+    global _dirty
+    st = _load()
+    key = bucket(arm, liq, age_min, pc_m5)
+    now = _now()
+    les = st["lessons"]
+    item = les.get(key)
+    if not item:
+        item = les[key] = dict(arm=arm, n=0, wins=0, pnl_sum=0.0,
+                               created=now, updated=now, kind=None, ttl=0,
+                               ema_win=None, ema_pnl=None, shock=False)
+    item["kind"] = "warn"
+    item["ttl"] = now + float(minutes) * 60
+    item["shock"] = False
+    item["updated"] = now
+    _dirty = True
+    _save()
+    log.info(f"pamięć: cooldown {key} na {minutes} min")
 
 
 def check(arm, liq, age_min, pc_m5):
