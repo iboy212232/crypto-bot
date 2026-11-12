@@ -116,7 +116,7 @@ def trenches(chain="sol", limit=40, preset=None):
             "_bundler": float(t.get("bundler_trader_amount_rate") or 0),
             "_holders": int(t.get("holder_count") or 0),
         })
-    log.info(f"GMGN trenches: {len(out)} kandydatów")
+    log.debug(f"GMGN trenches: {len(out)} kandydatów")
     return out
 
 

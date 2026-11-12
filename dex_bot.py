@@ -214,7 +214,7 @@ class LiveSource:
 
     def multi(self, addrs):
         # Odśwież cache GMGN co 30 s, żeby pule GMGN miały aktualne ceny/płynność.
-        if gmgn is not None and gmgn.available() and time.time() - self._gmgn_last > 30:
+        if gmgn is not None and gmgn.available() and time.time() - self._gmgn_last > 60:
             try:
                 for p in (gmgn.trenches() or []):
                     self._gmgn_cache[p["pool"]] = dict(p)
