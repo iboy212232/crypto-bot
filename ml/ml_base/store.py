@@ -41,9 +41,101 @@ def connect(db_path=DEFAULT_DB):
       exit_json TEXT,
       created_at REAL NOT NULL,
       closed_at REAL,
+      regime TEXT,
+      regime_version INTEGER,
+      regime_snapshot_id TEXT,
+      mode TEXT NOT NULL DEFAULT 'PAPER',
       FOREIGN KEY(decision_id) REFERENCES decisions(decision_id)
     );
+    -- indexes for decision_audits are created after additive migration below
+    CREATE TABLE IF NOT EXISTS rejections (
+      rejection_id TEXT PRIMARY KEY,
+      mint TEXT,
+      pool TEXT,
+      detected_at REAL NOT NULL,
+      source TEXT,
+      stage TEXT,
+      reason_code TEXT NOT NULL,
+      reason_text TEXT,
+      provider TEXT,
+      metadata_json TEXT,
+      schema_version INTEGER NOT NULL DEFAULT 1,
+      dedup_key TEXT,
+      created_at REAL NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE TABLE IF NOT EXISTS market_regime_snapshots (
+      snapshot_id TEXT PRIMARY KEY,
+      ts REAL NOT NULL,
+      as_of REAL,
+      regime TEXT NOT NULL,
+      regime_version INTEGER NOT NULL,
+      freshness_sec REAL,
+      data_complete INTEGER NOT NULL DEFAULT 0,
+      sources_json TEXT,
+      features_json TEXT,
+      created_at REAL NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS idx_mrs_ts ON market_regime_snapshots(ts);
+    CREATE INDEX IF NOT EXISTS idx_mrs_regime ON market_regime_snapshots(regime);
+    CREATE TABLE IF NOT EXISTS adaptive_recommendations (
+      recommendation_id TEXT PRIMARY KEY,
+      created_at REAL NOT NULL,
+      ts REAL,
+      regime TEXT,
+      regime_version TEXT,
+      mode TEXT NOT NULL DEFAULT 'OBSERVE_ONLY',
+      status TEXT NOT NULL DEFAULT 'BASELINE',
+      baseline INTEGER NOT NULL DEFAULT 1,
+      recommended_ranking_json TEXT,
+      baseline_ranking_json TEXT,
+      rationale TEXT,
+      input_stats_json TEXT,
+      algorithm_version INTEGER,
+      cooldown_active INTEGER NOT NULL DEFAULT 0,
+      kill_switch INTEGER NOT NULL DEFAULT 0,
+      rolled_back INTEGER NOT NULL DEFAULT 0,
+      rollback_reason TEXT,
+      metadata_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ar_ts ON adaptive_recommendations(ts);
+    CREATE INDEX IF NOT EXISTS idx_ar_regime ON adaptive_recommendations(regime);
+    CREATE TABLE IF NOT EXISTS model_evaluations (
+      evaluation_id TEXT PRIMARY KEY,
+      created_at REAL NOT NULL,
+      candidate_id TEXT,
+      champion_id TEXT,
+      decision TEXT,
+      metrics_json TEXT,
+      report_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_me_created ON model_evaluations(created_at);
+    CREATE TABLE IF NOT EXISTS adaptive_state (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at REAL
+    );
     """)
+    # Additive migration for pre-existing decision_audits tables.
+    for stmt in (
+        "ALTER TABLE decision_audits ADD COLUMN regime TEXT",
+        "ALTER TABLE decision_audits ADD COLUMN regime_version INTEGER",
+        "ALTER TABLE decision_audits ADD COLUMN regime_snapshot_id TEXT",
+        "ALTER TABLE decision_audits ADD COLUMN mode TEXT NOT NULL DEFAULT 'PAPER'",
+    ):
+        try:
+            con.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_da_regime ON decision_audits(regime)",
+        "CREATE INDEX IF NOT EXISTS idx_da_mode ON decision_audits(mode)",
+        "CREATE INDEX IF NOT EXISTS idx_ar_ts ON adaptive_recommendations(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_ar_regime ON adaptive_recommendations(regime)",
+    ):
+        try:
+            con.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
     return con
 
 def record_decision(mint: str, features: dict, ts=None, db_path=DEFAULT_DB) -> str:
@@ -121,8 +213,85 @@ def _audit_json(payload: dict) -> str:
         raise ValueError(f"audit payload must contain finite JSON values: {exc}") from exc
 
 
-def record_entry_audit(decision_id: str, payload: dict, db_path=DEFAULT_DB):
-    """Persist an immutable paper-entry context, separate from ML features."""
+def record_entry_audit(
+    decision_id: str,
+    payload: dict,
+    db_path=DEFAULT_DB,
+    regime=None,
+    market_regime=None,
+    regime_version=None,
+    regime_snapshot=None,
+    regime_snapshot_id=None,
+    mode=None,
+    **kwargs,
+):
+    """Persist an immutable paper-entry context, separate from ML features.
+
+    Stage 4: optionally attach a market-regime snapshot (additive).  The regime
+    may be passed explicitly or embedded in *payload* under any of the common
+    keys (regime, market_regime, regime_label, ...).  Historical rows without
+    a regime remain NULL / NOT_RECORDED.
+    """
+    payload = dict(payload or {})
+    # Extract regime from payload if not provided explicitly.
+    if regime is None:
+        for key in ("regime", "market_regime", "regime_label", "market_regime_label",
+                    "regime_name", "market_regime_name"):
+            if key in payload and payload.get(key) is not None:
+                regime = payload.get(key)
+                break
+    if market_regime is not None and regime is None:
+        regime = market_regime
+    if regime_version is None:
+        for key in ("regime_version", "market_regime_version"):
+            if key in payload and payload.get(key) is not None:
+                regime_version = payload.get(key)
+                break
+    if regime_snapshot_id is None:
+        for key in ("regime_snapshot_id", "market_regime_snapshot_id", "snapshot_id"):
+            if key in payload and payload.get(key) is not None:
+                regime_snapshot_id = payload.get(key)
+                break
+    # If a snapshot object/dict was passed, extract from it.
+    snap = regime_snapshot
+    if snap is None:
+        for key in ("regime_snapshot", "market_regime_snapshot", "snapshot"):
+            if key in payload and payload.get(key) is not None:
+                snap = payload.get(key)
+                break
+    if snap is not None:
+        if isinstance(snap, dict):
+            if regime is None:
+                regime = snap.get("regime") or snap.get("market_regime")
+            if regime_version is None:
+                regime_version = snap.get("regime_version") or snap.get("version")
+            if regime_snapshot_id is None:
+                regime_snapshot_id = snap.get("snapshot_id") or snap.get("id")
+        else:
+            if regime is None and hasattr(snap, "regime"):
+                regime = getattr(snap, "regime", None)
+            if regime_version is None and hasattr(snap, "regime_version"):
+                regime_version = getattr(snap, "regime_version", None)
+            if regime_snapshot_id is None and hasattr(snap, "snapshot_id"):
+                regime_snapshot_id = getattr(snap, "snapshot_id", None)
+    if mode is None:
+        for key in ("mode", "trade_mode", "paper_live"):
+            if key in payload and payload.get(key) is not None:
+                mode = payload.get(key)
+                break
+    if mode is None:
+        mode = "PAPER"
+
+    # Persist regime into payload as well (additive, non-destructive).
+    if regime is not None:
+        payload.setdefault("regime", regime)
+        payload.setdefault("market_regime", regime)
+    if regime_version is not None:
+        payload.setdefault("regime_version", regime_version)
+    if regime_snapshot_id is not None:
+        payload.setdefault("regime_snapshot_id", regime_snapshot_id)
+    payload.setdefault("mode", mode)
+
     encoded = _audit_json(payload)
     con = connect(db_path)
     try:
@@ -132,14 +301,27 @@ def record_entry_audit(decision_id: str, payload: dict, db_path=DEFAULT_DB):
             raise ValueError("Unknown decision_id")
         try:
             con.execute(
-                "INSERT INTO decision_audits(decision_id,entry_json,created_at) VALUES(?,?,?)",
-                (decision_id, encoded, time.time()),
+                "INSERT INTO decision_audits(decision_id,entry_json,created_at,regime,regime_version,regime_snapshot_id,mode) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (decision_id, encoded, time.time(),
+                 None if regime is None else str(regime),
+                 None if regime_version is None else int(regime_version) if _is_int(regime_version) else regime_version,
+                 None if regime_snapshot_id is None else str(regime_snapshot_id),
+                 str(mode)),
             )
             con.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError("Entry audit already exists for decision") from exc
     finally:
         con.close()
+
+
+def _is_int(v):
+    try:
+        int(v)
+        return True
+    except (TypeError, ValueError):
+        return False
 
 
 def record_exit_audit(decision_id: str, payload: dict, db_path=DEFAULT_DB):
@@ -250,3 +432,233 @@ def claim_training_attempt(row_count: int, db_path=DEFAULT_DB, cadence=10) -> bo
         return True
     finally:
         con.close()
+
+
+# Rejection Analytics (Stage 1) — additive recording, no existing data modified
+REJECTION_REASON_CODES = (
+    "RISK_FLAG",
+    "SELLABILITY_FAILED",
+    "PROVIDER_UNAVAILABLE",
+    "MISSING_DATA",
+    "LIQUIDITY_TOO_LOW",
+    "HOLDER_CONCENTRATION",
+    "MINT_AUTHORITY",
+    "FREEZE_AUTHORITY",
+    "TOKEN_EXTENSION_RISK",
+    "OTHER",
+)
+
+
+def record_rejection(
+    mint: str,
+    pool: str | None,
+    source: str,
+    stage: str,
+    reason_code: str,
+    reason_text: str,
+    provider: str | None,
+    metadata: dict | None,
+    db_path=DEFAULT_DB,
+) -> str:
+    """Record a rejection event in the rejections table.
+
+    Returns the generated rejection_id.
+    """
+    import uuid, time
+
+    rejection_id = str(uuid.uuid4())
+    detected_at = time.time()
+    con = connect(db_path)
+    try:
+        con.execute(
+            """
+            INSERT INTO rejections
+                (rejection_id, mint, pool, detected_at, source, stage,
+                 reason_code, reason_text, provider, metadata_json,
+                 dedup_key, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rejection_id,
+                mint,
+                pool,
+                detected_at,
+                source,
+                stage,
+                reason_code,
+                reason_text,
+                provider,
+                None if metadata is None else json.dumps(metadata),
+                f"{source}:{mint}:{reason_code}",
+                detected_at,
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return rejection_id
+
+
+def rejections_summary(db_path=DEFAULT_DB, period: int | None = None) -> dict:
+    """Return a summary of recorded rejections.
+
+    If *period* is given (seconds), only include rejections from the last
+    *period* seconds.
+    """
+    import json, time
+    con = connect(db_path)
+    cur = con.cursor()
+    sql = "SELECT reason_code, COUNT(*) AS cnt FROM rejections GROUP BY reason_code"
+    where = ""
+    params = ()
+    if period is not None:
+        cutoff = time.time() - period
+        where = " WHERE detected_at > ?"
+        params = (cutoff,)
+        sql = f"SELECT reason_code, COUNT(*) AS cnt FROM rejections{where} GROUP BY reason_code"
+    cur.execute(sql, params)
+    by_code = {row[0]: row[1] for row in cur.fetchall()}
+    sql2 = "SELECT source, COUNT(*) AS cnt FROM rejections GROUP BY source"
+    where2 = ""
+    params2 = ()
+    if period is not None:
+        where2 = " WHERE detected_at > ?"
+        params2 = (cutoff,)
+        sql2 = f"SELECT source, COUNT(*) AS cnt FROM rejections{where2} GROUP BY source"
+    cur.execute(sql2, params2)
+    by_source = {row[0]: row[1] for row in cur.fetchall()}
+    sql3 = "SELECT provider, COUNT(*) AS cnt FROM rejections GROUP BY provider"
+    where3 = ""
+    params3 = ()
+    if period is not None:
+        where3 = " WHERE detected_at > ?"
+        params3 = (cutoff,)
+        sql3 = f"SELECT provider, COUNT(*) AS cnt FROM rejections{where3} GROUP BY provider"
+    cur.execute(sql3, params3)
+    by_provider = {row[0]: row[1] for row in cur.fetchall()}
+    total = sum(by_code.values()) if by_code else 0
+    unavail = by_provider.get("PROVIDER_UNAVAILABLE", 0)
+    confirmed_risk = by_code.get("RISK_FLAG", 0)
+    missing_data = by_code.get("MISSING_DATA", 0)
+    result = {
+        "total": total,
+        "by_code": by_code,
+        "by_source": by_source,
+        "by_provider": by_provider,
+        "unavail_count": unavail,
+        "confirmed_risk_count": confirmed_risk,
+        "missing_data_count": missing_data,
+        "ratio_confirmed_risk_to_unavail": (confirmed_risk / unavail) if unavail else None,
+        "ratio_missing_data_to_total": (missing_data / total) if total else None,
+    }
+    con.close()
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: Strategy Performance by Regime (reporting only, delegates to module)
+# ---------------------------------------------------------------------------
+def _sp():
+    from . import strategy_performance as _m
+    return _m
+
+
+def strategy_performance_by_regime(*a, **k):
+    return _sp().strategy_performance_by_regime(*a, **k)
+
+
+strategy_performance = strategy_performance_by_regime
+strategy_performance_report = strategy_performance_by_regime
+strategy_regime_report = strategy_performance_by_regime
+strategy_by_regime = strategy_performance_by_regime
+performance_by_regime = strategy_performance_by_regime
+regime_strategy_performance = strategy_performance_by_regime
+regime_performance = strategy_performance_by_regime
+strategy_performance_summary = strategy_performance_by_regime
+strategy_regime_summary = strategy_performance_by_regime
+performance_summary = strategy_performance_by_regime
+autopsy_by_regime = strategy_performance_by_regime
+strategy_autopsy_by_regime = strategy_performance_by_regime
+compute_strategy_performance = strategy_performance_by_regime
+get_strategy_performance = strategy_performance_by_regime
+get_strategy_performance_by_regime = strategy_performance_by_regime
+
+
+def strategy_performance_list(*a, **k):
+    return _sp().strategy_performance_list(*a, **k)
+
+
+strategy_performance_records = strategy_performance_list
+strategy_performance_rows = strategy_performance_list
+list_strategy_performance = strategy_performance_list
+
+
+def attach_regime_to_audit(*a, **k):
+    return _sp().attach_regime_to_audit(*a, **k)
+
+
+attach_market_regime_to_audit = attach_regime_to_audit
+record_regime_for_audit = attach_regime_to_audit
+record_regime_for_decision = attach_regime_to_audit
+
+
+def regime_coverage(*a, **k):
+    return _sp().regime_coverage(*a, **k)
+
+
+# ---------------------------------------------------------------------------
+# Stage 6: Extended ML evaluation / champion-challenger (reporting only)
+# ---------------------------------------------------------------------------
+def _ev():
+    from . import evaluation as _m
+    return _m
+
+
+def evaluate(*a, **k):
+    return _ev().evaluate(*a, **k)
+
+
+evaluation = evaluate
+evaluate_candidate = evaluate
+evaluate_model = evaluate
+champion_challenger = evaluate
+champion_challenger_report = evaluate
+run_evaluation = evaluate
+evaluation_report = evaluate
+
+
+def evaluation_summary(*a, **k):
+    return _ev().evaluation_summary(*a, **k)
+
+
+evaluation_status = evaluation_summary
+get_evaluation_summary = evaluation_summary
+
+
+def list_evaluations(*a, **k):
+    return _ev().list_evaluations(*a, **k)
+
+
+def record_evaluation(*a, **k):
+    return _ev().record_evaluation(*a, **k)
+
+
+def calibration_metrics(*a, **k):
+    return _ev().calibration_metrics(*a, **k)
+
+
+def stability_metrics(*a, **k):
+    return _ev().stability_metrics(*a, **k)
+
+
+def drift_metrics(*a, **k):
+    return _ev().drift_metrics(*a, **k)
+
+
+def sample_metrics(*a, **k):
+    return _ev().sample_metrics(*a, **k)
+
+
+regime_coverage_report = regime_coverage
+coverage_report = regime_coverage
+data_quality_report = regime_coverage

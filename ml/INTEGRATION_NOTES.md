@@ -20,3 +20,13 @@
   reason, hold time, modeled slippage, and net result after the paper label.
 - `pool_condition` is token-local momentum context, not a broad market regime;
   no market-wide benchmark is currently available to classify honestly.
+- Stage 1-6 additions (rejection analytics, false-rejection observer, market
+  regime, strategy performance by regime, adaptive strategy engine, extended ML
+  evaluation) are research/observation only. None may bypass Risk Engine,
+  change sizing, authorize transactions, or switch PAPER to LIVE.
+- `dex_bot.record_rejection` is optional and best-effort: analytics failures are
+  logged and never change a safety decision or trade outcome.
+- Migrations are additive and idempotent (`connect()` creates missing tables and
+  columns). Existing decisions and audits are never overwritten or backfilled
+  with guessed regimes.
+- `LIVE_MODE` remains `off` by default; `LIVE_CONFIRM` is not set by any stage.

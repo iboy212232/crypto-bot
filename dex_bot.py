@@ -112,10 +112,12 @@ try:
     from ml.ml_base.features import features_from_pool
     from ml.ml_base.store import (
         label_outcome, record_decision, record_entry_audit, record_exit_audit,
+        record_rejection,
     )
 except ImportError as e:  # ML capture is optional; it never gates trading.
     pool_condition = features_from_pool = record_decision = None
     label_outcome = record_entry_audit = record_exit_audit = None
+    record_rejection = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
@@ -389,6 +391,71 @@ def cheap_ok(p):
     return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
             and sells_ok and buyers_ok and p["price"] > 0)
 
+
+def _cheap_rejection_reason(p):
+    """Map a cheap_ok failure to (reason_code, reason_text)."""
+    if p.get("liq", 0) < MIN_LIQ:
+        return "LIQUIDITY_TOO_LOW", f"płynność {p.get('liq')} < {MIN_LIQ}"
+    age = p.get("age", 0)
+    if not (MIN_AGE_MIN <= age <= MAX_AGE_H * 60):
+        return "OTHER", f"wiek {age} poza zakresem [{MIN_AGE_MIN}, {MAX_AGE_H * 60}]"
+    sells = p.get("sells", 0)
+    if not ((sells == 0) or (sells >= MIN_SELLS_M5)):
+        return "OTHER", f"za mało selli m5: {sells} < {MIN_SELLS_M5}"
+    buyers = p.get("buyers", 0)
+    if not ((buyers == 0) or (buyers >= MIN_BUYERS_M5)):
+        return "OTHER", f"za mało buyerów m5: {buyers} < {MIN_BUYERS_M5}"
+    if not (p.get("price", 0) > 0):
+        return "MISSING_DATA", "brak ceny tokena"
+    return "OTHER", "cheap_ok failed"
+
+
+def _rejection_code_for(reason):
+    text = str(reason or "")
+    low = text.lower()
+    if "mint authority" in low or "mint nie zrzeczony" in low:
+        return "MINT_AUTHORITY"
+    if "freeze" in low:
+        return "FREEZE_AUTHORITY"
+    if "rozszerzen" in low or "extension" in low:
+        return "TOKEN_EXTENSION_RISK"
+    if "top-10" in low or "top_10" in low or "holder" in low or "koncentrac" in low:
+        return "HOLDER_CONCENTRATION"
+    if "honeypot" in low or "blacklist" in low or "danger" in low or "flagi" in low or "risk" in low:
+        return "RISK_FLAG"
+    if "sprzeda" in low or "sell" in low or "nie można sprzedać" in low:
+        return "SELLABILITY_FAILED"
+    if "płynno" in low or "liquidity" in low or "liq" in low:
+        return "LIQUIDITY_TOO_LOW"
+    if ("brak danych" in low or "niedostęp" in low or "timeout" in low
+            or "rpc" in low or "brak werdyktu" in low):
+        return "PROVIDER_UNAVAILABLE"
+    if "brak" in low or "missing" in low:
+        return "MISSING_DATA"
+    return "OTHER"
+
+
+def _rejection_provider_for(reason):
+    text = str(reason or "")
+    if "GMGN" in text:
+        return "gmgn"
+    if "RugCheck" in text:
+        return "rugcheck"
+    if "RPC" in text or "rpc" in text.lower():
+        return "rpc"
+    return None
+
+
+def _record_rejection_safe(**kwargs):
+    """Best-effort rejection logging; never affects trading decisions."""
+    if record_rejection is None:
+        return None
+    try:
+        return record_rejection(**kwargs)
+    except Exception as e:
+        log.warning(f"rejection analytics not recorded: {e}")
+        return None
+
 class Engine:
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
@@ -492,16 +559,39 @@ class Engine:
             if p["age"] > MAX_AGE_H * 60 and not has_pos:
                 del self.watch[pool]
                 continue
-            if w["safe"] is None and cheap_ok(p):
-                w["safe"] = src.safe(p["mint"])
-                log.info(f"{p['name']}: bezpieczeństwo -> {w['safe']}")
-                if not w["safe"][0]:
-                    self.done.add("REJ|" + pool)
-                    del self.watch[pool]
-                    continue
-                if ai_advisor:
-                    ai_advisor.schedule(p)          # doradca liczy werdykt w tle
-            if w["safe"] and w["safe"][0] and cheap_ok(p):
+            if w["safe"] is None:
+                if not cheap_ok(p):
+                    if not w.get("_cheap_rejected"):
+                        w["_cheap_rejected"] = True
+                        code, text = _cheap_rejection_reason(p)
+                        _record_rejection_safe(
+                            mint=p.get("mint"), pool=pool,
+                            source=p.get("_source", "geckoterminal"),
+                            stage="cheap_filter", reason_code=code,
+                            reason_text=text, provider=None,
+                            metadata={"liq": p.get("liq"), "age": p.get("age"),
+                                      "sells": p.get("sells"), "buyers": p.get("buyers"),
+                                      "price": p.get("price")},
+                        )
+                else:
+                    w["safe"] = src.safe(p["mint"])
+                    log.info(f"{p['name']}: bezpieczeństwo -> {w['safe']}")
+                    if not w["safe"][0]:
+                        _record_rejection_safe(
+                            mint=p.get("mint"), pool=pool,
+                            source=p.get("_source", "geckoterminal"),
+                            stage="safety",
+                            reason_code=_rejection_code_for(w["safe"][1]),
+                            reason_text=w["safe"][1],
+                            provider=_rejection_provider_for(w["safe"][1]),
+                            metadata={"pool": pool},
+                        )
+                        self.done.add("REJ|" + pool)
+                        del self.watch[pool]
+                        continue
+                    if ai_advisor:
+                        ai_advisor.schedule(p)          # doradca liczy werdykt w tle
+            if w.get("safe") and w["safe"][0] and cheap_ok(p):
                 self._entries(pool, p)
         self._save()
 

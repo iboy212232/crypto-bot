@@ -1,5 +1,10 @@
 """Observation-only pool condition labels and paper decision autopsy payloads."""
 
+try:
+    from .strategy_performance import strategy_performance_by_regime as autopsy_by_regime
+except Exception:
+    pass
+
 
 def pool_condition(features: dict) -> str:
     """Describe token-local momentum; this is not a market-wide regime label."""

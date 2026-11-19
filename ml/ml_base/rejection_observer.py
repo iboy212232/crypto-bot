@@ -1,0 +1,402 @@
+"""False Rejection Analysis — passive observation of rejected tokens over time.
+
+This module observes tokens that were rejected by the bot (recorded in the
+`rejections` table from Stage 1) at fixed horizons (5, 15, 30, 60 minutes)
+after rejection.  It NEVER calls buy/sell or creates positions.  It is a
+read-only observer that records price/liquidity snapshots and classifies
+outcomes for later filter-quality review.
+
+All scheduling is persisted in SQLite so it survives restarts.
+"""
+
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Callable, Optional
+
+from .store import connect, DEFAULT_DB
+
+# Horizons in minutes
+HORIZONS_MIN = (5, 15, 30, 60)
+
+# Outcome classification constants
+OUTCOME_OBSERVED = "OBSERVED"
+OUTCOME_UNKNOWN = "UNKNOWN"
+OUTCOME_DATA_UNAVAILABLE = "DATA_UNAVAILABLE"
+OUTCOME_TOKEN_NOT_FOUND = "TOKEN_NOT_FOUND"
+OUTCOME_OBSERVATION_EXPIRED = "OBSERVATION_EXPIRED"
+
+OUTCOMES = (
+    OUTCOME_OBSERVED,
+    OUTCOME_UNKNOWN,
+    OUTCOME_DATA_UNAVAILABLE,
+    OUTCOME_TOKEN_NOT_FOUND,
+    OUTCOME_OBSERVATION_EXPIRED,
+)
+
+# Default max active observations (limit API load)
+DEFAULT_MAX_ACTIVE = 200
+
+# Default backoff / timeout for price fetches
+DEFAULT_FETCH_TIMEOUT_SEC = 10.0
+
+
+def _ensure_table(con):
+    """Create the observation_schedules (and rejections if missing) tables (additive)."""
+    con.executescript("""
+    CREATE TABLE IF NOT EXISTS rejections (
+        rejection_id TEXT PRIMARY KEY,
+        mint TEXT,
+        pool TEXT,
+        detected_at REAL NOT NULL,
+        source TEXT,
+        stage TEXT,
+        reason_code TEXT NOT NULL,
+        reason_text TEXT,
+        provider TEXT,
+        metadata_json TEXT,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        dedup_key TEXT,
+        created_at REAL NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE TABLE IF NOT EXISTS observation_schedules (
+        schedule_id TEXT PRIMARY KEY,
+        rejection_id TEXT,
+        mint TEXT NOT NULL,
+        pool TEXT,
+        horizon_min INTEGER NOT NULL,
+        scheduled_at REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        observed_at REAL,
+        price_usd REAL,
+        liquidity_usd REAL,
+        outcome TEXT,
+        metadata_json TEXT,
+        created_at REAL NOT NULL,
+        UNIQUE(rejection_id, horizon_min)
+    );
+    CREATE INDEX IF NOT EXISTS idx_obs_status ON observation_schedules(status);
+    CREATE INDEX IF NOT EXISTS idx_obs_scheduled ON observation_schedules(scheduled_at);
+    CREATE INDEX IF NOT EXISTS idx_obs_mint ON observation_schedules(mint);
+    """)
+
+
+def schedule_observations(
+    rejection_id: str,
+    mint: str,
+    pool: Optional[str] = None,
+    detected_at: Optional[float] = None,
+    db_path=DEFAULT_DB,
+    max_active: int = DEFAULT_MAX_ACTIVE,
+) -> list[str]:
+    """Schedule 4 observations (5/15/30/60 min) for a rejected token.
+
+    Returns list of schedule_ids created.  Deduplicates by (rejection_id, horizon).
+    Respects max_active limit (won't schedule if too many pending).
+    """
+    if not mint or not str(mint).strip():
+        raise ValueError("mint is required")
+    now = time.time()
+    base_ts = float(detected_at if detected_at is not None else now)
+    con = connect(db_path)
+    try:
+        _ensure_table(con)
+        # Check active count
+        active = con.execute(
+            "SELECT COUNT(*) FROM observation_schedules WHERE status='pending'"
+        ).fetchone()[0]
+        if active >= max_active:
+            return []
+        created = []
+        for h in HORIZONS_MIN:
+            sid = str(uuid.uuid4())
+            sched_at = base_ts + h * 60.0
+            try:
+                con.execute(
+                    """INSERT INTO observation_schedules
+                       (schedule_id, rejection_id, mint, pool, horizon_min,
+                        scheduled_at, status, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)""",
+                    (sid, rejection_id, str(mint), pool, h, sched_at, now),
+                )
+                created.append(sid)
+            except sqlite3.IntegrityError:
+                # Already scheduled for this rejection+horizon — skip
+                pass
+        con.commit()
+        return created
+    finally:
+        con.close()
+
+
+def get_pending_observations(
+    now: Optional[float] = None,
+    limit: int = 50,
+    db_path=DEFAULT_DB,
+) -> list[dict]:
+    """Return pending observations due at or before *now*."""
+    now = float(now if now is not None else time.time())
+    con = connect(db_path)
+    try:
+        _ensure_table(con)
+        rows = con.execute(
+            """SELECT schedule_id, rejection_id, mint, pool, horizon_min,
+                      scheduled_at, created_at
+               FROM observation_schedules
+               WHERE status='pending' AND scheduled_at <= ?
+               ORDER BY scheduled_at ASC
+               LIMIT ?""",
+            (now, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        con.close()
+
+
+def classify_outcome(
+    price_usd: Optional[float],
+    liquidity_usd: Optional[float],
+    token_found: bool,
+    data_available: bool,
+    expired: bool = False,
+    baseline_price: Optional[float] = None,
+) -> str:
+    """Classify an observation outcome.
+
+    - OBSERVATION_EXPIRED: scheduled time passed without observation
+    - TOKEN_NOT_FOUND: token no longer exists / not found
+    - DATA_UNAVAILABLE: source didn't return data
+    - UNKNOWN: data present but can't determine meaningful comparison
+    - OBSERVED: data successfully collected
+    """
+    if expired:
+        return OUTCOME_OBSERVATION_EXPIRED
+    if not token_found:
+        return OUTCOME_TOKEN_NOT_FOUND
+    if not data_available:
+        return OUTCOME_DATA_UNAVAILABLE
+    if price_usd is None:
+        return OUTCOME_UNKNOWN
+    return OUTCOME_OBSERVED
+
+
+def record_observation(
+    schedule_id: str,
+    price_usd: Optional[float],
+    liquidity_usd: Optional[float],
+    outcome: str,
+    metadata: Optional[dict] = None,
+    db_path=DEFAULT_DB,
+) -> bool:
+    """Record the result of a single observation.  Returns True on success."""
+    if outcome not in OUTCOMES:
+        raise ValueError(f"Unknown outcome: {outcome}")
+    now = time.time()
+    con = connect(db_path)
+    try:
+        _ensure_table(con)
+        cur = con.execute(
+            """UPDATE observation_schedules
+               SET status='done', observed_at=?, price_usd=?, liquidity_usd=?,
+                   outcome=?, metadata_json=?
+               WHERE schedule_id=? AND status='pending'""",
+            (
+                now,
+                price_usd,
+                liquidity_usd,
+                outcome,
+                None if metadata is None else json.dumps(metadata),
+                schedule_id,
+            ),
+        )
+        con.commit()
+        return cur.rowcount == 1
+    finally:
+        con.close()
+
+
+def expire_stale(
+    max_age_sec: float = 3600.0,
+    db_path=DEFAULT_DB,
+) -> int:
+    """Mark pending observations older than max_age_sec as expired.
+
+    Returns number of expired rows.
+    """
+    now = time.time()
+    cutoff = now - max_age_sec
+    con = connect(db_path)
+    try:
+        _ensure_table(con)
+        cur = con.execute(
+            """UPDATE observation_schedules
+               SET status='done', observed_at=?, outcome=?
+               WHERE status='pending' AND scheduled_at < ?""",
+            (now, OUTCOME_OBSERVATION_EXPIRED, cutoff),
+        )
+        con.commit()
+        return cur.rowcount
+    finally:
+        con.close()
+
+
+def process_pending(
+    fetch_price: Callable[[str, Optional[str]], tuple[Optional[float], Optional[float], bool, bool]],
+    now: Optional[float] = None,
+    limit: int = 50,
+    db_path=DEFAULT_DB,
+    timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC,
+) -> dict:
+    """Process all pending observations due now.
+
+    *fetch_price* is a callable (mint, pool) -> (price_usd, liquidity_usd, token_found, data_available).
+    Returns a summary dict with counts.
+    """
+    now = float(now if now is not None else time.time())
+    pending = get_pending_observations(now=now, limit=limit, db_path=db_path)
+    processed = 0
+    expired = 0
+    outcomes: dict[str, int] = {o: 0 for o in OUTCOMES}
+    for obs in pending:
+        sched_at = obs["scheduled_at"]
+        # Check if observation is too late (expired)
+        age = now - sched_at
+        if age > 3600.0:  # more than 1 hour past due → expired
+            record_observation(
+                obs["schedule_id"],
+                None,
+                None,
+                OUTCOME_OBSERVATION_EXPIRED,
+                db_path=db_path,
+            )
+            expired += 1
+            outcomes[OUTCOME_OBSERVATION_EXPIRED] += 1
+            continue
+        try:
+            price, liq, found, avail = fetch_price(obs["mint"], obs.get("pool"))
+        except Exception:
+            price, liq, found, avail = None, None, False, False
+        outcome = classify_outcome(price, liq, found, avail)
+        record_observation(
+            obs["schedule_id"],
+            price,
+            liq,
+            outcome,
+            metadata={"horizon_min": obs["horizon_min"]},
+            db_path=db_path,
+        )
+        processed += 1
+        outcomes[outcome] += 1
+    return {
+        "processed": processed,
+        "expired": expired,
+        "total_due": len(pending),
+        "outcomes": outcomes,
+    }
+
+
+def observer_summary(db_path=DEFAULT_DB, period: Optional[int] = None) -> dict:
+    """Return a summary of observation results.
+
+    If *period* is given (seconds), only include observations from the last
+    *period* seconds.
+    """
+    con = connect(db_path)
+    try:
+        _ensure_table(con)
+        where = ""
+        params = ()
+        if period is not None:
+            cutoff = time.time() - period
+            where = " WHERE observed_at > ?"
+            params = (cutoff,)
+        # Outcome counts
+        rows = con.execute(
+            f"SELECT outcome, COUNT(*) AS cnt FROM observation_schedules{where} GROUP BY outcome",
+            params,
+        ).fetchall()
+        by_outcome = {r[0]: r[1] for r in rows if r[0] is not None}
+        # Pending count
+        pending = con.execute(
+            "SELECT COUNT(*) FROM observation_schedules WHERE status='pending'"
+        ).fetchone()[0]
+        # By horizon
+        rows2 = con.execute(
+            f"SELECT horizon_min, outcome, COUNT(*) AS cnt FROM observation_schedules{where} GROUP BY horizon_min, outcome",
+            params,
+        ).fetchall()
+        by_horizon: dict[int, dict[str, int]] = {}
+        for r in rows2:
+            h = r[0]
+            by_horizon.setdefault(h, {})
+            by_horizon[h][r[1]] = r[2]
+        # By rejection reason (join with rejections table)
+        try:
+            rows3 = con.execute(
+                f"""SELECT r.reason_code, o.outcome, COUNT(*) AS cnt
+                    FROM observation_schedules o
+                    JOIN rejections r ON o.rejection_id = r.rejection_id
+                    {where.replace('observed_at', 'o.observed_at') if where else ''}
+                    GROUP BY r.reason_code, o.outcome""",
+                params,
+            ).fetchall()
+            by_reason: dict[str, dict[str, int]] = {}
+            for r in rows3:
+                by_reason.setdefault(r[0], {})
+                by_reason[r[0]][r[1]] = r[2]
+        except sqlite3.OperationalError:
+            by_reason = {}
+        total_done = sum(by_outcome.values())
+        return {
+            "total_observed": total_done,
+            "pending": pending,
+            "by_outcome": by_outcome,
+            "by_horizon": by_horizon,
+            "by_reason": by_reason,
+            "unknown_count": by_outcome.get(OUTCOME_UNKNOWN, 0),
+            "data_unavailable_count": by_outcome.get(OUTCOME_DATA_UNAVAILABLE, 0),
+            "token_not_found_count": by_outcome.get(OUTCOME_TOKEN_NOT_FOUND, 0),
+            "expired_count": by_outcome.get(OUTCOME_OBSERVATION_EXPIRED, 0),
+            "observed_count": by_outcome.get(OUTCOME_OBSERVED, 0),
+        }
+    finally:
+        con.close()
+
+
+def schedule_from_rejections(
+    db_path=DEFAULT_DB,
+    limit: int = 100,
+) -> dict:
+    """Scan recent rejections and schedule observations for unscheduled ones.
+
+    Returns counts of scheduled/rejected.
+    """
+    con = connect(db_path)
+    try:
+        _ensure_table(con)
+        # Find rejections without any scheduled observations
+        rows = con.execute(
+            """SELECT r.rejection_id, r.mint, r.pool, r.detected_at
+               FROM rejections r
+               LEFT JOIN observation_schedules o ON r.rejection_id = o.rejection_id
+               WHERE o.schedule_id IS NULL
+               ORDER BY r.detected_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    finally:
+        con.close()
+
+    scheduled_total = 0
+    for row in rows:
+        sids = schedule_observations(
+            rejection_id=row["rejection_id"],
+            mint=row["mint"],
+            pool=row["pool"],
+            detected_at=row["detected_at"],
+            db_path=db_path,
+        )
+        scheduled_total += len(sids)
+    return {"rejections_scanned": len(rows), "observations_scheduled": scheduled_total}
