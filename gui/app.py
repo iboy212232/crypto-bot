@@ -282,6 +282,19 @@ def _onchain_payload() -> dict:
         return {"available": False}
 
 
+def _json_list(value) -> list:
+    """Decode persisted JSON-list fields without taking down the dashboard."""
+    if isinstance(value, list):
+        return value
+    if not value:
+        return []
+    try:
+        result = json.loads(value)
+        return result if isinstance(result, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
 def _wallet_payload() -> dict:
     """Dane śledzenia portfela (Stage 10) - tylko do odczytu."""
     if not _HAVE_ONCHAIN or not WALLET_ADDRESS:
@@ -300,6 +313,7 @@ def _wallet_payload() -> dict:
             "win_rate": latest.get("win_rate"),
             "tx_count_24h": latest.get("tx_count_24h"),
             "confidence": latest.get("confidence"),
+            "holdings": _json_list(latest.get("holdings_json")),
         }
     except Exception:  # pragma: no cover - nie może zepsuć panelu
         return {"available": False, "address": WALLET_ADDRESS}
@@ -746,7 +760,7 @@ button.primary{background:#1d2f57;border-color:#31508f}
     <div class="card"><div class="k">Demo (papier)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div></div>
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
     <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
-    <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">snaphoty (Stage 9)</div></div>
+    <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki (Stage 9)</div></div>
   </div>
 
   <section>
@@ -995,6 +1009,19 @@ function render(s) {
     : `start $${nstr(s.paper.start_usd, 0)} · brak transakcji · wolne $${nstr(s.paper.cash_usd, 2)}`;
   $('c_live').textContent = (s.live_net >= 0 ? '+' : '') + Number(s.live_net).toFixed(4);
   $('c_live').className = 'v ' + cls(s.live_net);
+  const wallet = s.wallet || {};
+  $('c_wallet').textContent = wallet.available && wallet.balance_native != null
+    ? `${Number(wallet.balance_native).toFixed(4)} SOL`
+    : wallet.available ? 'brak migawki' : '—';
+  $('c_wallet_s').textContent = wallet.available
+    ? `${wallet.total || 0} migawek · ${wallet.confidence || 'nieznane'}`
+    : wallet.address ? 'brak dostępnej migawki' : 'ustaw WALLET_ADDRESS';
+  const onchain = s.onchain || {};
+  $('c_onchain').textContent = onchain.available
+    ? String(onchain.total ?? 0) : '—';
+  $('c_onchain_s').textContent = onchain.available
+    ? `migawki · wysokie zaufanie ${onchain.high_confidence_count ?? 0}`
+    : 'moduł niedostępny';
 
   setHTML('positions', s.positions.length ? s.positions.map(p => `<tr>
     <td>${esc(p.arm)}</td>

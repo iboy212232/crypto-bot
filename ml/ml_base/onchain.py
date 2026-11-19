@@ -57,10 +57,11 @@ DEFAULT_RETRY_BASE_SEC = 0.5
 DEFAULT_FETCH_TIMEOUT_SEC = 10.0
 DEFAULT_MAX_ACTIVE_SNAPSHOTS = 1000
 
-# Fee defaults (basis points) when not reported by provider
-DEFAULT_BUY_FEE_BPS = 0.0
-DEFAULT_SELL_FEE_BPS = 0.0
-DEFAULT_TRANSFER_FEE_BPS = 0.0
+# Fee defaults (basis points) when not reported by provider.  ``None`` keeps
+# "unknown" honest; a provider that reports a real zero stores 0.0.
+DEFAULT_BUY_FEE_BPS = None
+DEFAULT_SELL_FEE_BPS = None
+DEFAULT_TRANSFER_FEE_BPS = None
 
 
 # ---------------------------------------------------------------------------
