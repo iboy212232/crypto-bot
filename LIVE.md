@@ -99,10 +99,21 @@ Wejście prawdziwe następuje tylko gdy **wszystkie** warunki są spełnione:
 - `check_entry` przepuścił token (round-trip ≥ `ROUNDTRIP_MIN`, domyślnie 92%),
 - doradca AI nie zawetował (jeśli `AI_MODE=veto`).
 
-Wyjście realne: stop, trailing, czas, zawalenie płynności — liczone na wycenie
-Jupitera, nie GeckoTerminal. Przy nieudanej sprzedaży bot próbuje ponownie w
+Jeśli ustawiono `GMGN_API_KEY`, brak raportu bezpieczeństwa GMGN lub błąd API
+odrzuca token (fail-closed). Gdy GMGN nie jest skonfigurowany, jego kontrola
+jest pomijana; twarde cechy mintu, RugCheck i kwotowanie Jupitera nadal działają.
+Żadna z tych kontroli nie gwarantuje, że token jest bezpieczny.
+
+Wyjście realne: target, stop, trailing, limit czasu lub zawalenie płynności —
+liczone na wykonalnej wycenie Jupitera, nie GeckoTerminal. Przy nieudanej sprzedaży bot próbuje ponownie w
 następnym ticku, zwiększając slippage: 200 → 400 → 800 → 1500 bps
 (`MAX_EXIT_SLIPPAGE_BPS`).
+
+Jakość wykonania LIVE trafia do `dex_execution.jsonl`: zapisuje router, drogę
+wysyłki, czas, wycenę i wynik zwrócony przez `/execute`. Jito potwierdza
+transakcję on-chain, ale bieżąca integracja nie pobiera faktycznej kwoty tokenów
+z historii transakcji; takie wpisy są wyraźnie oznaczone jako estymaty, nie jako
+zrealizowany slippage. Telemetria nie steruje handlem.
 
 ## 7. Niezmienniki bezpieczeństwa (nie usuwaj ich)
 

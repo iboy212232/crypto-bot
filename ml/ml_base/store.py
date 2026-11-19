@@ -35,6 +35,14 @@ def connect(db_path=DEFAULT_DB):
       state_key TEXT PRIMARY KEY,
       state_value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS decision_audits (
+      decision_id TEXT PRIMARY KEY,
+      entry_json TEXT NOT NULL,
+      exit_json TEXT,
+      created_at REAL NOT NULL,
+      closed_at REAL,
+      FOREIGN KEY(decision_id) REFERENCES decisions(decision_id)
+    );
     """)
     return con
 
@@ -102,6 +110,86 @@ def record_shadow_prediction(decision_id: str, candidate_id: str,
             raise ValueError("Shadow prediction already exists for decision") from exc
     finally:
         con.close()
+
+
+def _audit_json(payload: dict) -> str:
+    if not isinstance(payload, dict):
+        raise ValueError("audit payload must be an object")
+    try:
+        return json.dumps(payload, allow_nan=False, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"audit payload must contain finite JSON values: {exc}") from exc
+
+
+def record_entry_audit(decision_id: str, payload: dict, db_path=DEFAULT_DB):
+    """Persist an immutable paper-entry context, separate from ML features."""
+    encoded = _audit_json(payload)
+    con = connect(db_path)
+    try:
+        if not con.execute(
+            "SELECT 1 FROM decisions WHERE decision_id=?", (decision_id,)
+        ).fetchone():
+            raise ValueError("Unknown decision_id")
+        try:
+            con.execute(
+                "INSERT INTO decision_audits(decision_id,entry_json,created_at) VALUES(?,?,?)",
+                (decision_id, encoded, time.time()),
+            )
+            con.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Entry audit already exists for decision") from exc
+    finally:
+        con.close()
+
+
+def record_exit_audit(decision_id: str, payload: dict, db_path=DEFAULT_DB):
+    """Attach one finalized paper-exit context to its entry audit."""
+    encoded = _audit_json(payload)
+    con = connect(db_path)
+    try:
+        cur = con.execute(
+            "UPDATE decision_audits SET exit_json=?,closed_at=? "
+            "WHERE decision_id=? AND exit_json IS NULL",
+            (encoded, time.time(), decision_id),
+        )
+        con.commit()
+        if cur.rowcount != 1:
+            raise ValueError("Unknown decision audit or exit audit already recorded")
+    finally:
+        con.close()
+
+
+def autopsy_summary(db_path=DEFAULT_DB):
+    """Summarize closed paper decisions by observed pool condition and exit."""
+    con = connect(db_path)
+    try:
+        rows = con.execute(
+            "SELECT entry_json,exit_json FROM decision_audits WHERE exit_json IS NOT NULL"
+        ).fetchall()
+    finally:
+        con.close()
+    summary = {"closed_decisions": len(rows), "by_pool_condition": {}, "by_exit_reason": {}}
+    for row in rows:
+        entry, exit_ = json.loads(row["entry_json"]), json.loads(row["exit_json"])
+        net = exit_.get("net_return_pct")
+        for group, key in (("by_pool_condition", "pool_condition"),
+                           ("by_exit_reason", "exit_reason")):
+            label = str((entry if group == "by_pool_condition" else exit_).get(key) or "unknown")
+            item = summary[group].setdefault(
+                label, {"trades": 0, "labeled_trades": 0, "net_return_sum_pct": 0.0}
+            )
+            item["trades"] += 1
+            if net is not None:
+                item["labeled_trades"] += 1
+                item["net_return_sum_pct"] += float(net)
+    for group in (summary["by_pool_condition"], summary["by_exit_reason"]):
+        for item in group.values():
+            item["mean_net_return_pct"] = (
+                item["net_return_sum_pct"] / item["labeled_trades"]
+                if item["labeled_trades"] else None
+            )
+            del item["net_return_sum_pct"]
+    return summary
 
 
 def shadow_metrics(db_path=DEFAULT_DB):

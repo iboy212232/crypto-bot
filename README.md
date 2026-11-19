@@ -50,8 +50,8 @@ Tryb `off` (domyślny) to wirtualne konto demo: bot gra na papierze wszystkimi c
 
 ## Dynamiczne ryzyko
 
-- Wielkość pozycji nie jest sztywna: bot liczy mnożnik ryzyka z zbiegu sygnałów (płynność, margines momentum/buy-flow, presja kupna, pamięć PATTERN, pewność AI). Zakres: `1.0` do `MAX_RISK_MULT` (domyślnie 2.5). Limit bezwzględny: `MAX_POSITION_USD` (0 = `TRADE_USD * MAX_RISK_MULT`).
-- Więcej równoległych pozycji: `MAX_OPEN_PER_ARM` (domyślnie 10), `LIVE_MAX_OPEN` (domyślnie 4), `MAX_WATCH` (domyślnie 100).
+- Wielkość pozycji nie jest sztywna: bot liczy mnożnik ryzyka ze zbiegu sygnałów (płynność, margines momentum/buy-flow, presja kupna, pamięć PATTERN, pewność AI). Zakres: `1.0` do `MAX_RISK_MULT` (domyślnie 2.0). Limit bezwzględny: `MAX_POSITION_USD` (0 = `TRADE_USD * MAX_RISK_MULT`).
+- Więcej równoległych pozycji: `MAX_OPEN_PER_ARM` (domyślnie 10), `LIVE_MAX_OPEN` (domyślnie 2), `MAX_WATCH` (domyślnie 100).
 
 ## Źródła danych
 
@@ -60,10 +60,10 @@ Demo key (tylko testy): `gmgn_solbscbaseethmonadtron`.
 
 ## Weryfikacja bezpieczeństwa tokena
 
-Trzy warstwy, wszystkie muszą przejść:
+Przed wejściem bot sprawdza:
 1. **Twarde cechy mintu** (batch RPC): mint/freeze authority, rozszerzenia Token-2022 (transfer fee, permanent delegate itd.).
 2. **RugCheck**: raport danger (np. `Low Liquidity`, `Creator history of rugged tokens`).
-3. **GMGN token/security** (gdy klucz ustawiony): honeypot, blacklist, buy/sell tax > `SAFE_MAX_TAX_PCT`, top-10 holderzy > `SAFE_MAX_TOP10`, LP spalony < `SAFE_MIN_LP_BURN`, aktywne flagi ryzyka. Sprawdzane równolegle (`SAFE_WORKERS`), wyniki w cache (`SAFE_TTL_SEC`).
+3. **GMGN token/security** (opcjonalnie, gdy klucz ustawiony): honeypot, blacklist, buy/sell tax > `SAFE_MAX_TAX_PCT`, top-10 holderzy > `SAFE_MAX_TOP10`, LP spalony < `SAFE_MIN_LP_BURN`, aktywne flagi ryzyka. Sprawdzane równolegle (`SAFE_WORKERS`), wyniki w cache (`SAFE_TTL_SEC`). Przy skonfigurowanym GMGN brak raportu lub błąd odrzuca token. W trybach `quote`/`live` Jupiter dodatkowo sprawdza wykonalność wejścia i round-trip. Żadna kontrola nie gwarantuje bezpieczeństwa tokena.
 
 ## Stan i logi (gitignored)
 
@@ -72,6 +72,7 @@ Trzy warstwy, wszystkie muszą przejść:
 - `dex_live_trades.csv` - wyniki LIVE
 - `ai_audit.jsonl`, `ai_review.md` - audyt doradcy AI
 - `dex_memory.json`, `dex_memory.jsonl` - pamięć (lekcje + surowe zdarzenia)
+- `dex_execution.jsonl` - audyt LIVE wycen, realizacji, routera i czasu; Jito bez faktycznej kwoty wyjścia jest oznaczone jako estymata
 
 ## Pamięć i odporność
 

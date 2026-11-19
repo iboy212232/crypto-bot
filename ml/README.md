@@ -18,6 +18,9 @@ loads candidate models.
   used for training.
 - Accepted trades alone are a biased sample. The minimum data gates are not
   evidence of profitability.
+- `decision_audits` stores paper-entry context and finalized exit context
+  separately from the versioned ML feature vector. `pool_condition` describes
+  one token's observed momentum; it is not a market-wide regime classifier.
 
 ## Optional setup
 
@@ -37,6 +40,9 @@ enough closed, independently observed mints have accumulated, train with:
 ```bash
 ./venv/bin/python -m ml.ml_base train
 ```
+
+View labeled-data readiness, shadow metrics, and paper autopsy aggregates with
+`./venv/bin/python -m ml.ml_base status`.
 
 Training uses a chronological holdout separated by mint, requires at least 100
 labels and 50 mints plus a minimum holdout, and saves a candidate only when its

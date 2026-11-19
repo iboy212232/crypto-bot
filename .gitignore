@@ -12,6 +12,7 @@ dex_trades.csv
 dex_live_trades.csv
 dex_memory.json
 dex_memory.jsonl
+dex_execution.jsonl
 ai_audit.jsonl
 ai_review.md
 

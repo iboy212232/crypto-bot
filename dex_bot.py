@@ -61,7 +61,7 @@ SAFE_RPC_TIMEOUT = float(os.getenv("SAFE_RPC_TIMEOUT", "4"))      # sekundy na b
 SAFE_HTTP_TIMEOUT = float(os.getenv("SAFE_HTTP_TIMEOUT", "5"))    # sekundy na RugCheck
 SAFE_TTL_SEC = float(os.getenv("SAFE_TTL_SEC", "600"))            # ile ważny werdykt RugCheck
 SAFE_CACHE_MAX = int(os.getenv("SAFE_CACHE_MAX", "20000"))        # limit wpisów w cache
-SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "12"))               # równoległe sprawdzenia soft
+SAFE_WORKERS = int(os.getenv("SAFE_WORKERS", "8"))                # równoległe sprawdzenia soft
 
 TRADE_USD = float(os.getenv("TRADE_USD", "10"))     # wielkość papierowej pozycji
 MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka przy wysokiej pewności
@@ -91,7 +91,7 @@ LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
 if LIVE_MODE not in ("off", "quote", "live"):
     raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: off | quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
-LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "4"))
+LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "2"))
 MAX_LIVE_LOSS_SOL = float(os.getenv("MAX_LIVE_LOSS_SOL", "0.15"))  # kill switch
 LIVE_ARM = os.getenv("LIVE_ARM", "").strip()      # puste = tylko champion
 LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
@@ -103,10 +103,19 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("dexbot")
 
 try:
+    from execution_quality import record as record_execution
+except ImportError:
+    record_execution = None
+
+try:
+    from ml.ml_base.autopsy import pool_condition
     from ml.ml_base.features import features_from_pool
-    from ml.ml_base.store import label_outcome, record_decision
+    from ml.ml_base.store import (
+        label_outcome, record_decision, record_entry_audit, record_exit_audit,
+    )
 except ImportError as e:  # ML capture is optional; it never gates trading.
-    features_from_pool = record_decision = label_outcome = None
+    pool_condition = features_from_pool = record_decision = None
+    label_outcome = record_entry_audit = record_exit_audit = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
@@ -355,7 +364,7 @@ class LiveSource:
                 try:
                     ok2, why2 = gmgn.safety(m)
                 except Exception as e:
-                    ok2, why2 = True, f"GMGN: {e}"
+                    ok2, why2 = False, f"GMGN niedostępny: {e}"
                 self._gsec[m] = (ok2, why2, time.time() + SAFE_TTL_SEC)
             if not ok2:
                 ok, why = False, why2
@@ -612,6 +621,20 @@ class Engine:
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
+            if record_entry_audit and pool_condition:
+                try:
+                    record_entry_audit(pos["decision_id"], {
+                        "strategy": pos["arm"],
+                        "pool_condition": pool_condition(features),
+                        "decision_ts": self.now(),
+                        "risk_multiplier": pos.get("risk"),
+                        "position_usd": pos.get("usd"),
+                        "entry_reference_price": pos.get("ref"),
+                        "liquidity_usd": features.get("liquidity_usd"),
+                        "signal_features": features,
+                    })
+                except Exception as e:
+                    log.warning(f"paper entry autopsy not recorded for {pos.get('name')}: {e}")
             try:
                 from ml.ml_base.shadow import on_paper_decision
                 on_paper_decision(pos["decision_id"], features)
@@ -690,6 +713,26 @@ class Engine:
             except Exception as e:
                 log.warning(f"ML outcome not recorded for {pos.get('name')}: {e}")
             else:
+                if record_exit_audit:
+                    try:
+                        exit_price = (p or {}).get("price")
+                        exit_liq = (p or {}).get("liq")
+                        modeled_slippage_pct = None
+                        if exit_price and exit_price > 0:
+                            liq = exit_liq or pos.get("liq0") or 1
+                            modeled_slippage_pct = (
+                                BASE_SLIP + 2 * pos["qty"] * exit_price / max(liq, 1)
+                            ) * 100
+                        record_exit_audit(pos["decision_id"], {
+                            "exit_reason": reason,
+                            "hold_min": round(held, 1),
+                            "net_return_pct": pct,
+                            "observed_exit_price": exit_price,
+                            "observed_liquidity_usd": exit_liq,
+                            "modeled_slippage_pct": modeled_slippage_pct,
+                        })
+                    except Exception as e:
+                        log.warning(f"paper exit autopsy not recorded for {pos.get('name')}: {e}")
                 try:
                     from ml.ml_base.shadow import on_paper_outcome
                     on_paper_outcome(pos["decision_id"])
@@ -734,14 +777,19 @@ class Engine:
         amount = pos.get("sol_target", TRADE_SOL)
         try:
             before = ex.token_balance(p["mint"])      # ile tokenów było przed zakupem
-        except Exception:
-            before = 0
+        except Exception as e:
+            self._record_execution("buy", pos, {}, "pre_balance_unavailable",
+                                   error_type=type(e).__name__)
+            log.error(f"[LIVE] nie mogę sprawdzić salda przed kupnem ({p['name']}): {e}")
+            return False
         try:
             res = ex.buy_sol(p["mint"], amount)
             pos.update(real=True, real_qty=int(res["out_amount"]),
                        sol_in=res["in_amount"] / 1e9, sol_peak=0.0,
                        live_sig=res["sig"], live_router=res.get("router"),
-                       live_fee_bps=res.get("fee_bps"))
+                       live_fee_bps=res.get("fee_bps"),
+                       live_entry_execution=self._execution_fields(res))
+            self._record_execution("buy", pos, res, "confirmed")
             self._sol_cache = None
             log.warning(f"[LIVE] KUPNO {p['name']} za {pos['sol_in']:.4f} SOL | {res['sig']}")
             return True
@@ -751,14 +799,20 @@ class Engine:
             try:
                 bal = ex.token_balance(p["mint"])
             except Exception as e2:
+                self._record_execution("buy", pos, {}, "balance_check_unavailable",
+                                       error_type=type(e2).__name__)
                 log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
                 return False
             if bal > before:                         # np. spóźnione potwierdzenie / timeout
                 pos.update(real=True, real_qty=bal, sol_in=amount, sol_peak=0.0,
                            live_sig=None, live_router=None, live_fee_bps=None)
+                self._record_execution("buy", pos, {}, "recovered_by_balance",
+                                       error_type=type(e).__name__)
                 self._sol_cache = None
                 log.warning(f"[LIVE] transakcja jednak weszła, saldo {bal} (raw)")
                 return True
+            self._record_execution("buy", pos, {}, "no_balance_change",
+                                   error_type=type(e).__name__)
             return False                             # zostaje jako pozycja papierowa
 
     def _live_sell(self, pos, reason):
@@ -786,14 +840,48 @@ class Engine:
                        pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
                        router=res.get("router"), slippage_bps=slip)
             self._write_live(row)
+            self._record_execution("sell", pos, res, "confirmed", reason=reason)
             log.warning(f"[LIVE] SPRZEDAŻ {pos['name']} ({reason}) {pnl:+.4f} SOL | "
                         f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
                 log.error("[LIVE] limit straty osiągnięty, nowe prawdziwe wejścia wyłączone")
             return got, pnl
         except Exception as e:
+            self._record_execution("sell", pos, {}, "ambiguous_or_failed",
+                                   error_type=type(e).__name__, reason=reason)
             log.error(f"[LIVE] sprzedaż nieudana ({pos['name']}): {e}")
             return None
+
+    @staticmethod
+    def _execution_fields(res):
+        return {k: res.get(k) for k in (
+            "via", "quote_in_amount", "quote_out_amount", "execution_actual",
+            "execution_ms", "output_delta_pct",
+        )}
+
+    @staticmethod
+    def _record_execution(side, pos, res, outcome, **extra):
+        if not record_execution:
+            return
+        try:
+            record_execution({
+                "side": side, "outcome": outcome, "arm": pos.get("arm"),
+                "name": pos.get("name"), "mint": pos.get("mint"),
+                "signature": res.get("sig"), "entry_signature": pos.get("live_sig"),
+                "router": res.get("router"),
+                "via": res.get("via"), "fee_bps": res.get("fee_bps"),
+                "price_impact_pct": res.get("impact_pct"),
+                "input_amount": res.get("in_amount"),
+                "output_amount": res.get("out_amount"),
+                "quote_input_amount": res.get("quote_in_amount"),
+                "quote_output_amount": res.get("quote_out_amount"),
+                "execution_actual": res.get("execution_actual"),
+                "execution_ms": res.get("execution_ms"),
+                "output_delta_pct": res.get("output_delta_pct"),
+                **extra,
+            })
+        except Exception as e:
+            log.warning(f"execution telemetry failed: {e}")
 
     def _live_missing(self, key, pos):
         """Tokeny zniknęły z portfela (ręczna sprzedaż / rug / błędny mint)."""

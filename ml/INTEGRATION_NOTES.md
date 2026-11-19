@@ -11,4 +11,12 @@
 - `ml/ml_base/train.py` reads only labeled rows from the current schema version,
   groups validation by mint, and writes candidate artifacts only. No module in
   this package is imported into risk sizing, position management, or signing.
+- `ml/ml_base/shadow.py` records optional candidate-only predictions and queues
+  gated research training after paper labels. Candidates remain un-deployed;
+  failures are logged and must not affect trading.
 - `dex_trades.csv` remains reporting history only; it is not a training source.
+- Paper decision autopsies are stored separately from the ML feature schema.
+  They retain the entry risk/size and pool-local condition, then attach exit
+  reason, hold time, modeled slippage, and net result after the paper label.
+- `pool_condition` is token-local momentum context, not a broad market regime;
+  no market-wide benchmark is currently available to classify honestly.

@@ -302,6 +302,7 @@ class Jupiter:
     def swap(self, inp, out, amount, slippage_bps=None):
         if not self.kp:
             raise JupiterError("brak portfela (tryb quote)")
+        started = time.perf_counter()
         o = self.order(inp, out, amount, taker=self.pub, slippage_bps=slippage_bps)
         tx_b64 = o.get("transaction")
         if not tx_b64:
@@ -334,11 +335,15 @@ class Jupiter:
                 if not self._confirm_sig(swap_sig, timeout=30):
                     # nie potwierdzono - nie ponawiamy (ryzyko podwójnego wysłania)
                     raise JupiterError(f"Jito bundle nie potwierdzony w 30s (sig {swap_sig})")
+                quote_out = int(o["_out"])
                 return dict(sig=swap_sig,
-                            in_amount=int(o["_in"]), out_amount=int(o["_out"]),
+                            in_amount=int(o["_in"]), out_amount=quote_out,
                             route_in=int(o["_in"]), route_out=int(o["_out"]),
                             router=o["_router"], fee_bps=o["_fee_bps"], impact_pct=o["_impact"],
-                            via="jito")
+                            via="jito", quote_in_amount=int(o["_in"]),
+                            quote_out_amount=quote_out, execution_actual=False,
+                            execution_ms=round((time.perf_counter() - started) * 1000, 1),
+                            output_delta_pct=None)
 
         # --- ścieżka standardowa /execute ---
         if not rid:
@@ -353,13 +358,19 @@ class Jupiter:
         if e.get("status") != "Success" or int(e.get("code") or 0) != 0:
             raise JupiterError(f"/execute kod {e.get('code')}: "
                               f"{e.get('error') or e.get('status')} (sig {e.get('signature')})")
+        actual_in, actual_out = int(e["totalInputAmount"]), int(e["totalOutputAmount"])
+        quote_out = int(o["_out"])
         return dict(sig=e["signature"],
-                    in_amount=int(e["totalInputAmount"]),
-                    out_amount=int(e["totalOutputAmount"]),
+                    in_amount=actual_in,
+                    out_amount=actual_out,
                     route_in=int(e.get("inputAmountResult") or e["totalInputAmount"]),
                     route_out=int(e.get("outputAmountResult") or e["totalOutputAmount"]),
                     router=o["_router"], fee_bps=o["_fee_bps"], impact_pct=o["_impact"],
-                    via="jupiter")
+                    via="jupiter", quote_in_amount=int(o["_in"]),
+                    quote_out_amount=quote_out, execution_actual=True,
+                    execution_ms=round((time.perf_counter() - started) * 1000, 1),
+                    output_delta_pct=round((actual_out / quote_out - 1) * 100, 4)
+                    if quote_out else None)
 
     # --- RPC (tylko odczyt)
     def _rpc(self, method, params):

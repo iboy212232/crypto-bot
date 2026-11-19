@@ -145,19 +145,24 @@ def _num(v):
 
 
 def safety(mint):
-    """(ok, powód) na podstawie GMGN token/security. Brak danych = przepuść
-    (RugCheck i twarde cechy mintu już weryfikują token po swojemu)."""
+    """(ok, powód) na podstawie GMGN token/security. Brak raportu = odrzuć."""
     d = token_security(mint)
-    if not isinstance(d, dict):
-        return True, "brak danych GMGN"
+    if not isinstance(d, dict) or not d:
+        return False, "GMGN: brak danych bezpieczeństwa"
+
+    can_sell = _num(d.get("can_sell"))
+    cannot_sell = _num(d.get("can_not_sell"))
+    if can_sell is None and cannot_sell is None:
+        return False, "GMGN: brak danych o możliwości sprzedaży"
+    if cannot_sell and not can_sell:
+        return False, "GMGN: nie można sprzedać"
+    if can_sell is not None and can_sell <= 0:
+        return False, "GMGN: nie można sprzedać"
 
     if _num(d.get("honeypot")) or _num(d.get("is_honeypot")):
         return False, "GMGN: honeypot"
     if _num(d.get("blacklist")) or _num(d.get("is_blacklist")):
         return False, "GMGN: blacklist"
-    if _num(d.get("can_not_sell")) and not _num(d.get("can_sell")):
-        return False, "GMGN: nie można sprzedać"
-
     for k in ("buy_tax", "sell_tax", "average_tax"):
         v = _num(d.get(k))
         if v is not None and v > SAFE_MAX_TAX_PCT:

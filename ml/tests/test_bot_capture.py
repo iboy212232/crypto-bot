@@ -11,18 +11,21 @@ class BotCaptureTests(unittest.TestCase):
         engine = dex_bot.Engine(now=lambda: 123.0, persist=False)
         position = {"arm": "momentum_fast", "mint": "mint", "name": "token"}
         pool = {
-            "liq": 12000, "age": 10, "pc_m5": 6, "pc_h1": 8,
+            "liq": 12000, "age": 10, "pc_m5": 6, "pc_h1": 18,
             "price": 0.00001, "buys": 9, "sells": 3,
             "buyers": 7, "sellers": 2,
             "_source": "geckoterminal", "_flow_window": "m5",
         }
-        with patch.object(dex_bot, "record_decision", return_value="decision-0") as record:
+        with patch.object(dex_bot, "record_decision", return_value="decision-0") as record, \
+             patch.object(dex_bot, "record_entry_audit") as audit:
             with patch("ml.ml_base.shadow.on_paper_decision") as shadow:
                 engine._record_ml_decision(position, pool)
         self.assertEqual(position["decision_id"], "decision-0")
         features = record.call_args.args[1]
         self.assertEqual(features["liquidity_usd"], 12000)
         self.assertEqual(record.call_args.kwargs["ts"], 123.0)
+        self.assertEqual(audit.call_args.args[0], "decision-0")
+        self.assertEqual(audit.call_args.args[1]["pool_condition"], "uptrend")
         shadow.assert_called_once_with("decision-0", features)
 
     def test_storage_failure_does_not_abort_entry_capture_call(self):
@@ -48,6 +51,7 @@ class BotCaptureTests(unittest.TestCase):
             "_source": "geckoterminal", "_flow_window": "m5",
         }
         with patch.object(dex_bot, "record_decision", return_value="decision-safe"), \
+             patch.object(dex_bot, "record_entry_audit"), \
              patch("ml.ml_base.shadow.on_paper_decision", side_effect=RuntimeError("model error")):
             engine._record_ml_decision(position, pool)
         self.assertEqual(position["decision_id"], "decision-safe")
@@ -70,7 +74,8 @@ class BotCaptureTests(unittest.TestCase):
         with patch.object(dex_bot, "ARMS", arm), \
              patch.object(dex_bot, "entry_signal", return_value=True), \
              patch.object(dex_bot, "memory", None), \
-             patch.object(dex_bot, "record_decision", return_value="decision-3") as record:
+             patch.object(dex_bot, "record_decision", return_value="decision-3") as record, \
+             patch.object(dex_bot, "record_entry_audit"):
             engine._entries("pool", pool)
         position = engine.pos["pool|momentum_fast"]
         self.assertEqual(position["decision_id"], "decision-3")
@@ -99,11 +104,14 @@ class BotCaptureTests(unittest.TestCase):
         }
         with patch.object(dex_bot, "memory", None), patch.object(
             dex_bot, "label_outcome"
-        ) as label, patch("ml.ml_base.shadow.on_paper_outcome") as learned:
+        ) as label, patch.object(dex_bot, "record_exit_audit") as audit, \
+             patch("ml.ml_base.shadow.on_paper_outcome") as learned:
             engine._close_position("pool|momentum_fast", position,
                                    {"price": 0.000012, "liq": 20_000}, "target", 1)
         row = engine.trades[-1]
         label.assert_called_once_with("decision-2", row["pnl_pct"], "target")
+        self.assertEqual(audit.call_args.args[0], "decision-2")
+        self.assertEqual(audit.call_args.args[1]["exit_reason"], "target")
         learned.assert_called_once_with("decision-2")
 
     def test_live_position_is_never_labeled_as_paper(self):
@@ -115,10 +123,12 @@ class BotCaptureTests(unittest.TestCase):
         }
         with patch.object(dex_bot, "memory", None), patch.object(
             dex_bot, "label_outcome"
-        ) as label, patch("ml.ml_base.shadow.on_paper_outcome") as learned:
+        ) as label, patch.object(dex_bot, "record_exit_audit") as audit, \
+             patch("ml.ml_base.shadow.on_paper_outcome") as learned:
             engine._close_position("pool|momentum_fast", position, None, "target", 1)
         label.assert_not_called()
         learned.assert_not_called()
+        audit.assert_not_called()
 
 
 if __name__ == "__main__":
