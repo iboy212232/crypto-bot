@@ -24,7 +24,7 @@ wyznacza model papierowy (TICK_SEC), więc bot nie jest snajperem.
 Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
 Uruchom:  python dex_bot.py
 """
-import os, json, csv, time, logging, statistics, random
+import os, json, csv, time, logging, statistics, random, subprocess, sys
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import requests
@@ -1009,25 +1009,54 @@ def main():
     label = {"off": "PAPER (papier)", "quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
-    next_scan = next_tick = next_report = next_live = 0.0
-    while True:
+
+    # Uruchom panel WWW razem z botem (chyba że GUI_START_WITH_BOT=false).
+    gui_proc = None
+    if os.getenv("GUI_START_WITH_BOT", "true").lower() not in ("false", "0", "no"):
         try:
-            t = time.time()
-            if t >= next_scan:
-                eng.scan(src)
-                next_scan = t + SCAN_SEC
-            if t >= next_tick:                  # wejścia + papierowe wyjścia
-                eng.tick(src)
-                next_tick = t + TICK_SEC
-            if t >= next_live:                  # prawdziwe wyjścia na wycenach Jupitera
-                eng.live_tick()
-                next_live = t + LIVE_TICK_SEC
-            if t >= next_report:
-                eng.report()
-                next_report = t + REPORT_SEC
-        except Exception:
-            log.exception("Błąd w pętli")
-        time.sleep(min(1.0, TICK_SEC))
+            gui_env = dict(os.environ)
+            gui_proc = subprocess.Popen(
+                [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gui", "app.py")],
+                env=gui_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            log.info(f"Panel WWW uruchomiony (PID {gui_proc.pid}), http://127.0.0.1:{os.getenv('GUI_PORT','8765')}")
+        except Exception as e:
+            log.warning(f"Nie udało się uruchomić panelu WWW: {e}")
+            gui_proc = None
+
+    next_scan = next_tick = next_report = next_live = 0.0
+    try:
+        while True:
+            try:
+                t = time.time()
+                if t >= next_scan:
+                    eng.scan(src)
+                    next_scan = t + SCAN_SEC
+                if t >= next_tick:                  # wejścia + papierowe wyjścia
+                    eng.tick(src)
+                    next_tick = t + TICK_SEC
+                if t >= next_live:                  # prawdziwe wyjścia na wycenach Jupitera
+                    eng.live_tick()
+                    next_live = t + LIVE_TICK_SEC
+                if t >= next_report:
+                    eng.report()
+                    next_report = t + REPORT_SEC
+            except Exception:
+                log.exception("Błąd w pętli")
+            time.sleep(min(1.0, TICK_SEC))
+    finally:
+        if gui_proc is not None:
+            try:
+                gui_proc.terminate()
+                gui_proc.wait(timeout=5)
+            except Exception:
+                try:
+                    gui_proc.kill()
+                except Exception:
+                    pass
+            log.info("Panel WWW zatrzymany.")
 
 if __name__ == "__main__":
     main()
