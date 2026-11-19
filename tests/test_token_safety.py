@@ -46,6 +46,36 @@ class GmgnSafetyTests(unittest.TestCase):
 
         self.assertTrue(ok, reason)
 
+    def test_explicit_cannot_sell_rejects_even_if_can_sell_conflicts(self):
+        report = {"can_sell": 1, "can_not_sell": 1,
+                  "burn_ratio": 0.8, "top_10_holder_rate": 0.2,
+                  "flags": []}
+        with patch.object(gmgn, "token_security", return_value=report):
+            ok, reason = gmgn.safety("mint")
+
+        self.assertFalse(ok)
+        self.assertIn("can_not_sell", reason)
+        self.assertIn("can_sell=1", reason)
+
+    def test_can_sell_zero_reports_provider_value(self):
+        report = {"can_sell": 0, "can_not_sell": 0,
+                  "burn_ratio": 0.8, "top_10_holder_rate": 0.2,
+                  "flags": []}
+        with patch.object(gmgn, "token_security", return_value=report):
+            ok, reason = gmgn.safety("mint")
+
+        self.assertFalse(ok)
+        self.assertIn("can_sell=0", reason)
+
+    def test_boolean_sellability_is_supported(self):
+        report = {"can_sell": True, "can_not_sell": False,
+                  "burn_ratio": 0.8, "top_10_holder_rate": 0.2,
+                  "flags": []}
+        with patch.object(gmgn, "token_security", return_value=report):
+            ok, reason = gmgn.safety("mint")
+
+        self.assertTrue(ok, reason)
+
 
 class LiveSourceSafetyTests(unittest.TestCase):
     def test_configured_gmgn_exception_fails_closed(self):

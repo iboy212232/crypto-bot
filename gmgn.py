@@ -7,7 +7,7 @@ Działa tylko gdy ustawisz GMGN_API_KEY. Bez klucza bot używa GeckoTerminal.
 Dokumentacja: https://github.com/GMGNAI/gmgn-skills
 Host API: https://openapi.gmgn.ai
 """
-import os, time, uuid, json, logging
+import os, time, uuid, json, logging, math
 
 import requests
 
@@ -138,10 +138,13 @@ def token_security(mint):
 
 
 def _num(v):
-    try:
+    if isinstance(v, bool):
         return float(v)
+    try:
+        n = float(v)
     except (TypeError, ValueError):
         return None
+    return n if math.isfinite(n) else None
 
 
 def safety(mint):
@@ -154,10 +157,18 @@ def safety(mint):
     cannot_sell = _num(d.get("can_not_sell"))
     if can_sell is None and cannot_sell is None:
         return False, "GMGN: brak danych o możliwości sprzedaży"
-    if cannot_sell and not can_sell:
-        return False, "GMGN: nie można sprzedać"
+    if cannot_sell is not None and cannot_sell > 0:
+        return False, (
+            "GMGN: can_not_sell wskazuje brak sprzedaży "
+            f"(can_sell={d.get('can_sell')!r}, "
+            f"can_not_sell={d.get('can_not_sell')!r})"
+        )
     if can_sell is not None and can_sell <= 0:
-        return False, "GMGN: nie można sprzedać"
+        return False, (
+            "GMGN: can_sell wskazuje brak sprzedaży "
+            f"(can_sell={d.get('can_sell')!r}, "
+            f"can_not_sell={d.get('can_not_sell')!r})"
+        )
 
     if _num(d.get("honeypot")) or _num(d.get("is_honeypot")):
         return False, "GMGN: honeypot"
