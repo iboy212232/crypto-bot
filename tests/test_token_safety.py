@@ -20,12 +20,27 @@ class GmgnSafetyTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("brak danych", reason)
 
-    def test_partial_report_without_sellability_fails_closed(self):
-        with patch.object(gmgn, "token_security", return_value={"honeypot": 0}):
+    def test_undocumented_sellability_fields_do_not_reject_token(self):
+        report = {"can_sell": 0, "can_not_sell": 0,
+                  "honeypot": 0, "blacklist": 0,
+                  "burn_status": "burn", "top_10_holder_rate": 0.2,
+                  "flags": []}
+        with patch.object(gmgn, "token_security", return_value=report):
             ok, reason = gmgn.safety("mint")
 
+        self.assertTrue(ok, reason)
+
+    def test_documented_tax_ratio_is_compared_as_percent(self):
+        safe = {"buy_tax": 0.03, "sell_tax": 0.03,
+                "burn_status": "burn", "top_10_holder_rate": 0.1}
+        with patch.object(gmgn, "token_security", return_value=safe):
+            self.assertTrue(gmgn.safety("mint")[0])
+
+        unsafe = {**safe, "sell_tax": 0.11}
+        with patch.object(gmgn, "token_security", return_value=unsafe):
+            ok, reason = gmgn.safety("mint")
         self.assertFalse(ok)
-        self.assertIn("możliwości sprzedaży", reason)
+        self.assertIn("sell_tax 11%", reason)
 
     def test_security_report_with_risk_flag_fails_closed(self):
         report = {"honeypot": 0, "blacklist": 0, "can_sell": 1,
@@ -45,37 +60,6 @@ class GmgnSafetyTests(unittest.TestCase):
             ok, reason = gmgn.safety("mint")
 
         self.assertTrue(ok, reason)
-
-    def test_explicit_cannot_sell_rejects_even_if_can_sell_conflicts(self):
-        report = {"can_sell": 1, "can_not_sell": 1,
-                  "burn_ratio": 0.8, "top_10_holder_rate": 0.2,
-                  "flags": []}
-        with patch.object(gmgn, "token_security", return_value=report):
-            ok, reason = gmgn.safety("mint")
-
-        self.assertFalse(ok)
-        self.assertIn("can_not_sell", reason)
-        self.assertIn("can_sell=1", reason)
-
-    def test_can_sell_zero_reports_provider_value(self):
-        report = {"can_sell": 0, "can_not_sell": 0,
-                  "burn_ratio": 0.8, "top_10_holder_rate": 0.2,
-                  "flags": []}
-        with patch.object(gmgn, "token_security", return_value=report):
-            ok, reason = gmgn.safety("mint")
-
-        self.assertFalse(ok)
-        self.assertIn("can_sell=0", reason)
-
-    def test_boolean_sellability_is_supported(self):
-        report = {"can_sell": True, "can_not_sell": False,
-                  "burn_ratio": 0.8, "top_10_holder_rate": 0.2,
-                  "flags": []}
-        with patch.object(gmgn, "token_security", return_value=report):
-            ok, reason = gmgn.safety("mint")
-
-        self.assertTrue(ok, reason)
-
 
 class LiveSourceSafetyTests(unittest.TestCase):
     def test_configured_gmgn_exception_fails_closed(self):

@@ -148,27 +148,15 @@ def _num(v):
 
 
 def safety(mint):
-    """(ok, powód) na podstawie GMGN token/security. Brak raportu = odrzuć."""
+    """(ok, reason) from GMGN token/security; missing report fails closed."""
     d = token_security(mint)
     if not isinstance(d, dict) or not d:
         return False, "GMGN: brak danych bezpieczeństwa"
 
-    can_sell = _num(d.get("can_sell"))
-    cannot_sell = _num(d.get("can_not_sell"))
-    if can_sell is None and cannot_sell is None:
-        return False, "GMGN: brak danych o możliwości sprzedaży"
-    if cannot_sell is not None and cannot_sell > 0:
-        return False, (
-            "GMGN: can_not_sell wskazuje brak sprzedaży "
-            f"(can_sell={d.get('can_sell')!r}, "
-            f"can_not_sell={d.get('can_not_sell')!r})"
-        )
-    if can_sell is not None and can_sell <= 0:
-        return False, (
-            "GMGN: can_sell wskazuje brak sprzedaży "
-            f"(can_sell={d.get('can_sell')!r}, "
-            f"can_not_sell={d.get('can_not_sell')!r})"
-        )
+    # GMGN's documented token/security response does not define can_sell or
+    # can_not_sell. On SOL these fields can be returned as 0/0 for ordinary
+    # tokens, so they are not evidence of an unsellable token. QUOTE/LIVE entry
+    # still requires the executable Jupiter check in dex_bot.py.
 
     if _num(d.get("honeypot")) or _num(d.get("is_honeypot")):
         return False, "GMGN: honeypot"
@@ -176,8 +164,11 @@ def safety(mint):
         return False, "GMGN: blacklist"
     for k in ("buy_tax", "sell_tax", "average_tax"):
         v = _num(d.get(k))
-        if v is not None and v > SAFE_MAX_TAX_PCT:
-            return False, f"GMGN: {k} {v:g}% > {SAFE_MAX_TAX_PCT:g}%"
+        # GMGN documents tax fields as ratios (0.03 means 3%). Preserve
+        # compatibility with older percentage-valued payloads above 1.
+        tax_pct = v * 100 if v is not None and 0 <= v <= 1 else v
+        if tax_pct is not None and tax_pct > SAFE_MAX_TAX_PCT:
+            return False, f"GMGN: {k} {tax_pct:g}% > {SAFE_MAX_TAX_PCT:g}%"
     if (_num(d.get("high_tax")) or 0) > 0:
         return False, "GMGN: wysoki podatek"
 
@@ -190,8 +181,14 @@ def safety(mint):
     if d.get("renounced_freeze_account") is False:
         return False, "GMGN: freeze nie zrzeczony"
 
+    burn_status = d.get("burn_status")
+    if burn_status is not None:
+        burn = 1.0 if str(burn_status).strip().lower() == "burn" else 0.0
+    else:
+        # Compatibility with prior provider payloads. Current GMGN docs use
+        # burn_status rather than burn_ratio.
+        burn = _num(d.get("burn_ratio")) or 0.0
     lock = d.get("lock_summary") or {}
-    burn = _num(d.get("burn_ratio")) or 0.0
     if burn < SAFE_MIN_LP_BURN and not lock.get("is_locked"):
         return False, f"GMGN: LP spalony {burn:.0%} < {SAFE_MIN_LP_BURN:.0%} i niezablokowany"
 
