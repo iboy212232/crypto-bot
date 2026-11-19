@@ -65,6 +65,16 @@ except Exception:  # pragma: no cover - ml niedostępne
     wallet_summary = latest_wallet_snapshot = None
     _HAVE_ONCHAIN = False
 
+try:
+    from ml.ml_base.copy_trading import (
+        CopyWatchlist, LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
+    )
+    _HAVE_WATCHLIST = True
+except Exception:  # pragma: no cover - panel nadal działa bez ML
+    CopyWatchlist = None
+    LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
+    _HAVE_WATCHLIST = False
+
 
 def config_get(key, default=""):
     """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
@@ -253,6 +263,7 @@ def snapshot():
 
     onchain = _onchain_payload()
     wallet = _wallet_payload()
+    watched_wallets = _watchlist_payload()
 
     return dict(
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
@@ -264,7 +275,7 @@ def snapshot():
         live=dict(trades=live),
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
-        wallet=wallet, onchain=onchain,
+        wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
     )
 
 
@@ -317,6 +328,56 @@ def _wallet_payload() -> dict:
         }
     except Exception:  # pragma: no cover - nie może zepsuć panelu
         return {"available": False, "address": WALLET_ADDRESS}
+
+
+def _watchlist_payload() -> dict:
+    """Read-only list of wallet addresses managed from the dashboard."""
+    if not _HAVE_WATCHLIST:
+        return {"available": False, "wallets": []}
+    try:
+        rows = CopyWatchlist().list()
+        return {"available": True, "wallets": rows}
+    except Exception:
+        return {"available": False, "wallets": []}
+
+
+def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
+    """Add/import or remove watched addresses; never fetches or trades."""
+    if not _HAVE_WATCHLIST:
+        return False, "moduł listy portfeli niedostępny", {}
+    action = str(payload.get("action") or "import")
+    watchlist = CopyWatchlist()
+    if action == "remove":
+        address = str(payload.get("address") or "").strip()
+        if not address:
+            return False, "podaj adres portfela", {}
+        removed = watchlist.remove(address)
+        return removed, "portfel usunięty" if removed else "portfela nie ma na liście", {}
+
+    label = str(payload.get("label") or LABEL_SMART_MONEY)
+    if label not in (LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE):
+        return False, "nieprawidłowa etykieta portfela", {}
+    raw_addresses = payload.get("addresses", "")
+    if not isinstance(raw_addresses, str):
+        return False, "adresy muszą być tekstem", {}
+    addresses = list(dict.fromkeys(
+        line.strip() for line in raw_addresses.replace(",", "\n").splitlines()
+        if line.strip()
+    ))
+    if not addresses:
+        return False, "wklej co najmniej jeden adres", {}
+    # Solana public keys use base58 and are 32–44 chars. Reject malformed rows
+    # as a batch so a typo does not silently create a partial import.
+    alphabet = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+    if any(not 32 <= len(address) <= 44 or not set(address) <= alphabet
+           for address in addresses):
+        return False, "nieprawidłowy adres Solana (base58, 32–44 znaki)", {}
+    note = str(payload.get("note") or "").strip()[:200] or None
+    for address in addresses:
+        watchlist.add(address, label=label, enabled=True, note=note)
+    return True, f"zaimportowano {len(addresses)} portfeli do listy obserwowanych", {
+        "imported": len(addresses),
+    }
 
 # --- proces bota ----------------------------------------------------------
 
@@ -590,6 +651,25 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg, extra = save_setup(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
             return
+        elif self.path == "/api/watchlist":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > 65536:
+                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                return
+            try:
+                payload = json.loads(self.rfile.read(n) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._json({"ok": False, "msg": "oczekiwano obiektu JSON"}, 400)
+                return
+            ok, msg, extra = _manage_watchlist(payload)
+            self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
+            return
         else:
             ok, msg = False, "nie ma takiej akcji"
         self._json({"ok": ok, "msg": msg}, 200 if ok else 409)
@@ -816,6 +896,24 @@ button.primary{background:#1d2f57;border-color:#31508f}
 
   <section>
     <h2>Portfel — śledzone adresy (Stage 10)</h2>
+    <div class="field">
+      <label for="watch_addresses">Dodaj portfele do obserwowania (po jednym adresie w wierszu; można też wkleić listę rozdzieloną przecinkami)</label>
+      <textarea id="watch_addresses" rows="3" placeholder="Adresy publiczne Solana — nigdy nie wklejaj kluczy prywatnych"></textarea>
+    </div>
+    <div class="actions">
+      <select id="watch_label" aria-label="Etykieta portfeli">
+        <option value="smart_money">Smart money</option>
+        <option value="kol">KOL</option>
+        <option value="whale">Whale</option>
+      </select>
+      <button id="watch_import" class="primary">Importuj do obserwowanych</button>
+      <span id="watch_msg" class="hint"></span>
+    </div>
+    <div class="hint">Import dodaje adresy do lokalnej listy obserwowanych. To nie pobiera ich automatycznie i nie kopiuje transakcji.</div>
+    <table>
+      <thead><tr><th>Adres</th><th>Etykieta</th><th>Status</th><th></th></tr></thead>
+      <tbody id="watchlist_rows"></tbody>
+    </table>
     <div id="wallet_card" class="hint">brak skonfigurowanego adresu (ustaw WALLET_ADDRESS w .env)</div>
     <table id="wallet_table">
       <thead><tr><th>Pole</th><th class="num">Wartość</th></tr></thead>
@@ -1066,6 +1164,21 @@ function render(s) {
   </tr>`).join('') : empty(7, 'brak aktywnych lekcji'));
 
   // --- portfel (Stage 10) ---
+  const watchlist = s.watched_wallets || {};
+  const watchRows = watchlist.wallets || [];
+  $('watchlist_rows').innerHTML = watchRows.length ? watchRows.map(w => `<tr>
+    <td class="mono">${esc(w.address)}</td>
+    <td>${esc(w.label)}</td>
+    <td>${w.enabled ? 'aktywny' : 'wyłączony'}</td>
+    <td><button class="watch-remove" data-address="${esc(w.address)}">Usuń</button></td>
+  </tr>`).join('') : empty(4, watchlist.available
+    ? 'brak obserwowanych portfeli' : 'lista portfeli niedostępna');
+  document.querySelectorAll('.watch-remove').forEach(button => {
+    button.onclick = () => manageWatchlist({
+      action: 'remove', address: button.dataset.address
+    });
+  });
+
   const w = s.wallet || {};
   const walletBox = $('wallet_card');
   const walletRows = $('wallet_rows');
@@ -1161,6 +1274,33 @@ async function action(route) {
   refresh();
 }
 
+async function manageWatchlist(payload) {
+  const msg = $('watch_msg');
+  msg.textContent = '…';
+  try {
+    const response = await fetch('/api/watchlist', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-GUI': '1'},
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    msg.textContent = result.msg || (result.ok ? 'ok' : 'błąd');
+    msg.className = 'hint ' + (result.ok ? 'pos' : 'neg');
+    if (result.ok) {
+      $('watch_addresses').value = '';
+      refresh();
+    }
+  } catch (e) {
+    msg.textContent = 'brak połączenia';
+    msg.className = 'hint neg';
+  }
+}
+
+$('watch_import').onclick = () => manageWatchlist({
+  action: 'import',
+  addresses: $('watch_addresses').value,
+  label: $('watch_label').value,
+});
 $('start').onclick = () => action('/api/start');
 $('stop').onclick = () => action('/api/stop');
 $('config').onclick = openSetup;
