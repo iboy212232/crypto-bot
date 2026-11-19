@@ -52,6 +52,18 @@ STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
 TRADES_FILE = os.getenv("DEX_TRADES_FILE", "dex_trades.csv")
 LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
 MEMORY_FILE = os.getenv("DEX_MEMORY_STATE", "dex_memory.json")
+WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
+
+# Opcjonalne dane łańcuchowe (Stage 9/10) - tylko do odczytu, nigdy nie
+# wykonują transakcji. Import chroniony: panel działa też bez pakietu ml.
+try:  # pragma: no cover - zależne od ml/
+    from ml.ml_base.onchain import onchain_summary, latest_onchain_snapshot
+    from ml.ml_base.wallet import wallet_summary, latest_wallet_snapshot
+    _HAVE_ONCHAIN = True
+except Exception:  # pragma: no cover - ml niedostępne
+    onchain_summary = latest_onchain_snapshot = None
+    wallet_summary = latest_wallet_snapshot = None
+    _HAVE_ONCHAIN = False
 
 
 def config_get(key, default=""):
@@ -239,6 +251,9 @@ def snapshot():
         max_position_usd=config_get("MAX_POSITION_USD", "100"),
     )
 
+    onchain = _onchain_payload()
+    wallet = _wallet_payload()
+
     return dict(
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
         trade_sol=num(config_get("TRADE_SOL", "0.05")),
@@ -249,7 +264,45 @@ def snapshot():
         live=dict(trades=live),
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
+        wallet=wallet, onchain=onchain,
     )
+
+
+def _onchain_payload() -> dict:
+    """Dane wywiadu łańcuchowego (Stage 9) - tylko do odczytu."""
+    if not _HAVE_ONCHAIN:
+        return {"available": False}
+    try:
+        summ = onchain_summary() or {}
+        latest = None
+        # Najnowszy mityng, jeśli mamy jakiś snapshot - bez adresu nie ma co
+        # szukać, więc pokazujemy tylko podsumowanie agregowane.
+        return {"available": True, **summ}
+    except Exception:  # pragma: no cover - nie może zepsuć panelu
+        return {"available": False}
+
+
+def _wallet_payload() -> dict:
+    """Dane śledzenia portfela (Stage 10) - tylko do odczytu."""
+    if not _HAVE_ONCHAIN or not WALLET_ADDRESS:
+        return {"available": False, "address": WALLET_ADDRESS}
+    try:
+        summ = wallet_summary() or {}
+        latest = latest_wallet_snapshot(WALLET_ADDRESS) or {}
+        return {
+            "available": True,
+            "address": WALLET_ADDRESS,
+            "total": summ.get("total", 0),
+            "balance_native": latest.get("balance_native"),
+            "balance_usd": latest.get("balance_usd"),
+            "holding_count": latest.get("holding_count"),
+            "pnl_24h_usd": latest.get("pnl_24h_usd"),
+            "win_rate": latest.get("win_rate"),
+            "tx_count_24h": latest.get("tx_count_24h"),
+            "confidence": latest.get("confidence"),
+        }
+    except Exception:  # pragma: no cover - nie może zepsuć panelu
+        return {"available": False, "address": WALLET_ADDRESS}
 
 # --- proces bota ----------------------------------------------------------
 
@@ -692,6 +745,8 @@ button.primary{background:#1d2f57;border-color:#31508f}
     <div class="card"><div class="k">Champion</div><div class="v" id="c_champ">—</div><div class="s">min. 30 transakcji</div></div>
     <div class="card"><div class="k">Demo (papier)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div></div>
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
+    <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
+    <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">snaphoty (Stage 9)</div></div>
   </div>
 
   <section>
@@ -742,6 +797,28 @@ button.primary{background:#1d2f57;border-color:#31508f}
       <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
       <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
       <tbody id="memory"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Portfel — śledzone adresy (Stage 10)</h2>
+    <div id="wallet_card" class="hint">brak skonfigurowanego adresu (ustaw WALLET_ADDRESS w .env)</div>
+    <table id="wallet_table">
+      <thead><tr><th>Pole</th><th class="num">Wartość</th></tr></thead>
+      <tbody id="wallet_rows"></tbody>
+    </table>
+    <table id="wallet_holdings">
+      <thead><tr><th>Mint</th><th class="num">Ilość</th><th class="num">UI</th></tr></thead>
+      <tbody id="wallet_holdings_rows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Wywiad łańcuchowy (Stage 9)</h2>
+    <div id="onchain_card" class="hint">brak danych</div>
+    <table id="onchain_table">
+      <thead><tr><th>Metryka</th><th class="num">Wartość</th></tr></thead>
+      <tbody id="onchain_rows"></tbody>
     </table>
   </section>
 
@@ -960,6 +1037,62 @@ function render(s) {
     <td class="num ${cls(m.ema)}">${m.ema === null ? '—' : m.ema.toFixed(0) + '%'}</td>
     <td class="num">${m.ttl_d === null ? '—' : m.ttl_d.toFixed(0) + ' d'}</td>
   </tr>`).join('') : empty(7, 'brak aktywnych lekcji'));
+
+  // --- portfel (Stage 10) ---
+  const w = s.wallet || {};
+  const walletBox = $('wallet_card');
+  const walletRows = $('wallet_rows');
+  const walletHoldings = $('wallet_holdings');
+  const walletHoldingsRows = $('wallet_holdings_rows');
+  if (!w.available) {
+    walletBox.textContent = w.address
+      ? 'brak skonfigurowanego adresu portfela (WALLET_ADDRESS w .env)'
+      : 'moduł portfela niedostępny';
+    walletBox.className = 'hint neg';
+    walletRows.innerHTML = empty(2, '—');
+    walletHoldings.hidden = true;
+  } else {
+    walletBox.textContent = `portfel ${esc(w.address)} · zaufanie ${w.confidence || '—'}`;
+    walletBox.className = 'hint pos';
+    walletHoldings.hidden = false;
+    const rows = [
+      ['Saldo natywne (SOL)', w.balance_native === null || w.balance_native === undefined ? '—' : Number(w.balance_native).toFixed(4)],
+      ['Saldo (USD)', w.balance_usd === null || w.balance_usd === undefined ? '—' : '$' + nstr(w.balance_usd, 2)],
+      ['Liczba pozycji', w.holding_count === null || w.holding_count === undefined ? '—' : w.holding_count],
+      ['PnL 24h (USD)', w.pnl_24h_usd === null || w.pnl_24h_usd === undefined ? '—' : (w.pnl_24h_usd >= 0 ? '+' : '') + nstr(w.pnl_24h_usd, 2)],
+      ['Win rate', w.win_rate === null || w.win_rate === undefined ? '—' : Number(w.win_rate).toFixed(0) + '%'],
+      ['Transakcje 24h', w.tx_count_24h === null || w.tx_count_24h === undefined ? '—' : w.tx_count_24h],
+      ['Łącznie migawek', w.total === null || w.total === undefined ? '—' : w.total],
+    ];
+    walletRows.innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join('');
+    const holdings = w.holdings || [];
+    walletHoldingsRows.innerHTML = holdings.length ? holdings.map(h => `<tr>
+      <td>${esc(h.mint)}</td>
+      <td class="num">${esc(h.amount)}</td>
+      <td class="num">${esc(h.ui_amount)}</td>
+    </tr>`).join('') : empty(3, 'brak pozycji');
+  }
+
+  // --- wywiad łańcuchowy (Stage 9) ---
+  const o = s.onchain || {};
+  const onchainBox = $('onchain_card');
+  const onchainRows = $('onchain_rows');
+  if (!o.available) {
+    onchainBox.textContent = 'moduł wywiadu łańcuchowego niedostępny';
+    onchainBox.className = 'hint neg';
+    onchainRows.innerHTML = empty(2, '—');
+  } else {
+    onchainBox.textContent = `migawek: ${o.total === undefined ? '—' : o.total} · zaufanie wysokie: ${o.high_confidence_count === undefined ? '—' : o.high_confidence_count}`;
+    onchainBox.className = 'hint pos';
+    const orows = [
+      ['Łącznie migawek', o.total === undefined ? '—' : o.total],
+      ['Zaufanie wysokie', o.high_confidence_count === undefined ? '—' : o.high_confidence_count],
+      ['Zaufanie średnie', o.medium_confidence_count === undefined ? '—' : o.medium_confidence_count],
+      ['Zaufanie niskie', o.low_confidence_count === undefined ? '—' : o.low_confidence_count],
+      ['Zaufanie nieznane', o.unknown_confidence_count === undefined ? '—' : o.unknown_confidence_count],
+    ];
+    onchainRows.innerHTML = orows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join('');
+  }
 
   const logs = s.logs.join("\n");
   if (logs !== lastLog) {
