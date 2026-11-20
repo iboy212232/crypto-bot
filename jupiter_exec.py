@@ -42,6 +42,7 @@ RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
 RPS = float(os.getenv("JUPITER_RPS", "1.0" if API_KEY else "0.5"))
 ORDER_SLIPPAGE_BPS = os.getenv("ORDER_SLIPPAGE_BPS") or None
 ROUNDTRIP_MIN = float(os.getenv("ROUNDTRIP_MIN", "0.92"))
+MAX_JUPITER_IMPACT_PCT = float(os.getenv("MAX_JUPITER_IMPACT_PCT", "10"))
 CHECK_TTL = int(os.getenv("JUPITER_CHECK_TTL", "120"))
 HTTP_TIMEOUT = float(os.getenv("JUPITER_TIMEOUT", "15"))
 MAX_RETRIES = int(os.getenv("JUPITER_RETRIES", "3"))
@@ -215,10 +216,26 @@ class Jupiter:
                 raise JupiterError("wycena kupna = 0")
             back = self.quote(mint, SOL, buy["out_amount"])
             rt = back["out_amount"] / lamports
-            res = dict(ok=rt >= ROUNDTRIP_MIN, round_trip=round(rt, 4),
+            impact = buy["impact_pct"]
+            impact_ok = (
+                impact is not None
+                and abs(impact) * 100 <= MAX_JUPITER_IMPACT_PCT
+            )
+            ok = rt >= ROUNDTRIP_MIN and impact_ok
+            if rt < ROUNDTRIP_MIN:
+                reason = f"round-trip {rt:.1%} < {ROUNDTRIP_MIN:.0%}"
+            elif impact is None:
+                reason = "brak price impact w wycenie Jupitera"
+            elif not impact_ok:
+                reason = (
+                    f"Jupiter price impact {abs(impact) * 100:.1f}% "
+                    f"> {MAX_JUPITER_IMPACT_PCT:.1f}%"
+                )
+            else:
+                reason = "ok"
+            res = dict(ok=ok, round_trip=round(rt, 4),
                        router=buy["router"], fee_bps=buy["fee_bps"], impact=buy["impact_pct"],
-                       reason="ok" if rt >= ROUNDTRIP_MIN
-                       else f"round-trip {rt:.1%} < {ROUNDTRIP_MIN:.0%}")
+                       reason=reason)
         except Exception as e:
             res = dict(ok=False, round_trip=0.0, reason=f"brak trasy kup/sprzedaj: {e}")
         # nieudaną wycenę trzymamy krótko, żeby chwilowa awaria nie blokowała tokena
