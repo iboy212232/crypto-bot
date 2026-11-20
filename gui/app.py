@@ -259,11 +259,18 @@ def snapshot():
         scan_sec=config_get("SCAN_SEC", "150"),
         max_risk_mult=config_get("MAX_RISK_MULT", "2.0"),
         max_position_usd=config_get("MAX_POSITION_USD", "100"),
+        x_verify_required=config_get("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes"),
+        x_api_configured=bool(config_get("X_BEARER_TOKEN", "")),
+        ai_mode=config_get("AI_MODE", "off"),
+        ai_configured=bool(config_get("AI_ADVISOR_URL", "") and config_get("AI_ADVISOR_KEY", "") and config_get("AI_ADVISOR_MODEL", "")),
+        ai_url=config_get("AI_ADVISOR_URL", ""),
+        ai_model=config_get("AI_ADVISOR_MODEL", ""),
     )
 
     onchain = _onchain_payload()
     wallet = _wallet_payload()
     watched_wallets = _watchlist_payload()
+    copy_trading = _copy_trading_payload()
 
     return dict(
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
@@ -276,6 +283,7 @@ def snapshot():
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
         wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
+        copy_trading=copy_trading,
     )
 
 
@@ -339,6 +347,27 @@ def _watchlist_payload() -> dict:
         return {"available": True, "wallets": rows}
     except Exception:
         return {"available": False, "wallets": []}
+
+
+def _copy_trading_payload() -> dict:
+    """Read-only copy-trading signal summary (Stage 11) - only advisory data."""
+    if not _HAVE_WATCHLIST or CopyWatchlist is None:
+        return {"available": False}
+    try:
+        # Reuse CopyWatchlist which is already imported for the dashboard.
+        # Access the underlying CopyTrading module directly for summary.
+        from ml.ml_base.copy_trading import copy_summary, list_copy_signals
+        summ = copy_summary() or {}
+        signals = list_copy_signals(limit=50) or []
+        watched = CopyWatchlist().list()
+        return {
+            "available": True,
+            "summary": summ,
+            "signals": signals,
+            "watched": watched,
+        }
+    except Exception:  # pragma: no cover - must not break the panel
+        return {"available": False}
 
 
 def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
@@ -536,6 +565,30 @@ def save_setup(data):
     jupiter = str(data.get("jupiter") or "").strip()
     if jupiter:
         values["JUPITER_API_KEY"] = jupiter
+    values["X_VERIFY_REQUIRED"] = (
+        "true" if data.get("x_verify_required") else "false"
+    )
+    x_bearer = str(data.get("x_bearer_token") or "").strip()
+    if x_bearer:
+        values["X_BEARER_TOKEN"] = x_bearer
+
+    # --- Doradca AI ---
+    ai_mode = str(data.get("ai_mode") or "off").strip().lower()
+    if ai_mode not in ("off", "veto", "helper"):
+        ai_mode = "off"
+    values["AI_MODE"] = ai_mode
+
+    ai_url = str(data.get("ai_url") or "").strip()
+    if ai_url:
+        values["AI_ADVISOR_URL"] = ai_url
+
+    ai_key = str(data.get("ai_key") or "").strip()
+    if ai_key:
+        values["AI_ADVISOR_KEY"] = ai_key
+
+    ai_model = str(data.get("ai_model") or "").strip()
+    if ai_model:
+        values["AI_ADVISOR_MODEL"] = ai_model
 
     raw = data.get("max_position")
     if raw not in (None, ""):
@@ -670,6 +723,35 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg, extra = _manage_watchlist(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
             return
+        elif self.path == "/api/ai_ask":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > 65536:
+                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                return
+            try:
+                payload = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._json({"ok": False, "msg": "oczekiwano obiektu JSON"}, 400)
+                return
+            question = str(payload.get("question") or "").strip()
+            system = str(payload.get("system") or "").strip() or None
+            if not question:
+                self._json({"ok": False, "msg": "brak pytania"}, 400)
+                return
+            try:
+                import ai_advisor
+                answer = ai_advisor.ask(question, system=system)
+            except Exception as e:
+                self._json({"ok": False, "msg": f"błąd AI: {e}"}, 500)
+                return
+            self._json({"ok": bool(answer), "answer": answer or "", "msg": "brak odpowiedzi od AI" if not answer else ""})
+            return
         else:
             ok, msg = False, "nie ma takiej akcji"
         self._json({"ok": ok, "msg": msg}, 200 if ok else 409)
@@ -754,6 +836,7 @@ button.primary{background:#1d2f57;border-color:#31508f}
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <h1>cryptobot</h1>
     <span id="mode" class="badge">—</span>
+    <span id="ai_badge" class="badge" title="AI">AI: —</span>
     <span id="status" class="dim">…</span>
     <span id="age" class="dim"></span>
   </div>
@@ -815,6 +898,9 @@ button.primary{background:#1d2f57;border-color:#31508f}
     <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
     <details>
       <summary class="hint" style="cursor:pointer">Filtry bezpieczeństwa (zaawansowane)</summary>
+      <label><input id="s_x_required" type="checkbox"> Blokuj wejścia bez poprawnej weryfikacji X</label>
+      <div class="field"><label for="s_x_bearer">X API Bearer Token</label><input id="s_x_bearer" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="hint" id="s_x_hint">Weryfikacja ocenia wiek konta, obserwujących i liczbę postów. To nie potwierdza właściciela projektu.</div>
       <div class="two">
         <div class="field"><label for="s_min_age">Min. wiek tokena (min)</label><input id="s_min_age" type="number" min="0.5" step="0.5"></div>
         <div class="field"><label for="s_min_liq">Min. płynność (USD)</label><input id="s_min_liq" type="number" min="100" step="100"></div>
@@ -823,6 +909,21 @@ button.primary{background:#1d2f57;border-color:#31508f}
       <div class="field"><label for="s_risk">Max mnożnik ryzyka</label><input id="s_risk" type="number" min="1" step="0.1"></div>
       <div class="field"><label for="s_maxpos">Max pozycja (USD, 0=auto)</label><input id="s_maxpos" type="number" min="0" step="1"></div>
       <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 150 s, mnożnik 2.5.</div>
+    </details>
+    <details>
+      <summary class="hint" style="cursor:pointer">Doradca AI (opcjonalny)</summary>
+      <div class="field">
+        <label for="s_ai_mode">Tryb AI</label>
+        <select id="s_ai_mode">
+          <option value="off">wyłączone</option>
+          <option value="veto">veto (może zablokować realne wejście)</option>
+          <option value="helper">pomocnik (tylko odpowiada na pytania w panelu)</option>
+        </select>
+      </div>
+      <div class="field"><label for="s_ai_url">AI endpoint URL (/chat/completions)</label><input id="s_ai_url" placeholder="https://api.openai.com/v1/chat/completions" autocomplete="off"></div>
+      <div class="field"><label for="s_ai_key">Klucz API AI</label><input id="s_ai_key" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="field"><label for="s_ai_model">Model AI</label><input id="s_ai_model" placeholder="gpt-4o-mini" autocomplete="off"></div>
+      <div class="hint">Wklej własny endpoint OpenAI-compatible (OpenAI, x.ai, Groq, lokalny model itp.). AI tylko doradza, nigdy nie handluje.</div>
     </details>
     <div class="actions">
       <button id="s_skip">Demo bez konfiguracji</button>
@@ -938,6 +1039,24 @@ button.primary{background:#1d2f57;border-color:#31508f}
     <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
     <pre id="logs"></pre>
   </section>
+
+  <section>
+    <h2>AI pomocnik</h2>
+    <div class="field">
+      <label for="ai_system">Instrukcja systemowa (opcjonalna)</label>
+      <textarea id="ai_system" rows="3" placeholder="np. Jesteś analitykiem kryptowalut. Odpowiadaj po polsku, zwięźle i konkretnie."></textarea>
+    </div>
+    <div class="field">
+      <label for="ai_question">Twoje pytanie do AI</label>
+      <textarea id="ai_question" rows="3" placeholder="Zapytaj o analizę rynku, ryzyko tokena lub strategię..."></textarea>
+    </div>
+    <div class="actions">
+      <button id="ai_ask" class="primary">Zapytaj AI</button>
+      <span id="ai_msg" class="hint"></span>
+    </div>
+    <div id="ai_answer" class="hint"></div>
+    <div class="hint">AI odpowiada z Twojego własnego endpointu (ustaw AI_ADVISOR_URL, klucz i model w Konfiguracji). AI tylko doradza, nigdy nie dotyka portfela ani transakcji.</div>
+  </section>
 </main>
 <script>window.__INITIAL__ = __INITIAL_DATA__;</script>
 <script>
@@ -1013,6 +1132,11 @@ function fillSetup(s) {
   $('s_path').value = '';
   $('s_b58').value = '';
   $('s_jup').value = '';
+  $('s_x_bearer').value = '';
+  $('s_x_required').checked = !!s.config.x_verify_required;
+  $('s_x_hint').textContent = s.config.x_api_configured
+    ? 'X API skonfigurowane · puste pole zachowuje token'
+    : 'Brak X API tokena · włączony gate będzie odrzucał tokeny';
   $('s_confirm').value = '';
   $('s_min_age').value = s.config.min_age;
   $('s_min_liq').value = s.config.min_liq;
@@ -1021,6 +1145,10 @@ function fillSetup(s) {
   $('s_maxpos').value = s.config.max_position_usd;
   $('s_wallet_hint').textContent = 'obecnie: ' + (s.config.wallet || 'brak portfela') +
     (s.config.wallet ? ' · puste pole = bez zmian' : ' · live wymaga portfela');
+  $('s_ai_mode').value = s.config.ai_mode || 'off';
+  $('s_ai_url').value = s.config.ai_url || '';
+  $('s_ai_key').value = '';
+  $('s_ai_model').value = s.config.ai_model || '';
   $('s_skip').hidden = !!s.configured;
   $('s_msg').textContent = '';
   $('s_msg').className = '';
@@ -1048,12 +1176,18 @@ async function saveSetup(skip) {
     wallet_kind: kind,
     wallet: skip ? '' : (kind === 'file' ? $('s_path').value : $('s_b58').value),
     jupiter: skip ? '' : $('s_jup').value,
+    x_verify_required: skip ? false : $('s_x_required').checked,
+    x_bearer_token: skip ? '' : $('s_x_bearer').value,
     confirm: skip ? '' : $('s_confirm').value,
     min_age: skip ? '' : $('s_min_age').value,
     min_liq: skip ? '' : $('s_min_liq').value,
     scan_sec: skip ? '' : $('s_scan').value,
     risk_mult: skip ? '' : $('s_risk').value,
     max_position: skip ? '' : $('s_maxpos').value,
+    ai_mode: skip ? 'off' : $('s_ai_mode').value,
+    ai_url: skip ? '' : $('s_ai_url').value,
+    ai_key: skip ? '' : $('s_ai_key').value,
+    ai_model: skip ? '' : $('s_ai_model').value,
   };
   $('s_msg').textContent = 'zapisuję…';
   $('s_msg').className = 'dim';
@@ -1096,6 +1230,16 @@ function render(s) {
   $('c_mode').textContent = s.mode.toUpperCase();
   $('c_mode_s').textContent = s.mode === 'live' ? `${s.trade_sol} SOL / poz.` :
     s.mode === 'quote' ? `papier + wyceny · $${s.trade_usd} / poz.` : `$${s.trade_usd} / poz.`;
+  const ai = $('ai_badge');
+  if (s.config.ai_configured) {
+    ai.textContent = `AI: ${s.config.ai_model || 'model'}`;
+    ai.className = 'badge ' + s.config.ai_mode;
+    ai.title = `AI ${s.config.ai_mode} · ${s.config.ai_url || 'brak URL'}`;
+  } else {
+    ai.textContent = 'AI: wyłączone';
+    ai.className = 'badge off';
+    ai.title = 'Skonfiguruj AI w ustawieniach';
+  }
   $('c_open').textContent = s.positions.length;
   const real = s.positions.filter(p => p.real).length;
   $('c_open_s').textContent = real ? `${real} LIVE` : 'tylko papier';
@@ -1310,6 +1454,35 @@ $('s_skip').onclick = () => saveSetup(true);
 $('s_mode').onchange = toggleSetup;
 $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
+$('ai_ask').onclick = askAI;
+
+async function askAI() {
+  const msg = $('ai_msg');
+  const answer = $('ai_answer');
+  msg.textContent = '…';
+  answer.textContent = '';
+  answer.className = 'hint';
+  try {
+    const response = await fetch('/api/ai_ask', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-GUI': '1'},
+      body: JSON.stringify({
+        question: $('ai_question').value,
+        system: $('ai_system').value,
+      }),
+    });
+    const result = await response.json();
+    msg.textContent = result.msg || (result.ok ? 'ok' : 'błąd');
+    msg.className = 'hint ' + (result.ok ? 'pos' : 'neg');
+    if (result.ok) {
+      answer.textContent = result.answer || '(pusta odpowiedź)';
+      answer.className = 'hint pos';
+    }
+  } catch (e) {
+    msg.textContent = 'brak połączenia';
+    msg.className = 'hint neg';
+  }
+}
 document.querySelectorAll('.sort-btn').forEach(button => {
   button.onclick = () => chooseTradeSort(button.dataset.sortTable, button.dataset.sortKey);
 });

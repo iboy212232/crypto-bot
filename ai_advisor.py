@@ -1,27 +1,19 @@
 """
-Opcjonalny doradca AI dla dex_bot.py.
+Prosty doradca AI - każdy może wkleić swój endpoint OpenAI-compatible.
+Tylko odpowiada na pytania, nigdy nie dotyka portfela ani transakcji.
 
-Zasady (ważniejsze niż jakość podpowiedzi):
-  * AI NIGDY nie dotyka portfela, kluczy ani transakcji. Tylko "allow"/"deny".
-  * Werdykt liczy się w tle (ThreadPoolExecutor), więc nie spowalnia wejścia.
-  * Twardy budżet zapytań na godzinę i timeout; przy braku werdyktu decyduje AI_FAIL_MODE.
-  * Nazwa/opis tokena to DANE NIEZAUFANE - mogą zawierać prompt injection.
-    Model dostaje je w bloku <dane> i instrukcję, że to nie polecenia.
-  * Każde zapytanie i odpowiedź ląduje w ai_audit.jsonl (bez kluczy i salda portfela).
-
-Tryby (AI_MODE):
-  off    - wyłączone (domyślnie)
-  veto   - doradca może zablokować PRAWDZIWE wejście (papier działa dalej)
-  review - bez wpływu na wejścia; co godzinę pisze ai_review.md z analizą transakcji
-
-Zmienne:
-  AI_ADVISOR_URL   pełny URL endpointu /chat/completions (OpenAI-compatible)
-  AI_ADVISOR_KEY   klucz API
-  AI_ADVISOR_MODEL nazwa modelu
-  AI_FAIL_MODE     open (brak werdyktu = wpuszczamy) | closed (brak = blokujemy)
-  AI_MAX_CALLS_H   max zapytań na godzinę (domyślnie 30)
+Zmienne środowiskowe:
+  AI_MODE            off | veto | review | helper
+  AI_ADVISOR_URL     pełny URL endpointu /chat/completions
+                     (np. https://api.openai.com/v1/chat/completions
+                      lub https://api.x.ai/v1/chat/completions itp.)
+  AI_ADVISOR_KEY     klucz API
+  AI_ADVISOR_MODEL   nazwa modelu (np. gpt-4o-mini, grok-3-mini)
+  AI_TIMEOUT         timeout zapytania w sekundach (domyślnie 20)
+  AI_FAIL_MODE       open (brak werdyktu = wpuszczamy) | closed (blokujemy)
+  AI_MAX_INPUT_CHARS maks. znaków wejścia (przycinanie kontekstu, domyślnie 6000)
 """
-import os, json, time, logging, threading, random
+import os, json, time, logging, threading
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -38,16 +30,9 @@ MODE = os.getenv("AI_MODE", "off").strip().lower()
 URL = os.getenv("AI_ADVISOR_URL", "").strip()
 KEY = os.getenv("AI_ADVISOR_KEY", "").strip()
 MODEL = os.getenv("AI_ADVISOR_MODEL", "").strip()
-TIMEOUT = float(os.getenv("AI_TIMEOUT", "8"))
-MAX_CALLS_H = int(os.getenv("AI_MAX_CALLS_H", "30"))
+TIMEOUT = float(os.getenv("AI_TIMEOUT", "20"))
 FAIL_MODE = os.getenv("AI_FAIL_MODE", "open").strip().lower()
 VERDICT_TTL = float(os.getenv("AI_VERDICT_TTL", "600"))
-REVIEW_EVERY = float(os.getenv("AI_REVIEW_SEC", "3600"))
-AUDIT_FILE = os.getenv("AI_AUDIT_FILE", "ai_audit.jsonl")
-REVIEW_FILE = os.getenv("AI_REVIEW_FILE", "ai_review.md")
-# Modele zapasowe (np. "gpt-4o-mini,claude-3-5-sonnet") - próbowane po kolei.
-FALLBACKS = [m.strip() for m in os.getenv("AI_ADVISOR_MODEL_FALLBACKS", "").split(",") if m.strip()]
-# Przycinanie kontekstu: maks. znaków wejścia, żeby nie przekroczyć okna modelu.
 MAX_INPUT = int(os.getenv("AI_MAX_INPUT_CHARS", "6000"))
 
 SYSTEM = (
@@ -64,13 +49,12 @@ SYSTEM = (
 _lock = threading.Lock()
 _verdicts = {}     # mint -> (ts, {"action": ...} | None)
 _pending = {}      # mint -> (ts, Future)
-_calls = []        # znaczniki czasu zapytań (budżet godzinowy)
-_last_review = 0.0
 _executor = None
 
 
-def _enabled():
-    return MODE in ("veto", "review") and bool(URL and MODEL)
+def enabled():
+    """Czy AI jest skonfigurowane (URL + klucz + model)."""
+    return bool(URL and KEY and MODEL)
 
 
 def _get_executor():
@@ -79,32 +63,6 @@ def _get_executor():
         if _executor is None:
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai")
         return _executor
-
-
-def _budget_ok():
-    now = time.time()
-    with _lock:
-        while _calls and now - _calls[0] > 3600:
-            _calls.pop(0)
-        return len(_calls) < MAX_CALLS_H
-
-
-def _audit(rec):
-    try:
-        with open(AUDIT_FILE, "a") as fh:
-            fh.write(json.dumps({"ts": int(time.time()), **rec}, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
-
-
-def _retry_after(resp, attempt):
-    after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
-    if after:
-        try:
-            return max(0.0, min(30.0, float(after)))
-        except ValueError:
-            pass
-    return min(30.0, 0.5 * 2 ** attempt + random.random() * 0.5)
 
 
 def _prune(messages):
@@ -130,35 +88,33 @@ def _prune(messages):
 
 
 def _post(messages, max_tokens=300):
+    """Wysyła zapytanie do modelu AI, zwraca tekst odpowiedzi."""
     headers = {"Content-Type": "application/json"}
     if KEY:
         headers["Authorization"] = f"Bearer {KEY}"
     messages = _prune(messages)
-    models = [MODEL] + [m for m in FALLBACKS if m != MODEL]
-    last = ""
-    for model in models:
-        body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
-        for attempt in range(2):
-            b = dict(body)
-            if attempt == 0:
-                b["response_format"] = {"type": "json_object"}
-            try:
-                r = requests.post(URL, headers=headers, json=b, timeout=TIMEOUT)
-            except requests.RequestException as e:
-                last = f"{type(e).__name__}: {e}"
-                time.sleep(min(10.0, 0.5 * 2 ** attempt + random.random() * 0.5))
-                continue
-            if r.status_code == 429 or 500 <= r.status_code < 600:
-                last = f"{r.status_code}"
-                if attempt + 1 < 2:
-                    time.sleep(_retry_after(r, attempt))
-                    continue
-                break                       # przejdź do modelu zapasowego
-            if r.status_code == 400 and attempt == 0:
-                continue                    # część dostawców nie zna response_format
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
-    raise RuntimeError(f"wszystkie modele zawiodły ({last or 'brak odpowiedzi'})")
+    body = {"model": MODEL, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+    r = requests.post(URL, headers=headers, json=body, timeout=TIMEOUT)
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"]
+
+
+def ask(question, system=None, max_tokens=500):
+    """
+    Zadaje pytanie AI i zwraca tekst odpowiedzi (lub None przy błędzie).
+    Używane przez panel GUI - każdy może wkleić swój endpoint i model.
+    """
+    if not enabled():
+        return None
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": question})
+    try:
+        return _post(messages, max_tokens=max_tokens)
+    except Exception as e:
+        log.warning(f"[AI] błąd zapytania: {e}")
+        return None
 
 
 def _parse(txt):
@@ -195,26 +151,18 @@ def _context(p):
 
 
 def _veto_call(mint, ctx):
-    if not _budget_ok():
-        _audit({"kind": "veto", "mint": mint, "skipped": "budget"})
-        return None
-    with _lock:
-        _calls.append(time.time())
     try:
         txt = _post([{"role": "system", "content": SYSTEM},
                      {"role": "user", "content": "<dane>" + json.dumps(ctx, ensure_ascii=False) + "</dane>"}])
-        verdict = _parse(txt)
-        _audit({"kind": "veto", "mint": mint, "verdict": verdict, "model": MODEL})
-        return verdict
+        return _parse(txt)
     except Exception as e:
-        _audit({"kind": "veto", "mint": mint, "error": str(e)[:200]})
         log.warning(f"[AI] brak werdyktu dla {mint}: {e}")
         return None
 
 
 def schedule(p):
     """Startuje analizę w tle (raz na mint). Nie blokuje pętli bota."""
-    if not _enabled() or MODE != "veto" or not p.get("mint"):
+    if not enabled() or MODE != "veto" or not p.get("mint"):
         return
     mint = p["mint"]
     now = time.time()
@@ -230,7 +178,7 @@ def schedule(p):
 
 def allow(p):
     """True = można wejść prawdziwymi pieniędzmi. Tylko tryb veto ma prawo powiedzieć nie."""
-    if not _enabled() or MODE != "veto":
+    if not enabled() or MODE != "veto":
         return True
     mint = p.get("mint")
     now = time.time()
@@ -252,7 +200,7 @@ def allow(p):
 
 def confidence(mint):
     """Zwraca confidence (0..1) z cache werdyktu albo None, jeśli brak werdyktu."""
-    if not _enabled() or MODE != "veto" or not mint:
+    if not enabled() or MODE != "veto" or not mint:
         return None
     now = time.time()
     with _lock:
@@ -273,37 +221,5 @@ def confidence(mint):
 
 
 def review_async(trades):
-    """W trybie review: analiza ostatnich transakcji w tle, wynik do ai_review.md."""
-    global _last_review
-    if not _enabled() or MODE != "review" or not trades:
-        return
-    now = time.time()
-    with _lock:
-        if now - _last_review < REVIEW_EVERY:
-            return
-        _last_review = now
-    rows = [{k: t.get(k) for k in ("arm", "name", "pnl_pct", "reason", "hold_min")}
-            for t in trades[-80:]]
-    _get_executor().submit(_review_call, rows)
-
-
-def _review_call(rows):
-    if not _budget_ok():
-        return
-    with _lock:
-        _calls.append(time.time())
-    try:
-        txt = _post([
-            {"role": "system", "content": (
-                "Jesteś analitykiem wyników bota memecoinowego. Na podstawie transakcji wskaż: "
-                "które ramię strategii naprawdę zarabia, jakie warunki poprzedzały straty, "
-                "oraz 3 konkretne, testowalne zmiany parametrów. Zwięźle, po polsku, markdown."
-            )},
-            {"role": "user", "content": json.dumps(rows, ensure_ascii=False)},
-        ], max_tokens=700)
-        with open(REVIEW_FILE, "w") as fh:
-            fh.write(txt)
-        _audit({"kind": "review", "rows": len(rows), "model": MODEL})
-        log.info(f"[AI] nowa analiza w {REVIEW_FILE}")
-    except Exception as e:
-        _audit({"kind": "review", "error": str(e)[:200]})
+    """W trybie review: placeholder - analiza transakcji dostępna przez panel AI helper."""
+    pass
