@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cryptobot
+      POSTGRES_USER: cryptobot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cryptobot -d cryptobot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bot:
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      LIVE_MODE: ${LIVE_MODE:-off}
+      DATABASE_URL: postgresql://cryptobot:${POSTGRES_PASSWORD}@db:5432/cryptobot
+      DEX_STATE_FILE: /app/data/dex_state.json
+      DEX_TRADES_FILE: /app/data/dex_trades.csv
+      DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
+      DEX_MEMORY_STATE: /app/data/dex_memory.json
+      DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
+      DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
+    volumes:
+      - bot_data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+volumes:
+  postgres_data:
+  bot_data:
