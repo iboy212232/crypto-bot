@@ -1,21 +1,16 @@
+"""Shared bot memory.
+
+Paper-trade outcomes and lessons are stored in the configured database.
+SQLite is used by default; PostgreSQL is used when DATABASE_URL (or
+SHARED_DATABASE_URL) is set, so several bot instances can share memory.
 """
-Warstwa pamięci bota (wzorzec z claudefi).
-
-Po każdej zamkniętej transakcji zapisujemy wynik w kubełku warunków wejścia
-(ramię + płynność + wiek + zmianа m5). Z historii powstają lekcje:
-  * WARN    - kubełek regularnie przegrywa; blokuje wejścia w podobnych warunkach
-  * PATTERN - kubełek regularnie wygrywa; tylko informacja w raporcie
-Lekcje mają TTL (WARN 60 dni, PATTERN 90 dni), scalają się przy podobieństwie
->=70% i są usuwane, gdy ich skuteczność spadnie poniżej 30%.
-
-To NIE jest uczenie modelu. To deterministyczna pamięć progowa: te same
-warunki wejścia zawsze dają ten sam kubełek, więc wynik jest powtarzalny.
-
-Pliki:
-  DEX_MEMORY_STATE (domyślnie dex_memory.json) - aktywne lekcje + statystyki
-  DEX_MEMORY_LOG   (domyślnie dex_memory.jsonl) - surowe zdarzenia (audyt)
-"""
-import os, json, time, logging
+import json
+import os
+import socket
+import time
+import uuid
+import logging
+from pathlib import Path
 
 try:
     from dotenv import load_dotenv
@@ -25,56 +20,87 @@ except ImportError:
 
 log = logging.getLogger("memory")
 
+# Backward-compatible configuration. The files are still written as an audit log,
+# but the database is now the source of truth for lessons.
 STATE_FILE = os.getenv("DEX_MEMORY_STATE", "dex_memory.json")
 LOG_FILE = os.getenv("DEX_MEMORY_LOG", "dex_memory.jsonl")
 WARN_TTL = float(os.getenv("MEMORY_WARN_TTL_D", "60")) * 86400
 PATTERN_TTL = float(os.getenv("MEMORY_PATTERN_TTL_D", "90")) * 86400
-MIN_SAMPLES = int(os.getenv("MEMORY_MIN_SAMPLES", "8"))       # ile transakcji, by wyciągnąć wniosek
-FAST_SAMPLES = int(os.getenv("MEMORY_FAST_SAMPLES", "3"))     # szybka ścieżka (EMA)
-WARN_WIN = float(os.getenv("MEMORY_WARN_WIN", "0.25"))       # poniżej = WARN
-PATTERN_WIN = float(os.getenv("MEMORY_PATTERN_WIN", "0.65"))  # powyżej = PATTERN
-PRUNE_WIN = float(os.getenv("MEMORY_PRUNE_WIN", "0.30"))      # poniżej = usuń lekcję
-RECOVER_WIN = float(os.getenv("MEMORY_RECOVER_WIN", "0.50"))  # powyżej = zdejmij WARN
-EMA_ALPHA = float(os.getenv("MEMORY_EMA_ALPHA", "0.35"))      # 0..1, większe = szybsza adaptacja
-SHOCK_PCT = float(os.getenv("MEMORY_SHOCK_PCT", "-50"))       # jedna taka strata = natychmiast WARN
+MIN_SAMPLES = int(os.getenv("MEMORY_MIN_SAMPLES", "8"))
+FAST_SAMPLES = int(os.getenv("MEMORY_FAST_SAMPLES", "3"))
+WARN_WIN = float(os.getenv("MEMORY_WARN_WIN", "0.25"))
+PATTERN_WIN = float(os.getenv("MEMORY_PATTERN_WIN", "0.65"))
+PRUNE_WIN = float(os.getenv("MEMORY_PRUNE_WIN", "0.30"))
+RECOVER_WIN = float(os.getenv("MEMORY_RECOVER_WIN", "0.50"))
+EMA_ALPHA = float(os.getenv("MEMORY_EMA_ALPHA", "0.35"))
+SHOCK_PCT = float(os.getenv("MEMORY_SHOCK_PCT", "-50"))
 SHOCK_TTL = float(os.getenv("MEMORY_SHOCK_TTL_D", "0.25")) * 86400
 SHOCK_REASONS = {"rug", "liq-collapse", "brak-tokenów"}
-SIM = float(os.getenv("MEMORY_SIM", "0.70"))                  # próg scalania
+SIM = float(os.getenv("MEMORY_SIM", "0.70"))
 MAX_LESSONS = int(os.getenv("MEMORY_MAX_LESSONS", "500"))
 
-_state = None      # {"lessons": {key: {...}}}
+INSTANCE_ID = os.getenv("BOT_INSTANCE_ID", socket.gethostname())
+_DB_AVAILABLE = True
+_LAST_DB_ERROR = None
+_state = None
 _dirty = False
+
+
+def _db_module():
+    try:
+        from ml.ml_base import db as dbm
+        return dbm
+    except Exception:
+        try:
+            import importlib.util
+            path = Path(__file__).resolve().parent / "ml" / "ml_base" / "db.py"
+            spec = importlib.util.spec_from_file_location("cryptobot_db", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+        except Exception:
+            return None
+
+
+def _connect():
+    global _DB_AVAILABLE, _LAST_DB_ERROR
+    dbm = _db_module()
+    if dbm is not None:
+        try:
+            con = dbm.connect()
+            _DB_AVAILABLE = True
+            _LAST_DB_ERROR = None
+            return con
+        except Exception as e:
+            _DB_AVAILABLE = False
+            _LAST_DB_ERROR = str(e)
+            raise
+    import sqlite3
+    path = Path("dex_memory.sqlite3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def db_available():
+    try:
+        con = _connect()
+        con.execute("SELECT 1")
+        con.close()
+        return True
+    except Exception as e:
+        global _LAST_DB_ERROR
+        _LAST_DB_ERROR = str(e)
+        return False
+
+
+def last_db_error():
+    return _LAST_DB_ERROR
 
 
 def _now():
     return time.time()
-
-
-def _load():
-    global _state
-    if _state is not None:
-        return _state
-    try:
-        with open(STATE_FILE) as fh:
-            _state = json.load(fh)
-    except (OSError, ValueError):
-        _state = {}
-    _state.setdefault("lessons", {})
-    return _state
-
-
-def _save():
-    global _dirty
-    if not _dirty:
-        return
-    try:
-        tmp = STATE_FILE + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump(_state, fh, ensure_ascii=False, indent=1)
-        os.replace(tmp, STATE_FILE)
-        _dirty = False
-    except OSError as e:
-        log.warning(f"nie mogę zapisać pamięci: {e}")
 
 
 def _band_liq(liq):
@@ -109,7 +135,6 @@ def _band_m5(pc):
 
 
 def bucket(arm, liq, age_min, pc_m5):
-    """Deterministyczny klucz warunków wejścia."""
     return f"{arm}|{_band_liq(liq)}|{_band_age(age_min)}|{_band_m5(pc_m5)}"
 
 
@@ -126,128 +151,257 @@ def _similar(a, b):
 
 def _log_event(ev):
     try:
-        with open(LOG_FILE, "a") as fh:
+        with open(LOG_FILE, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
 
+def _row_to_lesson(row):
+    return {
+        "arm": row["arm"],
+        "n": int(row["n"] or 0),
+        "wins": int(row["wins"] or 0),
+        "pnl_sum": float(row["pnl_sum"] or 0),
+        "created": float(row["created"] or 0),
+        "updated": float(row["updated"] or 0),
+        "kind": row["kind"],
+        "ttl": float(row["ttl"] or 0),
+        "ema_win": None if row["ema_win"] is None else float(row["ema_win"]),
+        "ema_pnl": None if row["ema_pnl"] is None else float(row["ema_pnl"]),
+        "shock": bool(row["shock"]),
+    }
+
+
+def _fetch_lessons(con, arm=None):
+    if arm is None:
+        rows = con.execute("SELECT * FROM memory_lessons").fetchall()
+    else:
+        rows = con.execute("SELECT * FROM memory_lessons WHERE arm=?", (arm,)).fetchall()
+    return {row["lesson_key"]: _row_to_lesson(row) for row in rows}
+
+
+def _load():
+    global _state
+    try:
+        con = _connect()
+    except Exception as e:
+        log.warning(f"pamięć: baza niedostępna: {e}")
+        return {"lessons": {}}
+    try:
+        lessons = _fetch_lessons(con)
+    finally:
+        con.close()
+    _state = {"lessons": lessons}
+    return _state
+
+
+def _save():
+    # Database writes are immediate; kept for compatibility.
+    return None
+
+
 def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=None):
-    """Zapisuje wynik transakcji i aktualizuje lekcje. Wywoływane przy zamknięciu."""
     global _dirty
-    st = _load()
+    event_id = str(uuid.uuid4())
     key = bucket(arm, liq, age_min, pc_m5)
     now = _now()
     ev = dict(ts=int(now), arm=arm, key=key, pnl_pct=round(float(pnl_pct), 2),
               reason=reason, hold_min=round(float(hold_min), 1),
-              name=name, mint=mint)
+              name=name, mint=mint, event_id=event_id, instance_id=INSTANCE_ID)
     _log_event(ev)
 
-    les = st["lessons"]
-    # scalanie: jeśli istnieje podobna lekcja dla tego samego ramienia, dopisz próbki
-    target = key
-    if target not in les:
-        for k, v in les.items():
-            if v.get("arm") == arm and _similar(k, key) >= SIM:
-                target = k
-                break
-    item = les.get(target)
-    if not item:
-        item = les[target] = dict(arm=arm, n=0, wins=0, pnl_sum=0.0,
-                                  created=now, updated=now, kind=None, ttl=0,
-                                  ema_win=None, ema_pnl=None, shock=False)
-    item["n"] += 1
-    item["wins"] += 1 if pnl_pct > 0 else 0
-    item["pnl_sum"] += float(pnl_pct)
-    item["updated"] = now
-
-    # EMA: ostatnie transakcje ważą więcej, więc pamięć szybciej łapie zmianę reżimu
-    w = 1.0 if pnl_pct > 0 else 0.0
-    if item.get("ema_win") is None:
-        item["ema_win"], item["ema_pnl"] = w, float(pnl_pct)
-    else:
-        item["ema_win"] = EMA_ALPHA * w + (1 - EMA_ALPHA) * item["ema_win"]
-        item["ema_pnl"] = EMA_ALPHA * float(pnl_pct) + (1 - EMA_ALPHA) * item["ema_pnl"]
-    ew, ep = item["ema_win"], item["ema_pnl"]
-
-    n, mean = item["n"], item["pnl_sum"] / max(item["n"], 1)
-    win = item["wins"] / max(item["n"], 1)
-    shock = float(pnl_pct) <= SHOCK_PCT or (reason or "").lower() in SHOCK_REASONS
-
-    if shock:
-        # jedna katastrofa (rug / zawalenie płynności / -50%) = natychmiastowa blokada
-        item["kind"], item["ttl"], item["shock"] = "warn", now + SHOCK_TTL, True
-        log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/86400:.0f} dni")
-    elif n >= FAST_SAMPLES and ew < WARN_WIN and ep < 0:
-        item["kind"], item["ttl"], item["shock"] = "warn", now + WARN_TTL, False
-    elif n >= MIN_SAMPLES and win < WARN_WIN and mean < 0:
-        item["kind"], item["ttl"], item["shock"] = "warn", now + WARN_TTL, False
-    elif n >= FAST_SAMPLES and ew >= PATTERN_WIN and ep > 0:
-        item["kind"], item["ttl"] = "pattern", now + PATTERN_TTL
-    elif item.get("kind") == "pattern" and n >= FAST_SAMPLES and ew < PRUNE_WIN:
-        # wzorzec przestał działać - usuwamy
-        les.pop(target, None)
-        _dirty = True
-        _save()
+    try:
+        con = _connect()
+    except Exception as e:
+        _queue_outbox({"action": "record", "event_id": event_id, "args": {
+            "arm": arm, "liq": liq, "age_min": age_min, "pc_m5": pc_m5,
+            "pnl_pct": pnl_pct, "reason": reason, "hold_min": hold_min,
+            "name": name, "mint": mint}})
+        log.warning(f"pamięć: zapiszę wynik później (baza niedostępna): {e}")
         return
-    elif item.get("kind") == "warn" and n >= FAST_SAMPLES and ew >= RECOVER_WIN and ep > 0:
-        # warunki się poprawiły - zdejmujemy blokadę
-        item["kind"], item["ttl"], item["shock"] = None, 0, False
-        log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
-    _dirty = True
-    _save()
+
+    try:
+        try:
+            con.execute(
+                """INSERT INTO memory_events
+                   (event_id, ts, arm, bucket_key, pnl_pct, reason, hold_min, name, mint, instance_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (event_id, now, arm, key, float(pnl_pct), reason, float(hold_min), name, mint, INSTANCE_ID),
+            )
+            inserted = True
+        except Exception:
+            # Duplicate or unavailable event: do not aggregate it twice.
+            inserted = False
+
+        if inserted:
+            lessons = _fetch_lessons(con, arm)
+            target = key
+            if target not in lessons:
+                for k, v in lessons.items():
+                    if v.get("arm") == arm and _similar(k, key) >= SIM:
+                        target = k
+                        break
+            row = con.execute("SELECT * FROM memory_lessons WHERE lesson_key=?", (target,)).fetchone()
+            if row is None:
+                con.execute(
+                    """INSERT INTO memory_lessons
+                       (lesson_key, arm, n, wins, pnl_sum, created, updated, kind, ttl,
+                        ema_win, ema_pnl, shock, instance_id)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (target, arm, 0, 0, 0.0, now, now, None, 0.0, None, None, 0, INSTANCE_ID),
+                )
+            item = _row_to_lesson(con.execute(
+                "SELECT * FROM memory_lessons WHERE lesson_key=?", (target,)).fetchone())
+
+            item["n"] = int(item["n"]) + 1
+            item["wins"] = int(item["wins"]) + (1 if pnl_pct > 0 else 0)
+            item["pnl_sum"] = float(item["pnl_sum"]) + float(pnl_pct)
+            item["updated"] = now
+
+            w = 1.0 if pnl_pct > 0 else 0.0
+            if item.get("ema_win") is None:
+                item["ema_win"], item["ema_pnl"] = w, float(pnl_pct)
+            else:
+                item["ema_win"] = EMA_ALPHA * w + (1 - EMA_ALPHA) * item["ema_win"]
+                item["ema_pnl"] = EMA_ALPHA * float(pnl_pct) + (1 - EMA_ALPHA) * item["ema_pnl"]
+            ew, ep = item["ema_win"], item["ema_pnl"]
+
+            n, mean = item["n"], item["pnl_sum"] / max(item["n"], 1)
+            win = item["wins"] / max(item["n"], 1)
+            shock = float(pnl_pct) <= SHOCK_PCT or (reason or "").lower() in SHOCK_REASONS
+
+            kind = item.get("kind")
+            ttl = item.get("ttl", 0)
+            if shock:
+                kind, ttl, shock_flag = "warn", now + SHOCK_TTL, True
+                log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/86400:.0f} dni")
+            elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
+                kind, ttl, shock_flag = "warn", now + WARN_TTL, False
+            elif n >= MIN_SAMPLES and win < WARN_WIN and mean < 0:
+                kind, ttl, shock_flag = "warn", now + WARN_TTL, False
+            elif n >= FAST_SAMPLES and ew is not None and ew >= PATTERN_WIN and ep > 0:
+                kind, ttl = "pattern", now + PATTERN_TTL
+                shock_flag = False
+            elif kind == "pattern" and n >= FAST_SAMPLES and ew is not None and ew < PRUNE_WIN:
+                con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (target,))
+                con.commit()
+                con.close()
+                return
+            elif kind == "warn" and n >= FAST_SAMPLES and ew is not None and ew >= RECOVER_WIN and ep > 0:
+                kind, ttl, shock_flag = None, 0, False
+                log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
+            else:
+                shock_flag = item.get("shock", False)
+
+            con.execute(
+                """UPDATE memory_lessons
+                   SET n=?, wins=?, pnl_sum=?, updated=?, kind=?, ttl=?, ema_win=?, ema_pnl=?, shock=?
+                   WHERE lesson_key=?""",
+                (item["n"], item["wins"], item["pnl_sum"], item["updated"], kind, ttl,
+                 item["ema_win"], item["ema_pnl"], 1 if shock_flag else 0, target),
+            )
+        con.commit()
+    except Exception as e:
+        log.warning(f"pamięć: nie zapisałem wyniku {name}: {e}")
+        try:
+            con.rollback()
+        except Exception:
+            pass
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
 
 
 def cooldown(arm, liq, age_min, pc_m5, minutes=30):
-    """Krótka blokada po stracie - nie czekamy na 3 próbki."""
-    global _dirty
-    st = _load()
     key = bucket(arm, liq, age_min, pc_m5)
     now = _now()
-    les = st["lessons"]
-    item = les.get(key)
-    if not item:
-        item = les[key] = dict(arm=arm, n=0, wins=0, pnl_sum=0.0,
-                               created=now, updated=now, kind=None, ttl=0,
-                               ema_win=None, ema_pnl=None, shock=False)
-    item["kind"] = "warn"
-    item["ttl"] = now + float(minutes) * 60
-    item["shock"] = False
-    item["updated"] = now
-    _dirty = True
-    _save()
-    log.info(f"pamięć: cooldown {key} na {minutes} min")
+    try:
+        con = _connect()
+    except Exception as e:
+        _queue_outbox({"action": "cooldown", "args": {
+            "arm": arm, "liq": liq, "age_min": age_min, "pc_m5": pc_m5, "minutes": minutes}})
+        log.warning(f"pamięć: cooldown zapiszę później (baza niedostępna): {e}")
+        return
+    try:
+        row = con.execute("SELECT * FROM memory_lessons WHERE lesson_key=?", (key,)).fetchone()
+        if row is None:
+            con.execute(
+                """INSERT INTO memory_lessons
+                   (lesson_key, arm, n, wins, pnl_sum, created, updated, kind, ttl,
+                    ema_win, ema_pnl, shock, instance_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, arm, 0, 0, 0.0, now, now, "warn", now + float(minutes) * 60,
+                 None, None, 0, INSTANCE_ID),
+            )
+        else:
+            con.execute(
+                """UPDATE memory_lessons
+                   SET kind=?, ttl=?, updated=?, shock=0
+                   WHERE lesson_key=?""",
+                ("warn", now + float(minutes) * 60, now, key),
+            )
+        con.commit()
+        log.info(f"pamięć: cooldown {key} na {minutes} min")
+    except Exception as e:
+        log.warning(f"pamięć: nie mogę zapisać cooldown: {e}")
+        try:
+            con.rollback()
+        except Exception:
+            pass
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
 
 
 def check(arm, liq, age_min, pc_m5):
-    """(ok, powód). False = aktywna lekcja WARN blokuje wejście w tych warunkach."""
-    st = _load()
-    key = bucket(arm, liq, age_min, pc_m5)
+    try:
+        con = _connect()
+    except Exception as e:
+        log.warning(f"pamięć: baza niedostępna, pomijam blokadę: {e}")
+        return True, ""
     now = _now()
-    les = st["lessons"]
-    # dokładny kubełek
-    candidates = [key] + [k for k in les if k != key and _similar(k, key) >= SIM and les[k].get("arm") == arm]
+    key = bucket(arm, liq, age_min, pc_m5)
+    try:
+        rows = con.execute("SELECT * FROM memory_lessons WHERE arm=?", (arm,)).fetchall()
+    finally:
+        con.close()
+    lessons = {row["lesson_key"]: _row_to_lesson(row) for row in rows}
+    candidates = [key] + [k for k in lessons if k != key and _similar(k, key) >= SIM and lessons[k].get("arm") == arm]
     for k in candidates:
-        item = les.get(k)
+        item = lessons.get(k)
         if not item or item.get("kind") != "warn":
             continue
-        if item.get("ttl", 0) < now:          # wygasła
+        if item.get("ttl", 0) < now:
             continue
-        n, win, mean = item["n"], item["wins"] / max(item["n"], 1), item["pnl_sum"] / max(item["n"], 1)
+        n = item["n"]
+        win = item["wins"] / max(n, 1)
+        mean = item["pnl_sum"] / max(n, 1)
         tag = "szok" if item.get("shock") else "stat"
         return False, f"pamięć[{tag}]: {k} wygrywa {win:.0%} z {n} (śr {mean:+.1f}%)"
     return True, ""
 
 
 def pattern(arm, liq, age_min, pc_m5):
-    """True jeśli dla tych warunków jest aktywna lekcja PATTERN (dobry kubełek)."""
-    st = _load()
-    key = bucket(arm, liq, age_min, pc_m5)
+    try:
+        con = _connect()
+    except Exception as e:
+        log.warning(f"pamięć: baza niedostępna, brak PATTERN: {e}")
+        return False
     now = _now()
-    les = st["lessons"]
-    candidates = [key] + [k for k in les if k != key and _similar(k, key) >= SIM and les[k].get("arm") == arm]
+    key = bucket(arm, liq, age_min, pc_m5)
+    try:
+        rows = con.execute("SELECT * FROM memory_lessons WHERE arm=?", (arm,)).fetchall()
+    finally:
+        con.close()
+    lessons = {row["lesson_key"]: _row_to_lesson(row) for row in rows}
+    candidates = [key] + [k for k in lessons if k != key and _similar(k, key) >= SIM and lessons[k].get("arm") == arm]
     for k in candidates:
-        item = les.get(k)
+        item = lessons.get(k)
         if not item or item.get("kind") != "pattern":
             continue
         if item.get("ttl", 0) and item["ttl"] < now:
@@ -257,36 +411,126 @@ def pattern(arm, liq, age_min, pc_m5):
 
 
 def trim():
-    """Usuwa wygasłe lekcje i przycina zbiór do MAX_LESSONS."""
-    global _dirty
-    st = _load()
-    now = _now()
-    les = st["lessons"]
-    for k in [k for k, v in les.items() if v.get("ttl", 0) and v["ttl"] < now]:
-        les.pop(k, None)
-        _dirty = True
-    if len(les) > MAX_LESSONS:
-        for k in sorted(les, key=lambda x: les[x].get("updated", 0))[:len(les) - MAX_LESSONS]:
-            les.pop(k, None)
-            _dirty = True
-    _save()
+    try:
+        con = _connect()
+    except Exception as e:
+        log.warning(f"pamięć: trim pominięty (baza niedostępna): {e}")
+        return
+    try:
+        now = _now()
+        con.execute("DELETE FROM memory_lessons WHERE ttl > 0 AND ttl < ?", (now,))
+        rows = con.execute("SELECT lesson_key, updated FROM memory_lessons ORDER BY updated ASC").fetchall()
+        if len(rows) > MAX_LESSONS:
+            for row in rows[:len(rows) - MAX_LESSONS]:
+                con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (row["lesson_key"],))
+        con.commit()
+    except Exception as e:
+        log.warning(f"pamięć: trim failed: {e}")
+        try:
+            con.rollback()
+        except Exception:
+            pass
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
 
 
 def summary(limit=8):
-    """Krótkie podsumowanie aktywnych lekcji do logu/reportu."""
-    st = _load()
+    try:
+        con = _connect()
+    except Exception:
+        return []
     now = _now()
-    rows = []
-    for k, v in st["lessons"].items():
+    try:
+        rows = con.execute("SELECT * FROM memory_lessons").fetchall()
+    finally:
+        con.close()
+    lessons = {row["lesson_key"]: _row_to_lesson(row) for row in rows}
+    out = []
+    for k, v in lessons.items():
         if v.get("kind") not in ("warn", "pattern"):
             continue
         if v.get("ttl", 0) and v["ttl"] < now:
             continue
-        win = v["wins"] / max(v["n"], 1)
+        n = v["n"]
+        win = v["wins"] / max(n, 1)
         ew = v.get("ema_win")
-        ew = f"{ew:.0%}" if ew is not None else "-"
+        ews = f"{ew:.0%}" if ew is not None else "-"
         tag = "szok" if v.get("shock") else "stat"
-        rows.append((v.get("kind"), k, v["n"], win, v["pnl_sum"] / max(v["n"], 1), ew, tag))
-    rows.sort(key=lambda r: (r[0] != "warn", -r[2]))
-    return [f"{r[0].upper()}[{r[6]}] {r[1]} n={r[2]} win={r[3]:.0%} ema={r[5]} śr={r[4]:+.1f}%"
-            for r in rows[:limit]]
+        out.append(f"{v['kind'].upper()}[{tag}] {k} n={n} win={win:.0%} ema={ews} śr={v['pnl_sum'] / max(n, 1):+.1f}%")
+    out.sort(key=lambda x: (not x.startswith("WARN"), x))
+    return out[:limit]
+
+
+def snapshot():
+    try:
+        con = _connect()
+    except Exception:
+        return {"lessons": {}}
+    try:
+        rows = con.execute("SELECT * FROM memory_lessons").fetchall()
+    finally:
+        con.close()
+    return {"lessons": {row["lesson_key"]: _row_to_lesson(row) for row in rows}}
+
+
+def sync_outbox():
+    """Retry memory operations queued during a database outage."""
+    dbm = _db_module()
+    if dbm is None:
+        return 0
+    path = Path("dex_memory_outbox.sqlite3")
+    if not path.exists():
+        return 0
+    import sqlite3
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS outbox
+                       (id TEXT PRIMARY KEY, created REAL, payload TEXT)""")
+        rows = con.execute("SELECT id, payload FROM outbox").fetchall()
+    except Exception:
+        con.close()
+        return 0
+    done = 0
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"])
+        except Exception:
+            continue
+        action = payload.get("action")
+        args = payload.get("args") or {}
+        try:
+            if action == "record":
+                record(args["arm"], args["liq"], args["age_min"], args["pc_m5"],
+                       args["pnl_pct"], args["reason"], args["hold_min"],
+                       args.get("name"), args.get("mint"))
+            elif action == "cooldown":
+                cooldown(args["arm"], args["liq"], args["age_min"], args["pc_m5"],
+                         args.get("minutes", 30))
+            con.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
+            con.commit()
+            done += 1
+        except Exception:
+            continue
+    con.close()
+    return done
+
+
+def _queue_outbox(payload):
+    import sqlite3
+    path = Path("dex_memory_outbox.sqlite3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS outbox
+                       (id TEXT PRIMARY KEY, created REAL, payload TEXT)""")
+        con.execute("INSERT INTO outbox(id, created, payload) VALUES (?,?,?)",
+                    (str(uuid.uuid4()), _now(), json.dumps(payload)))
+        con.commit()
+    finally:
+        con.close()
+
+

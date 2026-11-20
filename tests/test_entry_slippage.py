@@ -1,0 +1,109 @@
+import unittest
+from unittest.mock import MagicMock, patch
+
+import dex_bot
+
+
+class EntrySlippageTests(unittest.TestCase):
+    def test_blocks_entry_when_modeled_slippage_exceeds_limit(self):
+        engine = dex_bot.Engine(persist=False)
+        pool = {
+            "mint": "mint",
+            "name": "thin pool",
+            "price": 1.0,
+            "liq": 1000.0,
+            "age": 10,
+            "pc_m5": 1,
+            "pc_h1": 1,
+            "buys": 10,
+            "sells": 5,
+            "buyers": 5,
+            "sellers": 2,
+        }
+
+        with (
+            patch("dex_bot.entry_signal", return_value=True),
+            patch.object(engine, "_risk_mult", return_value=1.0),
+            patch("dex_bot.TRADE_USD", 100.0),
+            patch("dex_bot.MAX_POSITION_USD", 100.0),
+            patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
+            patch("dex_bot.memory", None),
+        ):
+            engine._entries("pool", pool)
+
+        self.assertEqual(engine.pos, {})
+        self.assertTrue(engine.done)
+
+    def test_allows_entry_at_or_below_slippage_limit(self):
+        engine = dex_bot.Engine(persist=False)
+        pool = {
+            "mint": "mint",
+            "name": "deep pool",
+            "price": 1.0,
+            "liq": 10000.0,
+            "age": 10,
+            "pc_m5": 1,
+            "pc_h1": 1,
+            "buys": 10,
+            "sells": 5,
+            "buyers": 5,
+            "sellers": 2,
+        }
+
+        with (
+            patch("dex_bot.entry_signal", side_effect=lambda _c, _p: _c["kind"] == "momentum"),
+            patch.object(engine, "_risk_mult", return_value=1.0),
+            patch("dex_bot.TRADE_USD", 100.0),
+            patch("dex_bot.MAX_POSITION_USD", 100.0),
+            patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
+            patch("dex_bot.memory", None),
+            patch.object(engine, "_record_ml_decision"),
+        ):
+            engine._entries("pool", pool)
+
+        self.assertEqual(
+            {pos["arm"] for pos in engine.pos.values()},
+            {"momentum_fast", "momentum_slow"},
+        )
+
+    def test_pool_live_exposure_cap_blocks_live_order(self):
+        executor = MagicMock()
+        executor.check_entry.return_value = {"ok": True}
+        engine = dex_bot.Engine(persist=False, executor=executor)
+        pool = {
+            "mint": "mint",
+            "name": "same pool",
+            "price": 1.0,
+            "liq": 10000.0,
+            "age": 10,
+            "pc_m5": 1,
+            "pc_h1": 1,
+            "buys": 10,
+            "sells": 5,
+            "buyers": 5,
+            "sellers": 2,
+        }
+
+        with (
+            patch("dex_bot.entry_signal", side_effect=lambda _c, _p: _c["kind"] == "momentum"),
+            patch.object(engine, "_risk_mult", return_value=1.0),
+            patch("dex_bot.TRADE_USD", 100.0),
+            patch("dex_bot.MAX_POSITION_USD", 100.0),
+            patch("dex_bot.TRADE_SOL", 0.05),
+            patch("dex_bot.MAX_POOL_EXPOSURE_SOL", 0.01),
+            patch("dex_bot.LIVE_MODE", "live"),
+            patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
+            patch("dex_bot.memory", None),
+            patch.object(engine, "_is_live_arm", return_value=True),
+            patch.object(engine, "_sol_ok", return_value=True),
+            patch.object(engine, "_live_buy") as live_buy,
+            patch.object(engine, "_record_ml_decision"),
+        ):
+            engine._entries("pool", pool)
+
+        live_buy.assert_not_called()
+        self.assertTrue(engine.pos)
+
+
+if __name__ == "__main__":
+    unittest.main()

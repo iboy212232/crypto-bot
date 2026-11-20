@@ -75,6 +75,13 @@ except Exception:  # pragma: no cover - panel nadal działa bez ML
     LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
     _HAVE_WATCHLIST = False
 
+try:
+    import memory
+    _HAVE_MEMORY = True
+except Exception:  # pragma: no cover - panel nadal działa bez pamięci
+    memory = None
+    _HAVE_MEMORY = False
+
 
 def config_get(key, default=""):
     """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
@@ -216,7 +223,10 @@ def snapshot():
         trades=paper,
     )
 
-    mem = read_json(MEMORY_FILE, {}) or {}
+    if _HAVE_MEMORY and memory is not None:
+        mem = memory.snapshot()
+    else:
+        mem = read_json(MEMORY_FILE, {}) or {}
     lessons = []
     for key, v in (mem.get("lessons") or {}).items():
         kind, ttl = v.get("kind"), num(v.get("ttl"))

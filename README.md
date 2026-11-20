@@ -51,6 +51,8 @@ Tryb `off` (domyślny) to wirtualne konto demo: bot gra na papierze wszystkimi c
 ## Dynamiczne ryzyko
 
 - Wielkość pozycji nie jest sztywna: bot liczy mnożnik ryzyka ze zbiegu sygnałów (płynność, margines momentum/buy-flow, presja kupna, pamięć PATTERN, pewność AI). Zakres: `1.0` do `MAX_RISK_MULT` (domyślnie 2.0). Limit bezwzględny: `MAX_POSITION_USD` (0 = `TRADE_USD * MAX_RISK_MULT`).
+- Twarda blokada wejścia: `MAX_ENTRY_SLIPPAGE_PCT` (domyślnie 10%). Bot odrzuca sygnał, gdy modelowany poślizg względem kwoty pozycji i płynności puli przekracza limit. Działa w PAPER, QUOTE i LIVE.
+- Koncentracja i wyceny: `MAX_POOL_EXPOSURE_SOL` (domyślnie `TRADE_SOL * MAX_RISK_MULT`) ogranicza realną ekspozycję na pulę do jednej pozycji; papierowe ramiona nadal działają równolegle do porównywania strategii. W QUOTE/LIVE `MAX_JUPITER_IMPACT_PCT` (domyślnie 10%) odrzuca zbyt duży lub brakujący wpływ ceny z wyceny Jupitera.
 - Więcej równoległych pozycji: `MAX_OPEN_PER_ARM` (domyślnie 10), `LIVE_MAX_OPEN` (domyślnie 2), `MAX_WATCH` (domyślnie 100).
 
 ## Źródła danych
@@ -64,6 +66,7 @@ Przed wejściem bot sprawdza:
 1. **Twarde cechy mintu** (batch RPC): mint/freeze authority, rozszerzenia Token-2022 (transfer fee, permanent delegate itd.).
 2. **RugCheck**: raport danger (np. `Low Liquidity`, `Creator history of rugged tokens`).
 3. **GMGN token/security** (opcjonalnie, gdy klucz ustawiony): honeypot, blacklist, buy/sell tax > `SAFE_MAX_TAX_PCT`, top-10 holderzy > `SAFE_MAX_TOP10`, LP spalony < `SAFE_MIN_LP_BURN`, aktywne flagi ryzyka. Sprawdzane równolegle (`SAFE_WORKERS`), wyniki w cache (`SAFE_TTL_SEC`). Przy skonfigurowanym GMGN brak raportu lub błąd odrzuca token. W trybach `quote`/`live` Jupiter dodatkowo sprawdza wykonalność wejścia i round-trip. Żadna kontrola nie gwarantuje bezpieczeństwa tokena.
+4. **X/Twitter** (opcjonalny gate `X_VERIFY_REQUIRED=true`): pobiera powiązany profil z metadanych GeckoTerminal i sprawdza go przez X API (`X_BEARER_TOKEN`). Domyślnie wymaga konta starszego niż 90 dni, 100 obserwujących i 10 postów; wartości można ustawić przez `X_MIN_AGE_DAYS`, `X_MIN_FOLLOWERS` i `X_MIN_POSTS`. Brak profilu, tokena API lub odpowiedzi odrzuca wejście, gdy gate jest włączony. To heurystyka wiarygodności, nie potwierdzenie właściciela projektu ani gwarancja bezpieczeństwa.
 
 ## Stan i logi (gitignored)
 
@@ -77,7 +80,7 @@ Przed wejściem bot sprawdza:
 ## Pamięć i odporność
 
 - Pamięć: kubełki warunków wejścia (ramię + płynność + wiek + m5). Po `MEMORY_MIN_SAMPLES` strat kubełek dostaje WARN i blokuje podobne wejścia; po seriach wygranych dostaje PATTERN. WARN żyje 60 dni, PATTERN 90. Lekcje scalają się przy 70% podobieństwa, a PATTERN spada poniżej 30% wygranych jest usuwany.
-- Szybka adaptacja: EMA (`MEMORY_EMA_ALPHA`) waży ostatnie transakcje mocniej, więc WARN/PATTERN zapada już po `MEMORY_FAST_SAMPLES` (domyślnie 3) zamiast czekać na 8. Jedna katastrofa (`MEMORY_SHOCK_PCT`, np. rug / zawalenie płynności) daje natychmiastowy WARN na `MEMORY_SHOCK_TTL_D` dni. Gdy skuteczność EMA wróci powyżej `MEMORY_RECOVER_WIN`, blokada znika.
+- Pamięć współdzielona: przy `DATABASE_URL` wyniki papierowe i lekcje trafiają do PostgreSQL, więc kilka instancji bota widzi te same dane. Bez `DATABASE_URL` bot używa lokalnego SQLite. `PAPER_ADAPTIVE_MODE=true` włącza automatyczny wybór ramion tylko dla PAPER; LIVE pozostaje na regułach bazowych. Brak połączenia z bazą wstrzymuje nowe wejścia papierowe, ale otwarte pozycje są nadal zarządzane.- Szybka adaptacja: EMA (`MEMORY_EMA_ALPHA`) waży ostatnie transakcje mocniej, więc WARN/PATTERN zapada już po `MEMORY_FAST_SAMPLES` (domyślnie 3) zamiast czekać na 8. Jedna katastrofa (`MEMORY_SHOCK_PCT`, np. rug / zawalenie płynności) daje natychmiastowy WARN na `MEMORY_SHOCK_TTL_D` dni. Gdy skuteczność EMA wróci powyżej `MEMORY_RECOVER_WIN`, blokada znika.
 - Odporność: `get_json` respektuje `Retry-After`/`x-ratelimit-reset` i używa backoffu z jitterem. Doradca AI ma fallback modeli (`AI_ADVISOR_MODEL_FALLBACKS`) i przycina kontekst (`AI_MAX_INPUT_CHARS`).
 
 ## Analityka on-chain i obserwowane portfele (Stages 9–14)
@@ -105,6 +108,14 @@ Moduły w `ml/ml_base/` są warstwą analityczną. Są oddzielone od autoryzacji
 - `detect_copy_signals(current, previous)` porównuje snapshoty i może wykryć nowe holdingi (buy), znikające holdingi (sell) lub wzrost liczby transakcji (activity/transfer).
 - Sygnały są obserwacyjne i mogą być przechowywane w tabeli `copy_signals`; `CopyTrader` pozostaje wyłączony domyślnie (`DEFAULT_COPY_ENABLED = False`).
 - Nie ma tu automatycznego kopiowania transakcji, podpisywania ani wysyłania zleceń. Dane sygnału nie stanowią zgody na handel.
+
+**Operacyjne uruchomienie ( Stage 11 - advisory/paper ):**
+- Bot automatycznie sprawdza obserwowane portfele co `COPY_TICK_SEC` sekund (domyślnie 60 s).
+- Dla każdego adresu z `copy_watchlist` (enabled_only) pobiera aktualny snapshot z łańcucha, porównuje z poprzednim i zapisuje sygnały do tabeli `copy_signals`.
+- `COPY_CONFIDENCE_MIN` (low/medium/high) określa próg dokładności dla auto-copy.
+- `COPY_AUTO_COPY=YES` uruchamia papierowe auto-kopiowanie (zapis `copied=1`); domyślnie wyłączony.
+- Konfiguracja: `COPY_TICK_SEC`, `COPY_CONFIDENCE_MIN`, `COPY_AUTO_COPY` w `.env`.
+- Panel WWW pokazuje podsumowanie sygnałów pod `/api/state` → `copy_trading`.
 
 ### Stage 12 — KOL Tracking (`ml/ml_base/kol.py`)
 

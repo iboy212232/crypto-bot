@@ -59,6 +59,7 @@ except Exception:  # pamięć jest opcjonalna, jej brak nie może wywalić bota
 GT = "https://api.geckoterminal.com/api/v2"
 RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
+PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
 
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
@@ -653,8 +654,16 @@ class Engine:
                             continue
                     if ai_advisor:
                         ai_advisor.schedule(p)          # doradca liczy werdykt w tle
-            if w.get("safe") and w["safe"][0] and cheap_ok(p):
+            if (w.get("safe") and w["safe"][0] and cheap_ok(p)
+                    and (memory is None or memory.db_available())):
                 self._entries(pool, p)
+            elif w.get("safe") and w["safe"][0] and cheap_ok(p):
+                log.warning("shared DB unavailable; new paper entries paused")
+        try:
+            if memory is not None:
+                memory.sync_outbox()
+        except Exception:
+            pass
         self._save()
 
     def _risk_mult(self, arm, c, p):
@@ -713,11 +722,27 @@ class Engine:
                 pass
         return min(mult, MAX_RISK_MULT)
 
+    def _adaptive_allowed_arms(self):
+        if not PAPER_ADAPTIVE_MODE:
+            return set(ARMS)
+        try:
+            from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
+            profile = get_active_adaptive_profile()
+            if profile and profile.get("ranking"):
+                allowed = set(profile["ranking"]) & set(ARMS)
+                if allowed:
+                    return allowed
+        except Exception as e:
+            log.debug(f"adaptive profile unavailable: {e}")
+        return set(ARMS)
+
     def _entries(self, pool, p):
         # Paper arms remain parallel; only live exposure is limited per pool.
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         for arm, c in ARMS.items():
+            if arm not in self._adaptive_allowed_arms():
+                continue
             key = f"{pool}|{arm}"
             if key in self.pos or key in self.done:
                 continue
@@ -917,6 +942,11 @@ class Engine:
                 except Exception as e:
                     log.warning(f"ML candidate training was not queued: {e}")
         self.pos.pop(key, None)
+        try:
+            if memory is not None:
+                memory.sync_outbox()
+        except Exception:
+            pass
         self._save()
 
     # --- prawdziwe transakcje
@@ -1088,6 +1118,11 @@ class Engine:
             pos["real_qty"] = min(int(pos.get("real_qty") or bal), bal)
             log.warning(f"[LIVE] wznowiono {pos['name']}: {pos['real_qty']} (raw), "
                         f"wejście {pos.get('sol_in')} SOL")
+        try:
+            if memory is not None:
+                memory.sync_outbox()
+        except Exception:
+            pass
         self._save()
 
     def _manage_live(self, key, pos):
@@ -1145,6 +1180,11 @@ class Engine:
             pos = self.pos.get(key)
             if pos:
                 self._manage_live(key, pos)
+                try:
+                    if memory is not None:
+                        memory.sync_outbox()
+                except Exception:
+                    pass
                 self._save()
 
     def _enforce_limits(self):
@@ -1180,6 +1220,11 @@ class Engine:
                 continue
             held = (self.now() - pos["t0"]) / 60
             self._close_position(key, pos, self.watch.get(pos["pool"], {}).get("p"), reason, held)
+        try:
+            if memory is not None:
+                memory.sync_outbox()
+        except Exception:
+            pass
         self._save()
 
     # --- kopiowanie sygnałów z obserwowanych portfeli (Stage 11 - advisory)

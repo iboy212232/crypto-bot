@@ -1206,3 +1206,69 @@ Adaptive = AdaptiveStrategyEngine
 AdaptiveEngineController = AdaptiveStrategyEngine
 AdaptiveStrategyController = AdaptiveStrategyEngine
 AdaptiveRanking = AdaptiveStrategyEngine
+
+
+def save_adaptive_profile(profile_id, mode, status, ranking, evidence=None,
+                          activated_at=None, db_path=DEFAULT_DB):
+    con = connect(db_path)
+    try:
+        con.execute(
+            """INSERT INTO adaptive_profiles
+               (profile_id, created_at, mode, status, ranking_json, evidence_json,
+                activated_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (str(profile_id), time.time(), str(mode), str(status),
+             json.dumps(list(ranking)), None if evidence is None else json.dumps(evidence),
+             activated_at),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return str(profile_id)
+
+
+def get_active_adaptive_profile(db_path=DEFAULT_DB):
+    con = connect(db_path)
+    try:
+        row = con.execute(
+            """SELECT * FROM adaptive_profiles
+               WHERE status IN ('ACTIVE','RECOMMENDED') OR activated_at IS NOT NULL
+               ORDER BY COALESCE(activated_at, created_at) DESC
+               LIMIT 1"""
+        ).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        return None
+    try:
+        ranking = json.loads(row["ranking_json"]) if row["ranking_json"] else []
+    except Exception:
+        ranking = []
+    try:
+        evidence = json.loads(row["evidence_json"]) if row["evidence_json"] else None
+    except Exception:
+        evidence = None
+    return {
+        "profile_id": row["profile_id"],
+        "mode": row["mode"],
+        "status": row["status"],
+        "ranking": ranking,
+        "evidence": evidence,
+        "activated_at": row["activated_at"],
+        "rolled_back_at": row["rolled_back_at"],
+        "rollback_reason": row["rollback_reason"],
+    }
+
+
+def rollback_adaptive_profile(profile_id, reason, db_path=DEFAULT_DB):
+    con = connect(db_path)
+    try:
+        con.execute(
+            """UPDATE adaptive_profiles
+               SET status='ROLLED_BACK', rolled_back_at=?, rollback_reason=?
+               WHERE profile_id=?""",
+            (time.time(), str(reason), str(profile_id)),
+        )
+        con.commit()
+    finally:
+        con.close()

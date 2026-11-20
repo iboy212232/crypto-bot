@@ -75,7 +75,8 @@ class BotCaptureTests(unittest.TestCase):
              patch.object(dex_bot, "entry_signal", return_value=True), \
              patch.object(dex_bot, "memory", None), \
              patch.object(dex_bot, "record_decision", return_value="decision-3") as record, \
-             patch.object(dex_bot, "record_entry_audit"):
+             patch.object(dex_bot, "record_entry_audit"), \
+             patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 100.0):
             engine._entries("pool", pool)
         position = engine.pos["pool|momentum_fast"]
         self.assertEqual(position["decision_id"], "decision-3")
