@@ -1,0 +1,21 @@
+services:
+  cryptobot:
+    image: cryptobot-webui:latest
+    restart: unless-stopped
+    init: true
+    environment:
+      LIVE_MODE: off
+      DATABASE_URL: ""
+      CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
+      DEX_STATE_FILE: /app/data/dex_state.json
+      DEX_TRADES_FILE: /app/data/dex_trades.csv
+      DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
+      DEX_MEMORY_STATE: /app/data/dex_memory.json
+      DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
+      DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
+      GUI_HOST: 0.0.0.0
+      GUI_PORT: 8765
+    volumes:
+      - /DATA/AppData/cryptobot/data:/app/data
+    ports:
+      - "8765:8765"

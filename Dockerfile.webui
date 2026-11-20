@@ -1,0 +1,3 @@
+FROM cryptobot:latest
+
+CMD ["python", "gui/app.py"]

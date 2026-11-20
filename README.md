@@ -32,27 +32,40 @@ Bot do memecoinów na Solanie: papier / wyceny Jupitera / prawdziwe transakcje.
 ./venv/bin/python gui/app.py   # panel: http://127.0.0.1:8765
 ```
 
-## Docker Compose (testy na serwerze)
+## Docker Compose / CasaOS (testy na serwerze)
 
-Docker Compose uruchamia bota w trybie PAPER (`LIVE_MODE=off`) oraz PostgreSQL.
-Stan plikowy i baza mają osobne trwałe wolumeny; konfiguracja i sekrety pochodzą
-z lokalnego `.env`.
+`docker-compose.yml` uruchamia osobny proces bota i PostgreSQL. Dla CasaOS
+użyj `casaos-compose.yml`: pojedyncza usługa uruchamia panel, a bot startuje
+dopiero po naciśnięciu Start w panelu. To pozwala panelowi poprawnie zatrzymywać
+i uruchamiać bot jako swój proces potomny. Wariant CasaOS używa lokalnej bazy
+SQLite (odpowiedniej dla jednej instancji) i nie wymaga `.env`.
+
+Wariant CasaOS zapisuje dane w `/DATA/AppData/cryptobot/data`, w tym SQLite.
+Panel działa pod `http://<adres-serwera>:8765`. Ogranicz dostęp zaporą do
+zaufanej sieci LAN/VPN — panel nie ma własnego uwierzytelniania i nie powinien
+być wystawiony bezpośrednio do internetu.
 
 ```bash
-cp .env.example .env
-# Ustaw w .env silne POSTGRES_PASSWORD; pozostaw LIVE_MODE=off do testów.
-docker compose up -d --build
+docker build -t cryptobot:latest .
+docker compose -f docker-compose.yml up -d --build
 docker compose logs -f bot
-docker compose down                 # zachowuje dane
-docker compose down -v              # usuwa również bazę i stan bota
+docker compose logs -f webui
+docker compose -f docker-compose.yml down       # zachowuje dane w katalogach hosta
+```
+
+W CasaOS zbuduj oba obrazy na hoście Docker, z katalogu projektu, a następnie
+zaimportuj `casaos-compose.yml`:
+
+```bash
+docker build -t cryptobot:latest .
+docker build -f Dockerfile.webui -t cryptobot-webui:latest .
 ```
 
 Nie uruchamiaj kilku replik procesu `bot` jako sposobu skalowania handlu:
 PostgreSQL współdzieli pamięć/lekcje, ale otwarte pozycje i pliki stanu nie są
 koordynowane między procesami. Może to prowadzić do zduplikowanych wejść lub
 rozbieżnego zarządzania pozycjami. Najpierw wymagane jest scentralizowanie
-stanu pozycji i blokad/koordynacji. Panel WWW nie jest częścią tego Compose;
-nie należy wystawiać go publicznie.
+stanu pozycji i blokad/koordynacji. Panelu WWW nie należy wystawiać publicznie.
 
 Kreator można uruchomić ponownie: `./venv/bin/python tools/setup.py`. Pyta o tryb, źródło RPC (publiczny albo własny URL) i - tylko dla LIVE - portfel (plik JSON albo klucz base58). Zapisuje `.env` z chmod 600 i robi kopię poprzedniego pliku.
 

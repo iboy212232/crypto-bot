@@ -16,7 +16,10 @@ except Exception:  # pragma: no cover - optional dependency
     psycopg2 = None
     RealDictCursor = None
 
-DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "ml_events.sqlite3"
+DEFAULT_DB = Path(os.getenv(
+    "CRYPTBOT_DB_PATH",
+    str(Path(__file__).resolve().parents[1] / "data" / "ml_events.sqlite3"),
+))
 
 
 def database_url():

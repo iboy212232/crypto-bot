@@ -1,0 +1,68 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cryptobot
+      POSTGRES_USER: cryptobot
+      POSTGRES_PASSWORD: CHANGE_ME_BEFORE_INSTALL
+    volumes:
+      - /DATA/AppData/cryptobot/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cryptobot -d cryptobot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bot:
+    image: cryptobot:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      LIVE_MODE: off
+      DATABASE_URL: postgresql://cryptobot:CHANGE_ME_BEFORE_INSTALL@db:5432/cryptobot
+      DEX_STATE_FILE: /app/data/dex_state.json
+      DEX_TRADES_FILE: /app/data/dex_trades.csv
+      DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
+      DEX_MEMORY_STATE: /app/data/dex_memory.json
+      DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
+      DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
+    volumes:
+      - /DATA/AppData/cryptobot/data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+  webui:
+    image: cryptobot:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "gui/app.py"]
+    restart: unless-stopped
+    init: true
+    environment:
+      LIVE_MODE: off
+      DATABASE_URL: postgresql://cryptobot:CHANGE_ME_BEFORE_INSTALL@db:5432/cryptobot
+      DEX_STATE_FILE: /app/data/dex_state.json
+      DEX_TRADES_FILE: /app/data/dex_trades.csv
+      DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
+      DEX_MEMORY_STATE: /app/data/dex_memory.json
+      DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
+      DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
+      GUI_HOST: 0.0.0.0
+      GUI_PORT: 8765
+    volumes:
+      - /DATA/AppData/cryptobot/data:/app/data
+    ports:
+      - "8765:8765"
+    # Share the bot's process namespace so the panel detects the running bot
+    # and will not start a duplicate against the same state.
+    pid: "service:bot"
+    depends_on:
+      bot:
+        condition: service_started
