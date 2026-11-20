@@ -46,6 +46,11 @@ except Exception:  # GMGN jest opcjonalny - bez klucza API bot używa GeckoTermi
     gmgn = None
 
 try:
+    import x_verify
+except Exception:
+    x_verify = None
+
+try:
     import memory
 except Exception:  # pamięć jest opcjonalna, jej brak nie może wywalić bota
     memory = None
@@ -54,6 +59,7 @@ except Exception:  # pamięć jest opcjonalna, jej brak nie może wywalić bota
 GT = "https://api.geckoterminal.com/api/v2"
 RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
+X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
 
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
 # RugCheck tylko dla tych, które przeszły, a wyniki siedzą w cache.
@@ -77,6 +83,7 @@ MAX_OPEN_PER_ARM = int(os.getenv("MAX_OPEN_PER_ARM", "10"))
 
 FEE = 0.005                 # opłata DEX + priority fee (na stronę)
 BASE_SLIP = 0.01            # bazowy poślizg 1%
+MAX_ENTRY_SLIPPAGE_PCT = float(os.getenv("MAX_ENTRY_SLIPPAGE_PCT", "10"))
 RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
@@ -91,8 +98,15 @@ LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
 if LIVE_MODE not in ("off", "quote", "live"):
     raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: off | quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
+MAX_POOL_EXPOSURE_SOL = float(
+    os.getenv("MAX_POOL_EXPOSURE_SOL", str(TRADE_SOL * MAX_RISK_MULT))
+)
 LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "2"))
-MAX_LIVE_LOSS_SOL = float(os.getenv("MAX_LIVE_LOSS_SOL", "0.15"))  # kill switch
+MAX_LIVE_LOSS_SOL = float(os.getenv("MAX_LIVE_LOSS_SOL", "0.15"))  # kill switch: strata netto
+MAX_DAILY_LOSS_SOL = float(os.getenv("MAX_DAILY_LOSS_SOL", "0.10"))  # strata dzienna - halt + wyjście
+MAX_POS_LOSS_SOL = float(os.getenv("MAX_POS_LOSS_SOL", "0.05"))     # strata na jedną pozycję - wymuszone wyjście
+MAX_LIVE_DRAWDOWN_SOL = float(os.getenv("MAX_LIVE_DRAWDOWN_SOL", "0.10"))  # odcięcie od szczytu equity
+HARD_LIMIT_CLOSE_ALL = os.getenv("HARD_LIMIT_CLOSE_ALL", "true").lower() in ("1", "true", "yes")
 LIVE_ARM = os.getenv("LIVE_ARM", "").strip()      # puste = tylko champion
 LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
 LIVE_TICK_SEC = float(os.getenv("LIVE_TICK_SEC", "5"))
@@ -121,6 +135,27 @@ except ImportError as e:  # ML capture is optional; it never gates trading.
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
+
+# ---------- Konfiguracja kopiowania (Stage 11 - advisory/papier) ----------
+# COPY_TICK_SEC      - co ile sekund sprawdzać obserwowane portfele pod kątem sygnałów kopiowania
+# COPY_CONFIDENCE_MIN - próg pewności sygnału dla auto-copy (low/medium/high, domyślnie low)
+COPY_TICK_SEC = float(os.getenv("COPY_TICK_SEC", "60"))
+COPY_CONFIDENCE_MIN = os.getenv("COPY_CONFIDENCE_MIN", "low").strip().lower()
+if COPY_CONFIDENCE_MIN not in ("unknown", "low", "medium", "high"):
+    COPY_CONFIDENCE_MIN = "low"
+# auto-copy jest domyślnie wyłączony (paper advisory); włącza się dopiero gdy użytkownik
+# wyraźnie ustawi COPY_AUTO_COPY=1. ZAWSZE advisory - nigdy nie wykonuje prawdziwych transakcji.
+COPY_AUTO_COPY = os.getenv("COPY_AUTO_COPY", "").upper() == "YES"
+
+try:  # kopiowanie jest opcjonalne, jego brak nie może wywalić bota
+    from ml.ml_base.copy_trading import (
+        CopyTrader, CopyWatchlist,
+        LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
+    )
+    from ml.ml_base.wallet import WalletTracker
+except Exception:  # copy trading niedostępne - bot działa bez niego
+    CopyTrader = CopyWatchlist = WalletTracker = None
+    LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
 SOL_MINT = "So11111111111111111111111111111111111111112"
 
 # ---------- Ramiona strategii ----------
@@ -439,6 +474,8 @@ def _rejection_provider_for(reason):
     text = str(reason or "")
     if "GMGN" in text:
         return "gmgn"
+    if "X:" in text:
+        return "x"
     if "RugCheck" in text:
         return "rugcheck"
     if "RPC" in text or "rpc" in text.lower():
@@ -460,7 +497,14 @@ class Engine:
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
         self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
+        self.live_peak = 0.0
+        self.day = dt.date.today()
+        self.day_loss = 0.0
+        self.halted = False
         self._sol_cache = None
+        self._copy_trader = CopyTrader() if CopyTrader is not None else None
+        self._copy_prev = {}
+        self._copy_last_fx = 0.0
         if persist:
             self._load()
 
@@ -589,6 +633,24 @@ class Engine:
                         self.done.add("REJ|" + pool)
                         del self.watch[pool]
                         continue
+                    if X_VERIFY_REQUIRED:
+                        social_ok, social_why = (
+                            x_verify.verify_token(p["mint"]) if x_verify else
+                            (False, "X: weryfikator niedostępny")
+                        )
+                        log.info(f"{p['name']}: weryfikacja X -> {(social_ok, social_why)}")
+                        if not social_ok:
+                            _record_rejection_safe(
+                                mint=p.get("mint"), pool=pool,
+                                source=p.get("_source", "geckoterminal"),
+                                stage="x_verification",
+                                reason_code="PROVIDER_UNAVAILABLE" if "API niedostępne" in social_why or "brak X_BEARER_TOKEN" in social_why else "MISSING_DATA",
+                                reason_text=social_why, provider="x",
+                                metadata={"pool": pool},
+                            )
+                            self.done.add("REJ|" + pool)
+                            del self.watch[pool]
+                            continue
                     if ai_advisor:
                         ai_advisor.schedule(p)          # doradca liczy werdykt w tle
             if w.get("safe") and w["safe"][0] and cheap_ok(p):
@@ -652,7 +714,7 @@ class Engine:
         return min(mult, MAX_RISK_MULT)
 
     def _entries(self, pool, p):
-        # jeden arm na token na skan - mniej koncentracji przy słabej jakości
+        # Paper arms remain parallel; only live exposure is limited per pool.
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         for arm, c in ARMS.items():
@@ -672,6 +734,15 @@ class Engine:
             risk_mult = self._risk_mult(arm, c, p)
             usd = min(TRADE_USD * risk_mult, MAX_POSITION_USD)
             sol_target = min(TRADE_SOL * risk_mult, TRADE_SOL * MAX_RISK_MULT)
+            slip = BASE_SLIP + 2 * usd / p["liq"]
+            if not (slip * 100 <= MAX_ENTRY_SLIPPAGE_PCT):
+                log.info(
+                    f"[{arm}] BLOKADA {p['name']}: modelowany poślizg "
+                    f"{slip:.1%} > limit {MAX_ENTRY_SLIPPAGE_PCT:.1f}% "
+                    f"(pozycja {usd:.2f}$, płynność {p['liq']:,.0f}$)"
+                )
+                self.done.add(key)
+                continue
             real = False
             if self.executor and LIVE_MODE != "off":
                 chk = self.executor.check_entry(p["mint"], sol_target)
@@ -681,12 +752,29 @@ class Engine:
                     continue
                 real = (LIVE_MODE == "live" and self._is_live_arm(arm)
                         and self.live_net > -MAX_LIVE_LOSS_SOL
+                        and not self.halted
                         and self._live_open_count() < LIVE_MAX_OPEN
+                        and not any(
+                            pos.get("real") and pos.get("pool") == pool
+                            for pos in self.pos.values()
+                        )
                         and self._sol_ok(sol_target))
+                if real:
+                    pool_exposure_sol = sum(
+                        float(pos.get("sol_in", pos.get("sol_target", 0)))
+                        for pos in self.pos.values()
+                        if pos.get("real") and pos.get("pool") == pool
+                    )
+                    if not (pool_exposure_sol + sol_target <= MAX_POOL_EXPOSURE_SOL):
+                        log.info(
+                            f"[{arm}] BLOKADA live {p['name']}: ekspozycja puli "
+                            f"{pool_exposure_sol + sol_target:.4f} SOL > "
+                            f"limit {MAX_POOL_EXPOSURE_SOL:.4f} SOL"
+                        )
+                        real = False
                 if real and ai_advisor and not ai_advisor.allow(p):
                     log.info(f"[AI] {p['name']}: weto doradcy, pomijam prawdziwe wejście [{arm}]")
                     real = False
-            slip = BASE_SLIP + 2 * usd / p["liq"]
             entry = p["price"] * (1 + slip)
             self.pos[key] = dict(pool=pool, arm=arm, name=p["name"], mint=p["mint"], ref=p["price"],
                                  entry=entry, qty=usd * (1 - FEE) / entry, peak=p["price"],
@@ -925,6 +1013,8 @@ class Engine:
             pnl = got - pos.get("sol_in", TRADE_SOL)
             pos["pnl_sol"] = pnl
             self.live_net += pnl
+            if pnl < 0:
+                self.day_loss += -pnl
             row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
                        pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
@@ -1024,17 +1114,20 @@ class Engine:
         reason = None
         w = self.watch.get(pos["pool"], {})
         liq = (w.get("p") or {}).get("liq") or 0
-        if held >= c["max_min"]:
+        if reason is None and held >= c["max_min"]:
             reason = "czas"
-        elif liq and liq < pos["liq0"] * 0.5:
+        elif reason is None and liq and liq < pos["liq0"] * 0.5:
             reason = "liq-collapse"
-        elif value <= pos["sol_in"] * (1 - c["sl"]):
+        elif reason is None and value <= pos["sol_in"] * (1 - c["sl"]):
             reason = "stop"
-        elif value >= pos["sol_in"] * (1 + c["tp"]):
+        elif reason is None and value >= pos["sol_in"] * (1 + c["tp"]):
             # Use executable Jupiter quote value for a real take-profit.
             reason = "target"
-        elif pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"]) and value <= pos["sol_peak"] * (1 - c["trail"]):
+        elif reason is None and pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"]) and value <= pos["sol_peak"] * (1 - c["trail"]):
             reason = "trailing"
+        # twardy stop kwotowy: zamknij pozycję niezależnie od % ramienia
+        if reason is None and MAX_POS_LOSS_SOL > 0 and value <= pos["sol_in"] - MAX_POS_LOSS_SOL:
+            reason = "hard-stop"
         if not reason:
             return
         if self._live_sell(pos, reason) is None:
@@ -1045,11 +1138,96 @@ class Engine:
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
         if LIVE_MODE != "live" or not self.executor:
             return
+        self._enforce_limits()
+        if self.halted:
+            return
         for key in [k for k, v in self.pos.items() if v.get("real")]:
             pos = self.pos.get(key)
             if pos:
                 self._manage_live(key, pos)
                 self._save()
+
+    def _enforce_limits(self):
+        """Twardy limit strat: dzienny, drawdown i netto. Ustawia halted i opcjonalnie zamyka wszystkie pozycje."""
+        today = dt.date.today()
+        if today != self.day:
+            self.day = today
+            self.day_loss = 0.0
+        self.live_peak = max(self.live_peak, self.live_net)
+        trip = False
+        if self.live_net <= -MAX_LIVE_LOSS_SOL:
+            self.halted = True
+            log.error(f"[LIVE] TWARDY LIMIT: strata netto {self.live_net:+.4f} SOL <= -{MAX_LIVE_LOSS_SOL} SOL")
+            trip = True
+        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
+            self.halted = True
+            log.error(f"[LIVE] TWARDY LIMIT: strata dzienna {self.day_loss:.4f} SOL >= {MAX_DAILY_LOSS_SOL} SOL")
+            trip = True
+        if MAX_LIVE_DRAWDOWN_SOL > 0 and (self.live_peak - self.live_net) >= MAX_LIVE_DRAWDOWN_SOL:
+            self.halted = True
+            log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - self.live_net:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
+            trip = True
+        if trip and HARD_LIMIT_CLOSE_ALL:
+            self._close_all_live("hard-limit")
+
+    def _close_all_live(self, reason):
+        """Wymuszone wyjście ze wszystkich otwartych pozycji po trafieniu twardego limitu straty."""
+        for key in [k for k, v in self.pos.items() if v.get("real")]:
+            pos = self.pos.get(key)
+            if not pos:
+                continue
+            if self._live_sell(pos, reason) is None:
+                continue
+            held = (self.now() - pos["t0"]) / 60
+            self._close_position(key, pos, self.watch.get(pos["pool"], {}).get("p"), reason, held)
+        self._save()
+
+    # --- kopiowanie sygnałów z obserwowanych portfeli (Stage 11 - advisory)
+    def copy_tick(self):
+        """Sprawdza obserwowane portfele pod kątem sygnałów kopiowania i je zapisuje.
+
+        Dla każdego włączonego adresu z copy_watchlist pobiera aktualny snapshot
+        portfela, porównuje z poprzednim (wyciągniętym z bazy lub pamięci) i
+        wykrywa nowe holdingi (buy), znikające holdingi (sell) oraz wzrost aktywności.
+        Wszystko advisory/papier - nigdy nie wykonuje prawdziwych transakcji.
+        """
+        if CopyTrader is None or CopyWatchlist is None:
+            return
+        try:
+            tracker = WalletTracker()
+        except Exception as e:
+            log.debug(f"copy_tick: nie można utworzyć WalletTracker: {e}")
+            return
+        if not hasattr(self, "_copy_trader"):
+            self._copy_trader = CopyTrader()
+        # Ustawienie opcji kopiowania: auto_copy i minimalna pewność
+        auto_copy = COPY_AUTO_COPY  # domyślnie False (papierowy/ advisory)
+        min_confidence = COPY_CONFIDENCE_MIN
+        if CopyTrader:
+            self._copy_trader.auto_copy = auto_copy
+            self._copy_trader.confidence_min = min_confidence
+        try:
+            addresses = self._copy_trader.watchlist.addresses(enabled_only=True)
+        except Exception as e:
+            log.debug(f"copy_tick: nie można pobrać watchlisty: {e}")
+            return
+        if not addresses:
+            return
+        for addr in addresses:
+            try:
+                current = tracker.fetch(addr)
+            except Exception:
+                continue
+            prev_row = self._copy_prev.get(addr)
+            if current is None:
+                continue
+            try:
+                signals = self._copy_trader.check_wallet(current, prev_row)
+            except Exception:
+                continue
+            self._copy_prev[addr] = current
+            if signals:
+                log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
 
     # --- raport
     def report(self):
@@ -1100,7 +1278,7 @@ def main():
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
-    next_scan = next_tick = next_report = next_live = 0.0
+    next_scan = next_tick = next_report = next_live = next_copy = 0.0
     while True:
         try:
             t = time.time()
@@ -1113,6 +1291,9 @@ def main():
             if t >= next_live:                  # prawdziwe wyjścia na wycenach Jupitera
                 eng.live_tick()
                 next_live = t + LIVE_TICK_SEC
+            if t >= next_copy:                  # sygnały kopiowania z obserwowanych portfeli
+                eng.copy_tick()
+                next_copy = t + COPY_TICK_SEC
             if t >= next_report:
                 eng.report()
                 next_report = t + REPORT_SEC
