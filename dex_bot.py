@@ -57,7 +57,12 @@ except Exception:  # pamięć jest opcjonalna, jej brak nie może wywalić bota
 
 # ---------- Konfiguracja ----------
 GT = "https://api.geckoterminal.com/api/v2"
+# DexScreener (darmowe, bez klucza) - zrodlo zapasowe dla wycen i discovery gdy GeckoTerminal padnie (429/awaria).
+DS = "https://api.dexscreener.com/latest/dex/pairs/solana"
+DS_BOOSTS = "https://api.dexscreener.com/token-boosts/latest/v1"
+DS_API_KEY = os.getenv("DEXSCREENER_API_KEY", "").strip()
 RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
+RUGCHECK_API_KEY = os.getenv("RUGCHECK_API_KEY", "").strip()
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
 PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
@@ -193,20 +198,27 @@ def f(x):
         return 0.0
 
 def _retry_after(resp, attempt):
-    """Czekaj tyle, ile każe serwer; inaczej wykładniczo z jitterem (max 30 s)."""
+    """Czekaj tyle, ile każe serwer; inaczej wykładniczo z jitterem (max 30 s).
+
+    Serwer czasem zwraca Retry-After: 0 - wtedy natychmiastowy ponów zwykle
+    też kończy się 429, więc wymuszamy minimalne odczekanie."""
     after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
     if after:
         try:
-            return max(0.0, min(30.0, float(after)))
+            val = float(after)
+            if val > 0:
+                return max(1.0, min(30.0, val))
         except ValueError:
             pass
     reset = resp.headers.get("x-ratelimit-reset")
     if reset:
         try:
-            return max(0.0, min(30.0, float(reset) - time.time()))
+            val = float(reset) - time.time()
+            if val > 0:
+                return max(1.0, min(30.0, val))
         except ValueError:
             pass
-    return min(30.0, 0.5 * 2 ** attempt + random.random() * 0.5)
+    return min(30.0, max(1.0, 0.5 * 2 ** attempt + random.random() * 0.5))
 
 
 def get_json(url, params=None, headers=None, tries=3, timeout=15):
@@ -244,6 +256,39 @@ def parse_pool(it):
                 buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
                 _source="geckoterminal", _flow_window="m5")
 
+
+def parse_ds_pair(it):
+    """Normalizuje pare DexScreener do tego samego slownika co parse_pool."""
+    base = (it.get("baseToken") or {})
+    quote = (it.get("quoteToken") or {})
+    liq = (it.get("liquidity") or {})
+    vol = (it.get("volume") or {})
+    pc = (it.get("priceChange") or {})
+    txns = (it.get("txns") or {})
+    m5 = txns.get("m5") or {}
+    created = it.get("pairCreatedAt")
+    try:
+        age = (time.time() - (created or 0) / 1000.0) / 60.0
+    except Exception:
+        age = 1e9
+    buys = int(m5.get("buys") or 0)
+    sells = int(m5.get("sells") or 0)
+    return dict(
+        pool=it.get("pairAddress"),
+        mint=base.get("address"),
+        name=base.get("name") or base.get("symbol") or quote.get("symbol"),
+        price=f(it.get("priceUsd")),
+        liq=f(liq.get("usd")),
+        age=age,
+        pc_m5=f(pc.get("m5")),
+        pc_h1=f(pc.get("h1")),
+        buys=buys,
+        sells=sells,
+        buyers=int(m5.get("buyers") or buys),
+        sellers=int(m5.get("sellers") or sells),
+        _source="dexscreener", _flow_window="m5",
+    )
+
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
 class LiveSource:
@@ -256,6 +301,7 @@ class LiveSource:
         self._gsec = {}                  # mint -> (ok, powód, do_kiedy) - GMGN security z TTL
         self._gmgn_cache = {}            # pool -> p (dla pul GMGN, bo GeckoTerminal ich nie zna)
         self._gmgn_last = 0.0
+        self._multi_backoff_until = 0.0  # czas, do którego pomijamy multi po błędzie API
 
     def new_pools(self):
         # GMGN (jeśli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
@@ -272,8 +318,26 @@ class LiveSource:
         pools = [parse_pool(i) for i in (j or {}).get("data", [])]
         if pools:
             log.info(f"Skan GeckoTerminal: pobrano {len(pools)} pul")
-        else:
-            log.warning("Skan GeckoTerminal: API nie zwróciło pul; ponowię przy następnym skanie")
+            return pools
+        # GeckoTerminal zwrócilo pusto (np. 429/awaria) - probój DexScreener jako zrodlo zapasowe.
+        log.warning("Skan GeckoTerminal: API nie zwróciło pul; probój DexScreener")
+        try:
+            boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
+            sol = [b for b in boosts if b.get("chainId") == "solana"]
+            addrs = [b["tokenAddress"] for b in sol[:20] if b.get("tokenAddress")]
+            if addrs:
+                ds_headers = {"Accept": "application/json"}
+                if DS_API_KEY:
+                    ds_headers["X-API-Key"] = DS_API_KEY
+                j2 = get_json(f"{DS}/" + ",".join(addrs), None, ds_headers, tries=2, timeout=15) or {}
+                for p in (j2.get("pairs") or []):
+                    pools.append(parse_ds_pair(p))
+            if pools:
+                log.info(f"Skan DexScreener: pobrano {len(pools)} pul (fallback)")
+            else:
+                log.warning("Skan DexScreener: brak pul (fallback)")
+        except Exception as e:
+            log.debug(f"Skan DexScreener fallback: {e}")
         return pools
 
     def multi(self, addrs):
@@ -288,9 +352,35 @@ class LiveSource:
         out = []
         # GeckoTerminal zna tylko swoje pule; dla GMGN używamy cache.
         gecko = [a for a in addrs if a not in self._gmgn_cache]
+        # Po błędzie API krótko nie dobijamy GeckoTerminal - inaczej co 30 s
+        # dostajemy kolejne 429 i zamykamy pozycje na pustych snapshotach.
+        if gecko and time.time() < self._multi_backoff_until:
+            log.debug("multi: backoff GeckoTerminal, pomijam skan")
+            return []
+        failed_chunks = []
         for i in range(0, len(gecko), 30):
-            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(gecko[i:i+30])}", None, self.H)
+            chunk = gecko[i:i+30]
+            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H)
+            if j is None:
+                failed_chunks.append(chunk)
+                continue
             out += [parse_pool(x) for x in (j or {}).get("data", [])]
+        # Fallback DexScreener dla chunków, których GeckoTerminal nie zwróciło.
+        if failed_chunks and time.time() >= self._multi_backoff_until:
+            for chunk in failed_chunks:
+                try:
+                    ds_headers = {"Accept": "application/json"}
+                    if DS_API_KEY:
+                        ds_headers["X-API-Key"] = DS_API_KEY
+                    jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15) or {}
+                    for p in (jd.get("pairs") or []):
+                        out.append(parse_ds_pair(p))
+                except Exception as e:
+                    log.debug(f"multi: DexScreener fallback: {e}")
+        if gecko and failed_chunks and not out:
+            self._multi_backoff_until = time.time() + 30.0
+            log.warning("multi: GeckoTerminal niedostępny; wznówę skan za 30 s")
+            return []                      # sygnał dla ticka: pomiń ten tick
         found = {p["pool"] for p in out}
         for a in addrs:
             if a not in found and a in self._gmgn_cache:
@@ -346,8 +436,9 @@ class LiveSource:
 
     def _rugcheck(self, mint):
         """(ok, powód, TTL). Bez retry - lepszy szybki brak niż zawieszony tick."""
+        headers = {"X-API-Key": RUGCHECK_API_KEY} if RUGCHECK_API_KEY else None
         j = get_json(f"https://api.rugcheck.xyz/v1/tokens/{mint}/report/summary",
-                     timeout=SAFE_HTTP_TIMEOUT, tries=1)
+                     headers=headers, timeout=SAFE_HTTP_TIMEOUT, tries=1)
         if j is None:
             return (not REQUIRE_RUGCHECK), "RugCheck niedostępny", 60.0
         bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"]
@@ -610,7 +701,12 @@ class Engine:
     def tick(self, src):
         if not self.watch:
             return
-        snaps = {p["pool"]: p for p in src.multi(list(self.watch))}
+        snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
+        if not snaps:
+            # Brak snapshotów (np. chwilowy błąd/rate limit GeckoTerminal): nie
+            # udajemy, że pule zniknęły - inaczej zamykalibyśmy pozycje błędnie.
+            log.debug("Brak snapshotów z multi; pomijam tick")
+            return
         pend = [w["p"].get("mint") for w in self.watch.values()
                 if w.get("safe") is None and w["p"].get("mint") and cheap_ok(w["p"])]
         if pend:                                    # jeden batch RPC zamiast N w pętli

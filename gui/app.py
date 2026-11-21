@@ -264,6 +264,9 @@ def snapshot():
         rpc_label="publiczny" if rpc in ("", SETUP.PUBLIC_RPC) else SETUP.mask(rpc),
         wallet=os.path.basename(wallet_path) if wallet_path else ("base58" if wallet_b58 else ""),
         jupiter=bool(config_get("JUPITER_API_KEY", "")),
+        gmgn=bool(config_get("GMGN_API_KEY", "")),
+        dexscreener=bool(config_get("DEXSCREENER_API_KEY", "")),
+        rugcheck=bool(config_get("RUGCHECK_API_KEY", "")),
         min_age=config_get("MIN_AGE_MIN", "10"),
         min_liq=config_get("MIN_LIQ", "15000"),
         scan_sec=config_get("SCAN_SEC", "150"),
@@ -519,7 +522,7 @@ def save_setup(data):
     current = SETUP.read_env(ENV_FILE)
     rpc_mode = str(data.get("rpc_mode") or "public")
     warning = ""
-    if rpc_mode == "custom":
+    if rpc_mode in ("custom", "preset"):
         rpc = str(data.get("rpc_url") or "").strip() or current.get("SOLANA_RPC", "")
         if not rpc.startswith(("http://", "https://")):
             return False, "URL RPC musi zaczynać się od http:// lub https://", {}
@@ -581,6 +584,17 @@ def save_setup(data):
     x_bearer = str(data.get("x_bearer_token") or "").strip()
     if x_bearer:
         values["X_BEARER_TOKEN"] = x_bearer
+
+    # --- Klucze API źródeł danych (opcjonalne) ---
+    gmgn_key = str(data.get("gmgn_api_key") or "").strip()
+    if gmgn_key:
+        values["GMGN_API_KEY"] = gmgn_key
+    ds_key = str(data.get("dexscreener_api_key") or "").strip()
+    if ds_key:
+        values["DEXSCREENER_API_KEY"] = ds_key
+    rc_key = str(data.get("rugcheck_api_key") or "").strip()
+    if rc_key:
+        values["RUGCHECK_API_KEY"] = rc_key
 
     # --- Doradca AI ---
     ai_mode = str(data.get("ai_mode") or "off").strip().lower()
@@ -839,6 +853,19 @@ button.primary{background:#1d2f57;border-color:#31508f}
 .warn{font-size:11px;color:#ffc857;margin-bottom:10px}
 .modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
 #s_msg{font-size:12px;min-height:18px;margin-top:8px}
+.steps{display:flex;gap:6px;margin:8px 0 14px;padding-bottom:10px;border-bottom:1px solid var(--line);overflow:auto}
+.step{font-size:11px;color:var(--dim);padding:6px 10px;border:1px solid transparent;border-radius:6px;background:#0f1420;white-space:nowrap;cursor:pointer;user-select:none}
+.step.active{color:var(--accent);border-color:var(--accent);background:#162038}
+.setup-step{display:none}
+.setup-step.active{display:block}
+.details-block{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0}
+.details-block summary{padding:0;margin:0;list-style:none;outline:none}
+.details-block summary::-webkit-details-marker{display:none}
+.button.ghost,button.ghost{background:transparent;border-color:transparent;color:var(--txt);padding:6px 14px}
+button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
+#s_summary{font-size:13px;line-height:1.6;color:var(--txt);background:#0f1420;border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px}
+#s_summary .k{color:var(--dim)}
+#s_summary .v{color:var(--accent);font-weight:600}
 </style>
 </head>
 <body>
@@ -860,85 +887,128 @@ button.primary{background:#1d2f57;border-color:#31508f}
 </header>
 <div id="setup" class="modal" hidden>
   <div class="box">
-    <h2>Konfiguracja</h2>
-    <div class="hint">Zapisuje <code>.env</code> z chmod 600 i restartuje bota uruchomionego z panelu. Klucze wpisujesz lokalnie; panel słucha tylko 127.0.0.1.</div>
-    <div class="field">
-      <label for="s_mode">Tryb pracy</label>
-      <select id="s_mode">
-        <option value="off">demo / papier - bez portfela</option>
-        <option value="quote">quote - papier + wyceny Jupitera</option>
-        <option value="live">live - prawdziwe środki</option>
-      </select>
+    <h2>Konfiguracja — krok po kroku</h2>
+    <div class="hint">Każdy krok zapisuje się do <code>.env</code> (chmod 600) i restartuje bota uruchomionego z panelu. Panel słucha tylko 127.0.0.1.</div>
+
+    <div class="steps" id="s_steps">
+      <div class="step active" data-step="1">1 · Źródła</div>
+      <div class="step" data-step="2">2 · Klucze API</div>
+      <div class="step" data-step="3">3 · Filtry i limity</div>
+      <div class="step" data-step="4">4 · Doradca AI</div>
+      <div class="step" data-step="5">5 · Podsumowanie</div>
     </div>
-    <div class="two">
+
+    <div class="setup-step active" data-step="1">
       <div class="field">
-        <label for="s_rpc_mode">RPC</label>
-        <select id="s_rpc_mode">
-          <option value="public">publiczny</option>
-          <option value="custom">własny URL</option>
+        <label for="s_mode">Tryb pracy</label>
+        <select id="s_mode">
+          <option value="off">demo / papier - bez portfela</option>
+          <option value="quote">quote - papier + wyceny Jupitera</option>
+          <option value="live">live - prawdziwe środki</option>
         </select>
       </div>
-      <div class="field" id="s_rpc_wrap" hidden>
-        <label for="s_rpc_url">URL RPC (z kluczem API)</label>
-        <input id="s_rpc_url" autocomplete="off" placeholder="https://...">
-      </div>
-    </div>
-    <div class="hint" id="s_rpc_now"></div>
-    <div class="two" id="s_paper">
-      <div class="field"><label for="s_usd">TRADE_USD / pozycja</label><input id="s_usd" type="number" min="0.01" step="any"></div>
-      <div class="field"><label for="s_demo">Saldo demo (USD)</label><input id="s_demo" type="number" min="0.01" step="any"></div>
-    </div>
-    <div id="s_live" hidden>
       <div class="two">
-        <div class="field"><label for="s_sol">TRADE_SOL / pozycja</label><input id="s_sol" type="number" min="0.000001" step="any"></div>
         <div class="field">
-          <label for="s_wallet_kind">Portfel</label>
-          <select id="s_wallet_kind">
-            <option value="file">plik JSON (zalecane)</option>
-            <option value="b58">klucz base58</option>
+          <label for="s_rpc_mode">RPC Solany</label>
+          <select id="s_rpc_mode">
+            <option value="public">darmowy publiczny</option>
+            <option value="preset">darmowy preset</option>
+            <option value="custom">własny URL (z kluczem API)</option>
           </select>
         </div>
+        <div class="field" id="s_rpc_preset_wrap" hidden>
+          <label for="s_rpc_preset">Darmowy RPC</label>
+          <select id="s_rpc_preset">
+            <option value="https://api.mainnet-beta.solana.com">Solana mainnet-beta (publiczny)</option>
+            <option value="https://rpc.ankr.com/solana">Ankr (darmowy)</option>
+            <option value="https://solana-mainnet.public.blastapi.org">Blast (darmowy)</option>
+            <option value="https://api.getblock.io">GetBlock (darmowy, wymaga klucza)</option>
+          </select>
+          <div class="hint">GetBlock wymaga własnego klucza API w polu niżej.</div>
+        </div>
+        <div class="field" id="s_rpc_url_wrap" hidden>
+          <label for="s_rpc_url">URL RPC (z kluczem API)</label>
+          <input id="s_rpc_url" autocomplete="off" placeholder="https://eu.fluxrpc.com?key=...">
+        </div>
       </div>
-      <div class="field" id="s_path_wrap"><label for="s_path">Ścieżka pliku klucza</label><input id="s_path" placeholder="~/.config/solana/id.json" autocomplete="off"></div>
-      <div class="field" id="s_b58_wrap" hidden><label for="s_b58">Klucz base58</label><input id="s_b58" type="password" autocomplete="off" placeholder="wpisz tylko przy zmianie"></div>
-      <div class="hint" id="s_wallet_hint"></div>
-      <div class="field"><label for="s_confirm">Potwierdzenie LIVE</label><input id="s_confirm" placeholder="wpisz YES" autocomplete="off"></div>
-      <div class="warn">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
+      <div class="hint" id="s_rpc_now"></div>
+      <div class="two" id="s_paper">
+        <div class="field"><label for="s_usd">TRADE_USD / pozycja (papier)</label><input id="s_usd" type="number" min="0.01" step="any"></div>
+        <div class="field"><label for="s_demo">Saldo demo (USD)</label><input id="s_demo" type="number" min="0.01" step="any"></div>
+      </div>
+      <div id="s_live" hidden>
+        <div class="two">
+          <div class="field"><label for="s_sol">TRADE_SOL / pozycja</label><input id="s_sol" type="number" min="0.000001" step="any"></div>
+          <div class="field">
+            <label for="s_wallet_kind">Portfel</label>
+            <select id="s_wallet_kind">
+              <option value="file">plik JSON (zalecane)</option>
+              <option value="b58">klucz base58</option>
+            </select>
+          </div>
+        </div>
+        <div class="field" id="s_path_wrap"><label for="s_path">Ścieżka pliku klucza</label><input id="s_path" placeholder="~/.config/solana/id.json" autocomplete="off"></div>
+        <div class="field" id="s_b58_wrap" hidden><label for="s_b58">Klucz base58</label><input id="s_b58" type="password" autocomplete="off" placeholder="wpisz tylko przy zmianie"></div>
+        <div class="hint" id="s_wallet_hint"></div>
+        <div class="field"><label for="s_confirm">Potwierdzenie LIVE</label><input id="s_confirm" placeholder="wpisz YES" autocomplete="off"></div>
+        <div class="warn">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
+      </div>
     </div>
-    <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
-    <details>
-      <summary class="hint" style="cursor:pointer">Filtry bezpieczeństwa (zaawansowane)</summary>
-      <label><input id="s_x_required" type="checkbox"> Blokuj wejścia bez poprawnej weryfikacji X</label>
-      <div class="field"><label for="s_x_bearer">X API Bearer Token</label><input id="s_x_bearer" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
-      <div class="hint" id="s_x_hint">Weryfikacja ocenia wiek konta, obserwujących i liczbę postów. To nie potwierdza właściciela projektu.</div>
-      <div class="two">
-        <div class="field"><label for="s_min_age">Min. wiek tokena (min)</label><input id="s_min_age" type="number" min="0.5" step="0.5"></div>
-        <div class="field"><label for="s_min_liq">Min. płynność (USD)</label><input id="s_min_liq" type="number" min="100" step="100"></div>
+
+    <div class="setup-step" data-step="2">
+      <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="field"><label for="s_gmgn">GMGN_API_KEY (opcjonalny)</label><input id="s_gmgn" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="field"><label for="s_dexscreener">DEXSCREENER_API_KEY (opcjonalny)</label><input id="s_dexscreener" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="field"><label for="s_rugcheck">RUGCHECK_API_KEY (opcjonalny)</label><input id="s_rugcheck" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="details-block">
+        <summary class="hint" style="cursor:pointer">Weryfikacja X (opcjonalna)</summary>
+        <label><input id="s_x_required" type="checkbox"> Blokuj wejścia bez poprawnej weryfikacji X</label>
+        <div class="field"><label for="s_x_bearer">X API Bearer Token</label><input id="s_x_bearer" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+        <div class="hint" id="s_x_hint">Weryfikacja ocenia wiek konta, obserwujących i liczbę postów. To nie potwierdza właściciela projektu.</div>
       </div>
-      <div class="field"><label for="s_scan">Skan nowych pul co (s)</label><input id="s_scan" type="number" min="30" step="30"></div>
-      <div class="field"><label for="s_risk">Max mnożnik ryzyka</label><input id="s_risk" type="number" min="1" step="0.1"></div>
-      <div class="field"><label for="s_maxpos">Max pozycja (USD, 0=auto)</label><input id="s_maxpos" type="number" min="0" step="1"></div>
-      <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 150 s, mnożnik 2.5.</div>
-    </details>
-    <details>
-      <summary class="hint" style="cursor:pointer">Doradca AI (opcjonalny)</summary>
-      <div class="field">
-        <label for="s_ai_mode">Tryb AI</label>
-        <select id="s_ai_mode">
-          <option value="off">wyłączone</option>
-          <option value="veto">veto (może zablokować realne wejście)</option>
-          <option value="helper">pomocnik (tylko odpowiada na pytania w panelu)</option>
-        </select>
+    </div>
+
+    <div class="setup-step" data-step="3">
+      <div class="details-block">
+        <summary class="hint" style="cursor:pointer">Filtry bezpieczeństwa</summary>
+        <div class="two">
+          <div class="field"><label for="s_min_age">Min. wiek tokena (min)</label><input id="s_min_age" type="number" min="0.5" step="0.5"></div>
+          <div class="field"><label for="s_min_liq">Min. płynność (USD)</label><input id="s_min_liq" type="number" min="100" step="100"></div>
+        </div>
+        <div class="field"><label for="s_scan">Skan nowych pul co (s)</label><input id="s_scan" type="number" min="30" step="30"></div>
+        <div class="field"><label for="s_risk">Max mnożnik ryzyka</label><input id="s_risk" type="number" min="1" step="0.1"></div>
+        <div class="field"><label for="s_maxpos">Max pozycja (USD, 0=auto)</label><input id="s_maxpos" type="number" min="0" step="1"></div>
+        <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 150 s, mnożnik 2.5.</div>
       </div>
-      <div class="field"><label for="s_ai_url">AI endpoint URL (/chat/completions)</label><input id="s_ai_url" placeholder="https://api.openai.com/v1/chat/completions" autocomplete="off"></div>
-      <div class="field"><label for="s_ai_key">Klucz API AI</label><input id="s_ai_key" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
-      <div class="field"><label for="s_ai_model">Model AI</label><input id="s_ai_model" placeholder="gpt-4o-mini" autocomplete="off"></div>
-      <div class="hint">Wklej własny endpoint OpenAI-compatible (OpenAI, x.ai, Groq, lokalny model itp.). AI tylko doradza, nigdy nie handluje.</div>
-    </details>
-    <div class="actions">
-      <button id="s_skip">Demo bez konfiguracji</button>
-      <button id="s_close">Zamknij</button>
+    </div>
+
+    <div class="setup-step" data-step="4">
+      <div class="details-block">
+        <summary class="hint" style="cursor:pointer">Doradca AI (opcjonalny)</summary>
+        <div class="field">
+          <label for="s_ai_mode">Tryb AI</label>
+          <select id="s_ai_mode">
+            <option value="off">wyłączone</option>
+            <option value="veto">veto (może zablokować realne wejście)</option>
+            <option value="helper">pomocnik (tylko odpowiada na pytania w panelu)</option>
+          </select>
+        </div>
+        <div class="field"><label for="s_ai_url">AI endpoint URL (/chat/completions)</label><input id="s_ai_url" placeholder="https://api.openai.com/v1/chat/completions" autocomplete="off"></div>
+        <div class="field"><label for="s_ai_key">Klucz API AI</label><input id="s_ai_key" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+        <div class="field"><label for="s_ai_model">Model AI</label><input id="s_ai_model" placeholder="gpt-4o-mini" autocomplete="off"></div>
+        <div class="hint">Wklej własny endpoint OpenAI-compatible (OpenAI, x.ai, Groq, lokalny model itp.). AI tylko doradza, nigdy nie handluje.</div>
+      </div>
+    </div>
+
+    <div class="setup-step" data-step="5">
+      <div id="s_summary"></div>
+    </div>
+
+    <div class="actions" id="s_actions">
+      <button id="s_prev" class="ghost">Wstecz</button>
+      <button id="s_next">Dalej</button>
       <button id="s_save" class="primary">Zapisz i zastosuj</button>
+      <button id="s_close">Anuluj</button>
     </div>
     <div id="s_msg"></div>
   </div>
@@ -1120,48 +1190,87 @@ function updateTradeSortHeaders() {
   });
 }
 
+let setupStep = 1;
+
 function toggleSetup() {
   const live = $('s_mode').value === 'live';
+  const rpcMode = $('s_rpc_mode').value;
+  const walletKind = $('s_wallet_kind').value;
   $('s_live').hidden = !live;
   $('s_paper').hidden = live;
-  $('s_rpc_wrap').hidden = $('s_rpc_mode').value !== 'custom';
-  $('s_path_wrap').hidden = $('s_wallet_kind').value !== 'file';
-  $('s_b58_wrap').hidden = $('s_wallet_kind').value !== 'b58';
+  $('s_rpc_preset_wrap').hidden = rpcMode !== 'preset';
+  $('s_rpc_url_wrap').hidden = rpcMode !== 'custom';
+  $('s_path_wrap').hidden = walletKind !== 'file';
+  $('s_b58_wrap').hidden = walletKind !== 'b58';
+  updateStepNav();
+}
+
+function setStep(n) {
+  setupStep = n;
+  document.querySelectorAll('.step').forEach(el => {
+    el.classList.toggle('active', Number(el.dataset.step) === n);
+  });
+  document.querySelectorAll('.setup-step').forEach(el => {
+    el.classList.toggle('active', Number(el.dataset.step) === n);
+  });
+  $('s_prev').hidden = n <= 1;
+  $('s_next').hidden = n >= 5;
+  $('s_save').hidden = n < 5;
+  updateStepNav();
+  if (n === 5) renderSummary();
+}
+
+function prevStep() { if (setupStep > 1) setStep(setupStep - 1); }
+function nextStep() { if (setupStep < 5) setStep(setupStep + 1); }
+
+function updateStepNav() {
+  const live = $('s_mode').value === 'live';
+  if (live && !$('s_confirm').value) {
+    $('s_next').disabled = setupStep < 5 ? true : false;
+  } else {
+    $('s_next').disabled = false;
+  }
+  $('s_prev').disabled = setupStep <= 1;
 }
 
 function fillSetup(s) {
   if (!s) return;
+  const c = s.config || {};
   $('s_mode').value = s.mode;
-  $('s_rpc_mode').value = s.config.rpc_mode;
+  $('s_rpc_mode').value = c.rpc_mode || 'public';
   $('s_rpc_url').value = '';
-  $('s_rpc_now').textContent = 'obecnie: ' + s.config.rpc_label +
-    (s.config.rpc_mode === 'custom' ? ' · puste pole zachowuje obecny URL' : '');
+  $('s_rpc_preset').value = c.rpc_url || '';
+  $('s_rpc_now').textContent = 'obecnie: ' + c.rpc_label +
+    (c.rpc_mode === 'custom' ? ' · puste pole zachowuje obecny URL' : '');
   $('s_usd').value = s.trade_usd;
   $('s_demo').value = s.paper.start_usd;
   $('s_sol').value = s.trade_sol;
   $('s_path').value = '';
   $('s_b58').value = '';
   $('s_jup').value = '';
+  $('s_gmgn').value = '';
+  $('s_dexscreener').value = '';
+  $('s_rugcheck').value = '';
   $('s_x_bearer').value = '';
-  $('s_x_required').checked = !!s.config.x_verify_required;
-  $('s_x_hint').textContent = s.config.x_api_configured
+  $('s_x_required').checked = !!c.x_verify_required;
+  $('s_x_hint').textContent = c.x_api_configured
     ? 'X API skonfigurowane · puste pole zachowuje token'
     : 'Brak X API tokena · włączony gate będzie odrzucał tokeny';
   $('s_confirm').value = '';
-  $('s_min_age').value = s.config.min_age;
-  $('s_min_liq').value = s.config.min_liq;
-  $('s_scan').value = s.config.scan_sec;
-  $('s_risk').value = s.config.max_risk_mult;
-  $('s_maxpos').value = s.config.max_position_usd;
-  $('s_wallet_hint').textContent = 'obecnie: ' + (s.config.wallet || 'brak portfela') +
-    (s.config.wallet ? ' · puste pole = bez zmian' : ' · live wymaga portfela');
-  $('s_ai_mode').value = s.config.ai_mode || 'off';
-  $('s_ai_url').value = s.config.ai_url || '';
+  $('s_min_age').value = c.min_age;
+  $('s_min_liq').value = c.min_liq;
+  $('s_scan').value = c.scan_sec;
+  $('s_risk').value = c.max_risk_mult;
+  $('s_maxpos').value = c.max_position_usd;
+  $('s_wallet_hint').textContent = 'obecnie: ' + (c.wallet || 'brak portfela') +
+    (c.wallet ? ' · puste pole = bez zmian' : ' · live wymaga portfela');
+  $('s_ai_mode').value = c.ai_mode || 'off';
+  $('s_ai_url').value = c.ai_url || '';
   $('s_ai_key').value = '';
-  $('s_ai_model').value = s.config.ai_model || '';
-  $('s_skip').hidden = !!s.configured;
+  $('s_ai_model').value = c.ai_model || '';
   $('s_msg').textContent = '';
   $('s_msg').className = '';
+  setStep(1);
   toggleSetup();
 }
 
@@ -1172,32 +1281,67 @@ function openSetup() {
 
 function closeSetup() {
   $('setup').hidden = true;
+  setupStep = 1;
 }
 
-async function saveSetup(skip) {
+function renderSummary() {
+  const lines = [];
+  const push = (k, v) => lines.push(`<div><span class="k">${esc(k)}:</span> <span class="v">${esc(v)}</span></div>`);
+  push('Tryb', $('s_mode').value);
+  const rpcMode = $('s_rpc_mode').value;
+  push('RPC', rpcMode === 'public' ? 'darmowy publiczny' : rpcMode === 'preset' ? $('s_rpc_preset').value : $('s_rpc_url').value || 'własny');
+  push('TRADE_USD / pozycja', $('s_usd').value || '10');
+  push('Saldo demo', $('s_demo').value || '1000');
+  if ($('s_mode').value === 'live') {
+    push('TRADE_SOL / pozycja', $('s_sol').value || '0.05');
+    push('Portfel', $('s_wallet_kind').value === 'file' ? $('s_path').value : 'base58');
+  }
+  push('Jupiter API', $('s_jup').value ? 'ustawiony' : 'bez zmian');
+  push('GMGN API', $('s_gmgn').value ? 'ustawiony' : 'bez zmian');
+  push('DexScreener API', $('s_dexscreener').value ? 'ustawiony' : 'bez zmian');
+  push('RugCheck API', $('s_rugcheck').value ? 'ustawiony' : 'bez zmian');
+  push('Weryfikacja X', $('s_x_required').checked ? 'wł.' : 'wył.');
+  push('Min. wiek tokena', $('s_min_age').value || '10 min');
+  push('Min. płynność', $('s_min_liq').value || '15000 USD');
+  push('Skan co', $('s_scan').value || '150 s');
+  push('Max mnożnik ryzyka', $('s_risk').value || '2.0');
+  push('Max pozycja', $('s_maxpos').value || 'auto USD');
+  push('AI', $('s_ai_mode').value === 'off' ? 'wył.' : $('s_ai_mode').value);
+  $('s_summary').innerHTML = lines.join('');
+}
+
+async function saveSetup() {
   const kind = $('s_wallet_kind').value;
+  const rpcMode = $('s_rpc_mode').value;
+  let rpcUrl = '';
+  if (rpcMode === 'preset') rpcUrl = $('s_rpc_preset').value;
+  else if (rpcMode === 'custom') rpcUrl = $('s_rpc_url').value;
+
   const payload = {
-    mode: skip ? 'off' : $('s_mode').value,
-    rpc_mode: skip ? 'public' : $('s_rpc_mode').value,
-    rpc_url: skip ? '' : $('s_rpc_url').value,
-    trade_usd: skip ? 10 : $('s_usd').value,
-    trade_sol: skip ? '' : $('s_sol').value,
-    demo_start: skip ? 1000 : $('s_demo').value,
+    mode: $('s_mode').value,
+    rpc_mode: rpcMode === 'public' ? 'public' : rpcMode,
+    rpc_url: rpcUrl,
+    trade_usd: $('s_usd').value || 10,
+    trade_sol: $('s_sol').value || '',
+    demo_start: $('s_demo').value || 1000,
     wallet_kind: kind,
-    wallet: skip ? '' : (kind === 'file' ? $('s_path').value : $('s_b58').value),
-    jupiter: skip ? '' : $('s_jup').value,
-    x_verify_required: skip ? false : $('s_x_required').checked,
-    x_bearer_token: skip ? '' : $('s_x_bearer').value,
-    confirm: skip ? '' : $('s_confirm').value,
-    min_age: skip ? '' : $('s_min_age').value,
-    min_liq: skip ? '' : $('s_min_liq').value,
-    scan_sec: skip ? '' : $('s_scan').value,
-    risk_mult: skip ? '' : $('s_risk').value,
-    max_position: skip ? '' : $('s_maxpos').value,
-    ai_mode: skip ? 'off' : $('s_ai_mode').value,
-    ai_url: skip ? '' : $('s_ai_url').value,
-    ai_key: skip ? '' : $('s_ai_key').value,
-    ai_model: skip ? '' : $('s_ai_model').value,
+    wallet: kind === 'file' ? $('s_path').value : $('s_b58').value,
+    jupiter: $('s_jup').value,
+    gmgn_api_key: $('s_gmgn').value,
+    dexscreener_api_key: $('s_dexscreener').value,
+    rugcheck_api_key: $('s_rugcheck').value,
+    x_verify_required: $('s_x_required').checked,
+    x_bearer_token: $('s_x_bearer').value,
+    confirm: $('s_confirm').value,
+    min_age: $('s_min_age').value,
+    min_liq: $('s_min_liq').value,
+    scan_sec: $('s_scan').value,
+    risk_mult: $('s_risk').value,
+    max_position: $('s_maxpos').value,
+    ai_mode: $('s_ai_mode').value,
+    ai_url: $('s_ai_url').value,
+    ai_key: $('s_ai_key').value,
+    ai_model: $('s_ai_model').value,
   };
   $('s_msg').textContent = 'zapisuję…';
   $('s_msg').className = 'dim';
@@ -1213,6 +1357,10 @@ async function saveSetup(skip) {
     if (j.ok) {
       $('s_b58').value = '';
       $('s_jup').value = '';
+      $('s_gmgn').value = '';
+      $('s_dexscreener').value = '';
+      $('s_rugcheck').value = '';
+      $('s_x_bearer').value = '';
       $('s_confirm').value = '';
       refresh();
       setTimeout(closeSetup, 1200);
@@ -1459,11 +1607,13 @@ $('start').onclick = () => action('/api/start');
 $('stop').onclick = () => action('/api/stop');
 $('config').onclick = openSetup;
 $('s_close').onclick = closeSetup;
-$('s_save').onclick = () => saveSetup(false);
-$('s_skip').onclick = () => saveSetup(true);
+$('s_save').onclick = () => saveSetup();
+$('s_prev').onclick = prevStep;
+$('s_next').onclick = nextStep;
 $('s_mode').onchange = toggleSetup;
 $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
+$('s_confirm').oninput = updateStepNav;
 $('ai_ask').onclick = askAI;
 
 async function askAI() {
