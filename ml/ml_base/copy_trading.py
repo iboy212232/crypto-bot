@@ -191,7 +191,7 @@ class CopyWatchlist:
         finally:
             con.close()
 
-    def list(self, enabled_only: bool = False) -> list[dict]:
+    def get_entries(self, enabled_only: bool = False) -> list[dict]:
         con = self._con()
         try:
             _ensure_copy_tables(con)
@@ -208,7 +208,7 @@ class CopyWatchlist:
             con.close()
 
     def addresses(self, enabled_only: bool = True) -> list[str]:
-        return [r["address"] for r in self.list(enabled_only=enabled_only)]
+        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)]
 
 
 # ---------------------------------------------------------------------------
@@ -532,7 +532,7 @@ class CopyTrader:
         return self.watchlist.remove(address)
 
     def list_watch(self, enabled_only: bool = False) -> list[dict]:
-        return self.watchlist.list(enabled_only=enabled_only)
+        return self.watchlist.get_entries(enabled_only=enabled_only)
 
     def list_signals(self, limit: int = 100, copied: Optional[bool] = None,
                      address: Optional[str] = None) -> list[dict]:

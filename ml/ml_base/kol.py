@@ -107,7 +107,7 @@ def _watch_labels(watchlist: Optional[CopyWatchlist]) -> dict[str, str]:
     if watchlist is None:
         return {}
     try:
-        rows = watchlist.list(enabled_only=True)
+        rows = watchlist.get_entries(enabled_only=True)
     except Exception:  # pragma: no cover - fail-closed
         return {}
     labels = {}
@@ -423,7 +423,7 @@ class KOLTracker:
         return self.watchlist.remove(address)
 
     def list_watched(self, enabled_only: bool = True) -> list[dict]:
-        return [r for r in self.watchlist.list(enabled_only=enabled_only)
+        return [r for r in self.watchlist.get_entries(enabled_only=enabled_only)
                 if r.get("label") in KOL_LABELS]
 
     def check_wallet(self, current: WalletIntel | dict,
