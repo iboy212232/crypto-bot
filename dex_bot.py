@@ -224,6 +224,7 @@ def get_json(url, params=None, headers=None, tries=3, timeout=15):
             log.debug(f"GET {url}: {e}")
             if i + 1 < tries:
                 time.sleep(min(10.0, 0.5 * 2 ** i + random.random() * 0.5))
+    log.warning(f"GET {url}: nie udało się pobrać JSON po {tries} próbach")
     return None
 
 def parse_pool(it):
@@ -265,9 +266,15 @@ class LiveSource:
                 for p in pools:
                     self._gmgn_cache[p["pool"]] = dict(p)
                 self._gmgn_last = time.time()
+                log.info(f"Skan GMGN: pobrano {len(pools)} pul")
                 return pools
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
-        return [parse_pool(i) for i in (j or {}).get("data", [])]
+        pools = [parse_pool(i) for i in (j or {}).get("data", [])]
+        if pools:
+            log.info(f"Skan GeckoTerminal: pobrano {len(pools)} pul")
+        else:
+            log.warning("Skan GeckoTerminal: API nie zwróciło pul; ponowię przy następnym skanie")
+        return pools
 
     def multi(self, addrs):
         # Odśwież cache GMGN co 30 s, żeby pule GMGN miały aktualne ceny/płynność.
@@ -420,9 +427,13 @@ class LiveSource:
 
 # ---------- Silnik ----------
 def cheap_ok(p):
-    # sells/buyers: GeckoTerminal daje dane 5-min. GMGN daje tylko 24h (lub 0),
-    # więc pomijamy ten filtr gdy brak danych (sells==0) - GMGN ma swoje filtry smart money.
-    sells_ok = (p["sells"] == 0) or (p["sells"] >= MIN_SELLS_M5)
+    # GeckoTerminal: brak selli w 5 min = honeypot (MIN_SELLS_M5). GMGN daje tylko
+    # 24h (lub 0), więc dla źródeł bez danych 5-min pomijamy ten filtr.
+    gmgn_style = (p.get("_source") == "gmgn")
+    if gmgn_style:
+        sells_ok = (p["sells"] == 0) or (p["sells"] >= MIN_SELLS_M5)
+    else:
+        sells_ok = p["sells"] >= MIN_SELLS_M5
     buyers_ok = (p["buyers"] == 0) or (p["buyers"] >= MIN_BUYERS_M5)
     return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
             and sells_ok and buyers_ok and p["price"] > 0)
@@ -436,7 +447,12 @@ def _cheap_rejection_reason(p):
     if not (MIN_AGE_MIN <= age <= MAX_AGE_H * 60):
         return "OTHER", f"wiek {age} poza zakresem [{MIN_AGE_MIN}, {MAX_AGE_H * 60}]"
     sells = p.get("sells", 0)
-    if not ((sells == 0) or (sells >= MIN_SELLS_M5)):
+    gmgn_style = (p.get("_source") == "gmgn")
+    if gmgn_style:
+        sells_ok = (sells == 0) or (sells >= MIN_SELLS_M5)
+    else:
+        sells_ok = sells >= MIN_SELLS_M5
+    if not sells_ok:
         return "OTHER", f"za mało selli m5: {sells} < {MIN_SELLS_M5}"
     buyers = p.get("buyers", 0)
     if not ((buyers == 0) or (buyers >= MIN_BUYERS_M5)):
@@ -515,6 +531,21 @@ class Engine:
             with open(STATE_FILE, encoding="utf-8") as fh:
                 s = json.load(fh)
             self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
+            self.live_peak = float(s.get("live_peak", self.live_peak))
+            self.day_loss = float(s.get("day_loss", self.day_loss))
+            self.halted = bool(s.get("halted", self.halted))
+            saved_day = s.get("day")
+            if saved_day:
+                try:
+                    self.day = dt.date.fromisoformat(saved_day)
+                except Exception:
+                    self.day = dt.date.today()
+            else:
+                self.day = dt.date.today()
+            if self.day != dt.date.today():
+                self.day = dt.date.today()
+                self.day_loss = 0.0
+            self.live_peak = max(self.live_peak, self.live_net, 0.0)
             for k, v in list(self.pos.items()):
                 # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
                 # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
@@ -538,7 +569,9 @@ class Engine:
             done = done[-5000:]
             self.done = set(done)
         with open(STATE_FILE, "w", encoding="utf-8") as fh:
-            json.dump({"pos": self.pos, "done": done, "live_net": self.live_net}, fh)
+            json.dump({"pos": self.pos, "done": done, "live_net": self.live_net,
+                       "live_peak": self.live_peak, "day_loss": self.day_loss,
+                       "halted": self.halted, "day": self.day.isoformat()}, fh)
 
     def _write_trade(self, row):
         self.trades.append(row)
@@ -866,11 +899,13 @@ class Engine:
             reason = "liq-collapse"
         elif price <= pos["ref"] * (1 - ARMS[pos["arm"]]["sl"]):
             reason = "stop"
+        elif (pos["peak"] >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"])
+              and price <= pos["peak"] * (1 - ARMS[pos["arm"]]["trail"])):
+            # trailing stop may fire even while price is still above the TP level
+            reason = "trailing"
         elif price >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]):
             # TP means an actual exit once observed, not just permission to trail.
             reason = "target"
-        elif pos["peak"] >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]) and price <= pos["peak"] * (1 - ARMS[pos["arm"]]["trail"]):
-            reason = "trailing"
         if reason:
             self._close_position(key, pos, p, reason, held)
 
@@ -1012,7 +1047,7 @@ class Engine:
                 log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
                 return False
             if bal > before:                         # np. spóźnione potwierdzenie / timeout
-                pos.update(real=True, real_qty=bal, sol_in=amount, sol_peak=0.0,
+                pos.update(real=True, real_qty=bal - before, sol_in=amount, sol_peak=0.0,
                            live_sig=None, live_router=None, live_fee_bps=None)
                 self._record_execution("buy", pos, {}, "recovered_by_balance",
                                        error_type=type(e).__name__)
@@ -1026,6 +1061,11 @@ class Engine:
     def _live_sell(self, pos, reason):
         """Sprzedaje i zwraca (sol_out, pnl_sol). None = sprzedaż się nie udała."""
         ex = self.executor
+        sol_before = None
+        try:
+            sol_before = ex.sol_balance()
+        except Exception:
+            sol_before = None
         try:
             bal = ex.token_balance(pos["mint"])
             if bal <= 0:
@@ -1055,11 +1095,43 @@ class Engine:
                         f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
                 log.error("[LIVE] limit straty osiągnięty, nowe prawdziwe wejścia wyłączone")
+            pos["_live_sold"] = True
             return got, pnl
         except Exception as e:
             self._record_execution("sell", pos, {}, "ambiguous_or_failed",
                                    error_type=type(e).__name__, reason=reason)
             log.error(f"[LIVE] sprzedaż nieudana ({pos['name']}): {e}")
+            # Sprzedaż mogła dojść on-chain mimo błędu klienta: jeśli tokenów już
+            # nie ma, rozliczamy na podstawie różnicy salda SOL zamiast pełnej straty.
+            try:
+                bal_after = ex.token_balance(pos["mint"])
+            except Exception:
+                bal_after = None
+            if bal_after is not None and bal_after <= 0:
+                got = None
+                if sol_before is not None:
+                    try:
+                        got = (ex.sol_balance() - sol_before) / 1e9
+                    except Exception:
+                        got = None
+                if got is not None and got > 0:
+                    pnl = got - pos.get("sol_in", TRADE_SOL)
+                    pos["pnl_sol"] = pnl
+                    pos["_live_sold"] = True
+                    self.live_net += pnl
+                    if pnl < 0:
+                        self.day_loss += -pnl
+                    try:
+                        row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+                                   sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
+                                   pnl_sol=round(pnl, 6), reason=reason, sig=None,
+                                   router=None, slippage_bps=None)
+                        self._write_live(row)
+                    except Exception:
+                        pass
+                    self._sol_cache = None
+                    log.warning(f"[LIVE] sprzedaż rozliczona po saldzie {got:+.4f} SOL (błąd klienta)")
+                    return got, pnl
             return None
 
     @staticmethod
@@ -1096,7 +1168,21 @@ class Engine:
     def _live_missing(self, key, pos):
         """Tokeny zniknęły z portfela (ręczna sprzedaż / rug / błędny mint)."""
         log.error(f"[LIVE] {pos['name']}: tokeny zniknęły z portfela, zamykam jako stratę")
-        self.live_net -= pos.get("sol_in", TRADE_SOL)
+        sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
+        # Księgujemy stratę tylko gdy pozycja nie była już rozliczona jako udana sprzedaż.
+        if not pos.get("_live_sold"):
+            self.live_net -= sol_in
+            if sol_in > 0:
+                self.day_loss += sol_in
+            try:
+                row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+                           sol_in=round(sol_in, 6), sol_out=0.0,
+                           pnl_sol=round(-sol_in, 6), reason="brak-tokenów",
+                           sig=pos.get("live_sig"), router=pos.get("live_router"),
+                           slippage_bps=None)
+                self._write_live(row)
+            except Exception:
+                pass
         self._close_position(key, pos, self.watch.get(pos["pool"], {}).get("p"),
                              "brak-tokenów", (self.now() - pos["t0"]) / 60)
 
@@ -1155,11 +1241,12 @@ class Engine:
             reason = "liq-collapse"
         elif reason is None and value <= pos["sol_in"] * (1 - c["sl"]):
             reason = "stop"
+        elif (reason is None and pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"])
+              and value <= pos["sol_peak"] * (1 - c["trail"])):
+            reason = "trailing"
         elif reason is None and value >= pos["sol_in"] * (1 + c["tp"]):
             # Use executable Jupiter quote value for a real take-profit.
             reason = "target"
-        elif reason is None and pos["sol_peak"] >= pos["sol_in"] * (1 + c["tp"]) and value <= pos["sol_peak"] * (1 - c["trail"]):
-            reason = "trailing"
         # twardy stop kwotowy: zamknij pozycję niezależnie od % ramienia
         if reason is None and MAX_POS_LOSS_SOL > 0 and value <= pos["sol_in"] - MAX_POS_LOSS_SOL:
             reason = "hard-stop"
@@ -1215,6 +1302,14 @@ class Engine:
         for key in [k for k, v in self.pos.items() if v.get("real")]:
             pos = self.pos.get(key)
             if not pos:
+                continue
+            try:
+                bal = self.executor.token_balance(pos["mint"])
+            except Exception:
+                bal = None
+            if bal is not None and bal <= 0:
+                # brak tokenów: traktujemy jak _live_missing, nie "spróbuj ponownie"
+                self._live_missing(key, pos)
                 continue
             if self._live_sell(pos, reason) is None:
                 continue
