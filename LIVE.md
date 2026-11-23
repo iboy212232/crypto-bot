@@ -7,7 +7,7 @@ faktycznie robi. **Najpierw przeczytaj sekcję „Czym to nie jest”.**
 
 Bot **nie jest snajperem**. Wejścia wyznacza skaner (GeckoTerminal, albo
 GMGN jeśli ustawisz GMGN_API_KEY) co
-`SCAN_SEC=120 s`, więc token zobaczysz po fakcie. Real-time jest tylko wyjście:
+`SCAN_SEC=150 s`, więc token zobaczysz po fakcie. Real-time jest tylko wyjście:
 prawdziwe pozycje są pilnowane co `LIVE_TICK_SEC=5 s` na wykonalnych wycenach
 Jupitera (stop / trailing / czas / zawalenie płynności).
 
@@ -196,7 +196,7 @@ AI_FAIL_MODE=open
 AI_MAX_CALLS_H=30
 ```
 
-Zabezpieczenia: analiza w tle (nie blokuje pętli), timeout 8 s, budżet
+Zabezpieczenia: analiza w tle (nie blokuje pętli), timeout 20 s, budżet
 30 zapytań/h, audyt w `ai_audit.jsonl`, dane tokena w bloku `<dane>` z
 instrukcją, że to niezaufany tekst (prompt injection).
 
