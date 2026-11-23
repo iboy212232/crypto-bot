@@ -221,7 +221,7 @@ def _retry_after(resp, attempt):
     return min(30.0, max(1.0, 0.5 * 2 ** attempt + random.random() * 0.5))
 
 
-def get_json(url, params=None, headers=None, tries=3, timeout=15):
+def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False):
     for i in range(tries):
         try:
             r = requests.get(url, params=params, headers=headers, timeout=timeout)
@@ -236,7 +236,10 @@ def get_json(url, params=None, headers=None, tries=3, timeout=15):
             log.debug(f"GET {url}: {e}")
             if i + 1 < tries:
                 time.sleep(min(10.0, 0.5 * 2 ** i + random.random() * 0.5))
-    log.warning(f"GET {url}: nie udało się pobrać JSON po {tries} próbach")
+    if silent:
+        log.debug("GET %s: nie udalo sie pobrac JSON po %d probach" % (url, tries))
+    else:
+        log.warning("GET %s: nie udalo sie pobrac JSON po %d probach" % (url, tries))
     return None
 
 def parse_pool(it):
@@ -358,9 +361,11 @@ class LiveSource:
             log.debug("multi: backoff GeckoTerminal, pomijam skan")
             return []
         failed_chunks = []
-        for i in range(0, len(gecko), 30):
-            chunk = gecko[i:i+30]
-            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H)
+        for i in range(0, len(gecko), 10):
+            chunk = gecko[i:i+10]
+            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H, silent=True)
+            if i + 10 < len(gecko):
+                time.sleep(0.5)
             if j is None:
                 failed_chunks.append(chunk)
                 continue
@@ -372,7 +377,7 @@ class LiveSource:
                     ds_headers = {"Accept": "application/json"}
                     if DS_API_KEY:
                         ds_headers["X-API-Key"] = DS_API_KEY
-                    jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15) or {}
+                    jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15, silent=True) or {}
                     for p in (jd.get("pairs") or []):
                         out.append(parse_ds_pair(p))
                 except Exception as e:
