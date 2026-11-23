@@ -1,270 +1,210 @@
-# Cryptobot Project Map
+# Mapa projektu
 
-**Date:** 2026-11-19
-**Built with:** graphify (code-only mode, AST-based extraction)
+Ten dokument odpowiada na pytanie: **„który plik za co odpowiada i jak dane
+przepływają przez bota?”**. Jest dla osób, które chcą czytać kod lub go
+rozbudowywać. Pierwsze uruchomienie opisuje [`README.md`](README.md).
 
-> Snapshot, not live documentation. The graph report and graph JSON in
-> `graphify-out/` were rebuilt at commit `fd511f1`; refresh the graph and this
-> map after structural changes.
+## Struktura katalogów
 
----
-
-## Overall Structure
-
-```
+```text
 cryptobot/
-├── .env*                    # Environment config (15+ backup variants)
-├ .env.example              # Example env config
-├── .git/                   # Git repository
-├── .gitea/                 # Gitea configuration
-├── archives/               # Legacy trade data
-│   └── dex_trades_legacy_2026-11-12.csv
-├── deploy/                 # (empty) deployment config
-├── docs/                   # Documentation (not extracted by graphify)
+├── dex_bot.py              # główny bot: skan, strategie, pozycje, pętla
+├── gmgn.py                 # opcjonalne dane GMGN (smart money, KOL, rug)
+├── jupiter_exec.py         # wyceny i prawdziwe swapy przez Jupitera
+├── ai_advisor.py           # opcjonalny doradca AI (veto/review)
+├── memory.py               # pamięć: WARN/PATTERN, EMA, szok, TTL
+├── live_check.py           # preflight przed LIVE
+├── execution_quality.py    # metryki jakości wykonania
+├── x_verify.py             # opcjonalna weryfikacja profilu X/Twitter
 ├── gui/
-│   └── app.py              # GUI application (70KB) - community: app.py
+│   └── app.py              # panel WWW (tylko biblioteka standardowa)
 ├── ml/
-│   ├── __init__.py         # ML package init
-│   ├── ml_base/            # Core ML modules
-│   │   ├── __init__.py
-│   │   ├── autopsy.py      # Autopsy/autopsy-related
-│   │   ├── adaptive_strategy.py
-│   │   ├── evaluation.py
-│   │   ├── features.py     # Feature extraction from pools
-│   │   ├── fees.py         # Stage 13 fee analysis
-│   │   ├── kol.py          # Stage 12 KOL consensus
-│   │   ├── market_regime.py
-│   │   ├── onchain.py      # Stage 9 on-chain intelligence
-│   │   ├── predict.py      # Prediction logic
-│   │   ├── rejection_observer.py
-│   │   ├── schema.py       # Data schema definitions
-│   │   ├── shadow.py       # Shadow mode / paper trading
-│   │   ├── store.py        # **Core**: Decision storage, exit labeling, audit
-│   │   ├── strategy_performance.py
-│   │   ├── token_risk.py   # Stage 14 token risk scoring
-│   │   └── train.py        # Training pipeline
-│   ├── data/               # ML data directory
-│   ├── tests/              # Test suite (20+ test files)
-│   ├── INTEGRATION_NOTES.md
-│   └── README.md
-├── gui/app.py              # GUI app (44KB) - community: app.py
-├── execution_quality.py    # Execution quality metrics
-├── gmgn.py                 # GMGN API integration
-├── live_check.py           # Live position checking
-├── memory.py               # Bot memory/state management
-├── README.md               # Project overview
-├── requirements.txt
-├── setup.sh                # Setup script
-├── tests/
-│   ├── test_execution_quality.py
-│   └── test_token_safety.py
+│   ├── ml_base/            # analityka, ML, SQLite, on-chain
+│   ├── tests/              # testy ML
+│   └── requirements-ml.txt # opcjonalne zależności ML
+├── tests/                  # testy runtime (bot, safety, slippage)
 ├── tools/
-│   └── setup.py            # Tool setup
-└── venv/                   # Python virtual environment
+│   └── setup.py            # kreator .env (tryb, RPC, portfel)
+├── docs/
+│   ├── ANALYTICS.md        # Stages 9–14, ML, on-chain
+│   ├── STAGE_7_REPORT.md
+│   ├── STAGE_8_REPORT.md
+│   ├── reports/            # raporty etapów i audytu
+│   └── superpowers/        # plany i specyfikacje wdrożeń
+├── .env.example            # wszystkie zmienne środowiskowe
+├── docker-compose.yml      # bot + PostgreSQL + panel
+├── casaos-compose.yml      # wariant CasaOS
+└── Dockerfile
 ```
 
----
+## Przepływ danych
 
-## Core Code Files (30 code files extracted by graphify)
-
-| File | Size | Community | Key Role |
-|------|------|-----------|---------|
-| `dex_bot.py` | 49KB | `dex_bot.py` | Main bot entry point, orchestrates all systems |
-| `memory.py` | 8KB | `memory.py` | State management: bucket, record, check, cooldown, save/load |
-| `ai_advisor.py` | 5KB | `ai_advisor.py` | Advisor/decision support system |
-| `jmgn.py` | 5KB | `dex_bot.py` | GMGN API client |
-| `jupiter_exec.py` | 5KB | `Jupiter` | Jupiter exchange router/swap executor |
-| `live_check.py` | 8KB | `LiveSource` | Live position/health checking |
-| `execution_quality.py` | 5KB | - | Execution quality metrics |
-| `setup.py` (tools/) | 11KB | - | Setup/cli tools |
-| `app.py` (gui/) | 44KB | `app.py` | Graphical user interface |
-| `store.py` (ml/ml_base/) | 10KB | `store.py` | Decision storage, exit labeling, audit infrastructure |
-| `shadow.py` (ml/ml_base/) | 3KB | `store.py` | Paper trading / shadow mode logic |
-| `features.py` (ml/ml_base/) | 79B | `dex_bot.py` | Feature extraction from pool data |
-| `predict.py` (ml/ml_base/) | 70B | `dex_bot.py` | Prediction logic |
-| `schema.py` (ml/ml_base/) | 285B | `store.py` | Data schema definitions |
-| `autopsy.py` (ml/ml_base/) | 622B | - | Autopsy/analysis post-mortem |
-| `train.py` (ml/ml_base/) | 5.5KB | - | Training pipeline |
-| `__main__.py` (ml/ml_base/) | 79B | `store.py` | Module entry point |
-| `INTEGRATION_NOTES.md` | 147B | - | Integration documentation |
-| `test_store.py` | 3KB | `store.py` | Store-related tests |
-| `test_shadow.py` | ~1KB | `store.py` | Shadow mode tests |
-| `test_execution_quality.py` | 3.8KB | - | Execution quality tests |
-| `test_token_safety.py` | 3KB | `Engine` | Token safety tests |
-| `test_bot_capture.py` | ~4KB | `Engine` | Bot capture tests |
-| `test_exit_rules.py` | ~3KB | `Engine` | Exit rule tests |
-| `ai_advisor.py` imports/structure | | `ai_advisor.py` | Advisor logic |
-
----
-
-## Community Structure (11 communities)
-
-### Community 0 - "store.py" (26 nodes, cohesion: 0.06)
-- `latest_candidate()`, `predict_candidate()`, `validate_features()`
-- `on_paper_decision()`, `on_paper_outcome()`
-- `readiness()`, `_train_candidate()`, `_audit_json()`
-- **Weakly interconnected** - cohesion 0.06 (lowest)
-
-### Community 1 - "Engine" (4 nodes, cohesion: 0.07)
-- `Engine`, `BotCaptureTests`, `ExitRuleTests`, `LiveBuySafetyTests`
-- **Core abstractions** - highest betweenness (0.184)
-
-### Community 2 - "app.py" (17 nodes, cohesion: 0.07)
-- `Bot`, `champion_from()`, `config_get()`, `external_pids()`
-- `Handler`, `live_row()`, `_load_setup_module()`, `main()`
-- GUI application scaffolding
-
-### Community 3 - "dex_bot.py" (16 nodes, cohesion: 0.08)
-- `cheap_ok()`, `entry_signal()`, `f()`, `get_json()`
-- `main()`, `parse_pool()`, `_retry_after()`, `record()`
-- Bot execution logic
-
-### Community 4 - "Jupiter" (4 nodes, cohesion: 0.09)
-- `Jupiter`, `JupiterError`, `_pct()`, `ExecutionQualityTests`
-- Jupiter exchange integration
-
-### Community 5 - "setup.py" (24 nodes, cohesion: 0.13)
-- `load_keypair()`, `caution()`, `check_config()`
-- `check_jupiter()`, `check_roundtrip()`, `check_rpc()`
-- `check_state()`, `check_trade()`, validation suite
-
-### Community 6 - "LiveSource" (5 nodes, cohesion: 0.11)
-- `LiveSource`, `_num()`, `safety()`, `GmgnSafetyTests`
-- `LiveSourceSafetyTests`
-- Live data/source monitoring
-
-### Community 7 - "memory.py" (16 nodes, cohesion: 0.16)
-- `_band_age()`, `_band_liq()`, `_band_m5()`
-- `bucket()`, `check()`, `cooldown()`, `_load()`, `_log_event()`
-- Memory/state management (highest cohesion after memory.py itself)
-
-### Community 8 - "ai_advisor.py" (15 nodes, cohesion: 0.15)
-- `allow()`, `_audit()`, `_budget_ok()`, `confidence()`
-- `_context()`, `_enabled()`, `_get_executor()`, `_parse()`
-- Advisory/decision support
-
-### Community 9-11 - Thin communities (<3 nodes, omitted from report)
-- Not shown in report, explorable via `graphify query`
-
----
-
-## God Nodes (Top 10 most connected)
-
-| # | Node | Edges | Community |
-|---|------|-------|-----------|
-| 1 | `Engine` | 40 | Engine |
-| 2 | `Jupiter` | 25 | Jupiter |
-| 3 | `record_decision()` | 25 | store.py |
-| 4 | `connect()` | 23 | store.py |
-| 5 | `label_outcome()` | 15 | store.py |
-| 6 | `LiveSource` | 14 | LiveSource |
-| 7 | `snapshot()` | 14 | app.py |
-| 8 | `JupiterError` | 13 | Jupiter |
-| 9 | `train()` | 13 | store.py |
-| 10 | `main()` | 12 | dex_bot.py |
-
----
-
-## Key Structural Findings
-
-### 1. `Engine` as Cross-Community Bridge (betweenness: 0.184)
-- Connects `dex_bot.py` ↔ `memory.py` ↔ `store.py`
-- `main() → Engine → _manage → _close_position` is the primary flow
-- Every position closure must pass through this chain
-
-### 2. `Jupiter` as Second Bridge (betweenness: 0.113)
-- Connects `dex_bot.py` ↔ `setup.py`
-- `main() → Jupiter` for swap execution
-- `main() → Jupiter → .swap()` → order execution flow
-
-### 3. `store.py` Weak Cohesion (0.06)
-- Lowest cohesion score of any community
-- Nodes are only loosely interconnected
-- Suggests potential for module splitting
-
-### 4. Import Dependency Chain
-```
-dex_bot.py (imports)
-  ├── memory.py          # state management
-  ├── store.py           # decision storage
-  ├── jupiter_exec.py    # swap execution
-  ├── live_check.py      # health checking
-  ├── ai_advisor.py      # advisory support
-  └── gmgn.py            # external API
-
-ml/ml_base/store.py (imports)
-  ├── connect()          # audit connection
-  ├── record_decision()  # decision persistence
-  ├── label_outcome()    # outcome labeling
-  ├── record_exit_audit()# exit auditing
-  └── on_paper_outcome() # paper mode outcomes
+```text
+                 ┌──────────────────────────────┐
+                 │ LiveSource                   │
+                 │  new_pools()  → nowe pule    │
+                 │  multi()      → świeże dane  │
+                 │  safe()       → bezpieczeństwo│
+                 └──────────────┬───────────────┘
+                                │
+                                ▼
+                 ┌──────────────────────────────┐
+                 │ Engine                       │
+                 │  scan()  → watchlista        │
+                 │  tick()  → filtry + wejścia  │
+                 │  _manage() → wyjścia paper   │
+                 │  live_tick() → wyjścia LIVE  │
+                 │  report() → raport           │
+                 └──────┬───────────┬───────────┘
+                        │           │
+          ┌─────────────▼──┐   ┌────▼──────────────┐
+          │ memory.py      │   │ ml/ml_base/store  │
+          │ lekcje WARN/   │   │ decyzje, audyty,  │
+          │ PATTERN        │   │ odrzucenia, wyniki│
+          └────────────────┘   └───────────────────┘
+                        │
+                        ▼
+              dex_state.json, dex_trades.csv,
+              dex_live_trades.csv, dex_memory.jsonl
 ```
 
-### 5. No import cycles detected
-- Graph is a DAG (directed acyclic graph)
-- Incremental updates safe from cycle-induced corruption
+## Najważniejsze pliki
 
----
+### `dex_bot.py`
 
-## Token Costs
+Serce projektu. Zawiera:
 
-- **Extraction:** 0 input · 0 output (code-only, AST-based)
-- **Graph build:** No API calls needed
-- **Full pipeline cost:** $0.00
+- konfigurację z `.env` (na górze pliku),
+- `entry_signal()` i `ARMS` — logikę czterech strategii,
+- `LiveSource` — pobieranie pul i filtry bezpieczeństwa,
+- `Engine` — stan, pozycje, wejścia/wyjścia, raporty,
+- `main()` — pętlę główną.
 
----
+Kolejność pętli głównej:
 
-## Graph Outputs (in `graphify-out/`)
+1. `scan()` — nowe pule trafiają do `self.watch`,
+2. `tick()` — odświeżenie danych, filtry, zarządzanie papierem, wejścia,
+3. `live_tick()` — szybkie wyjścia z prawdziwych pozycji,
+4. `report()` — raport co `REPORT_SEC`,
+5. obserwator odrzuceń — pasywnie sprawdza odrzucone tokeny w tle.
 
-| File | Description |
-|------|-------------|
-| `graph.json` | Raw graph data (1,398 nodes, 3,532 edges) |
-| `GRAPH_REPORT.md` | Audit report with communities, god nodes, connections |
-| `graph.html` | Interactive visualization |
-| `.graphify_analysis.json` | Community analysis data |
-| `.graphify_labels.json` | Community name mappings |
-| `manifest.json` | File manifest for incremental updates |
-| `cost.json` | Cumulative token cost tracker |
-| `cache/` | Local AST extraction cache (not committed) |
+### `LiveSource`
 
----
+- `new_pools()` — GMGN (jeśli jest klucz) → GeckoTerminal → DexScreener,
+- `multi()` — dane wielu pul naraz; fallback DexScreener, backoff przy 429,
+- `prefetch()` / `safe_many()` — batch RPC + RugCheck + opcjonalnie GMGN,
+- cache: twarde cechy mintu na zawsze, RugCheck/GMGN z TTL.
 
-## Suggested Improvements (from graph analysis)
+### `Engine`
 
-1. **Split `store.py`** — cohesion 0.06 is very low; consider separating:
-   - Decision storage/retrieval
-   - Exit labeling/audit
-   - Paper/trading mode logic
+- `self.pos` — otwarte pozycje (klucz `pool|arm`),
+- `self.watch` — obserwowane pule,
+- `self.done` — zakończone pule/ramiona i odrzucenia,
+- `self.trades` — historia papierowa,
+- `_risk_mult()` — dynamiczny mnożnik ryzyka,
+- `_entries()` — otwieranie pozycji,
+- `_manage()` / `_manage_live()` — wyjścia,
+- `reconcile()` — uzgadnianie stanu z rzeczywistym portfelem po restarcie.
 
-2. **Engine consolidation** — currently 40 edges, highest in graph
-   - Consider if Engine should delegate to more specialized modules
+### `memory.py`
 
-3. **Memory/Store interface** — `memory.py` and `store.py` have tight coupling
-   - Define clearer boundaries between state management and decision storage
+Uczy się na zamkniętych transakcjach:
 
-4. **Jupiter integration** — bridge between dex_bot.py and setup.py
-   - Could benefit from a dedicated router module
+- `bucket()` — grupuje warunki wejścia,
+- `check()` — blokuje podobne straty (WARN),
+- `pattern()` — wzmacnia dobre układy (PATTERN),
+- EMA, szok (`MEMORY_SHOCK_PCT`), TTL i scalanie lekcji.
 
-5. **Test coverage** — 20+ test files all import from core modules
-   - Consider test fixtures that isolate communities
+### `ml/ml_base/`
 
----
+Warstwa analityczna i badawcza. **Nie autoryzuje transakcji.** Najważniejsze:
 
-## Running Further Analysis
+| Plik | Rola |
+|---|---|
+| `store.py` | SQLite: decyzje, audyty, odrzucenia, etykiety wyników |
+| `features.py` | cechy liczbowe z danych puli |
+| `market_regime.py` | reżim rynku (bull/bear/sideways/volatility) |
+| `rejection_observer.py` | obserwacja odrzuconych tokenów po czasie |
+| `autopsy.py` | analiza po fakcie |
+| `shadow.py` | predykcje „na boku” |
+| `onchain.py`, `wallet.py`, `copy_trading.py`, `kol.py` | Stages 9–12 |
+| `fees.py`, `token_risk.py` | Stages 13–14 |
+| `train.py`, `predict.py`, `evaluation.py` | trening i ocena modeli |
+| `adaptive_strategy.py` | ranking ramion dla PAPER |
 
+Szczegóły: [`docs/ANALYTICS.md`](docs/ANALYTICS.md).
+
+### `gui/app.py`
+
+Panel tylko do odczytu plików bota + Start/Stop. Nie handluje i nie zmienia
+logiki strategii. Endpointy: `/api/state`, `/api/watchlist`, `/api/setup`,
+`/api/start`, `/api/stop`. Wymaga nagłówka `X-GUI: 1` dla operacji zapisu.
+
+### `jupiter_exec.py`
+
+- `quote()` — wycena,
+- `check_entry()` — wykonalność wejścia i round-trip,
+- `swap()` — prawdziwa transakcja,
+- `sol_balance()` / `token_balance()` — salda.
+
+W trybie `off`/`quote` nie podpisuje transakcji.
+
+## Pliki stanu i logów
+
+| Plik | Znaczenie |
+|---|---|
+| `dex_state.json` | otwarte pozycje, `done`, limity strat, dzień |
+| `dex_trades.csv` | wyniki papierowe |
+| `dex_live_trades.csv` | wyniki LIVE (jedyne źródło prawdy o realnych) |
+| `dex_memory.json` | pamięć lekcji |
+| `dex_memory.jsonl` | surowe zdarzenia pamięci |
+| `dex_execution.jsonl` | audyt wycen/wykonania LIVE |
+| `ai_audit.jsonl`, `ai_review.md` | audyt doradcy AI |
+| `ml/data/` | dane i modele ML (opcjonalne) |
+
+Wszystkie pliki stanu są w `.gitignore`. Nie commituj `.env` ani portfela.
+
+## Gdzie co zmienić
+
+| Chcę zmienić... | Plik |
+|---|---|
+| progi wejścia / strategie | `ARMS`, `entry_signal`, `cheap_ok` w `dex_bot.py` |
+| filtry bezpieczeństwa | `LiveSource._hard_verdict`, `_rugcheck`, `_soft_check` |
+| rozmiar pozycji / ryzyko | `_risk_mult`, `TRADE_USD`, `TRADE_SOL`, `.env` |
+| wyjścia | `_manage`, `_manage_live` w `dex_bot.py` |
+| pamięć / lekcje | `memory.py` |
+| panel WWW | `gui/app.py` |
+| analitykę / ML | `ml/ml_base/` |
+| dokumentację startową | `README.md` |
+
+## Zasady, których lepiej nie łamać
+
+1. **Domyślnie papier.** LIVE tylko po świadomej konfiguracji.
+2. **Brak danych = odrzucenie** w filtrach bezpieczeństwa (fail-closed).
+3. **Analityka nie autoryzuje transakcji.** Nie podłączaj ML do ścieżki
+   wejścia bez testów i zrozumienia ryzyka.
+4. **Nie ponawiaj `POST /execute`** — ponowienie może wysłać transakcję dwa razy.
+5. **Stan LIVE to `dex_live_trades.csv` + `dex_state.json`.** Papier i LIVE
+   nie mogą się mieszać.
+6. **Nie wystawiaj GUI publicznie** — panel może uruchomić bota.
+
+## Testy
+
+```bash
+# runtime
+PYTHONPATH=. python -m unittest discover -s tests
+
+# ML (opcjonalnie)
+pip install -r ml/requirements-ml.txt
+PYTHONPATH=. python -m unittest discover -s ml/tests
 ```
-# Rebuild graph with docs included:
-graphify . --no-code-only
 
-# Query specific paths:
-graphify query "Why does Engine connect dex_bot.py and memory.py?"
+Na Windows PowerShell ustaw najpierw `$env:PYTHONPATH="."`.
 
-# Update incrementally after code changes:
-graphify update .
+## Dalsza lektura
 
-# Cluster-only (re-label communities):
-graphify cluster-only .
-
-# Explore path between two nodes:
-graphify path "Engine" "memory.py"
-```
+- [`README.md`](README.md) — start od zera,
+- [`LIVE.md`](LIVE.md) — prawdziwe środki,
+- [`docs/ANALYTICS.md`](docs/ANALYTICS.md) — ML i on-chain,
+- [`ml/README.md`](ml/README.md) — pakiet ML,
+- [`docs/reports/`](docs/reports/) — raporty audytu i etapów.

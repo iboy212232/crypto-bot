@@ -152,7 +152,7 @@ def check_roundtrip(ex):
 def check_state(ex):
     section("6. Stan bota vs portfel")
     try:
-        with open("dex_state.json") as fh:
+        with open("dex_state.json", encoding="utf-8") as fh:
             s = json.load(fh)
     except FileNotFoundError:
         report(True, "dex_state.json", "brak (pierwszy start)")

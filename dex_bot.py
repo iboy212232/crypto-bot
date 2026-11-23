@@ -24,7 +24,7 @@ wyznacza model papierowy (TICK_SEC), więc bot nie jest snajperem.
 Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
 Uruchom:  python dex_bot.py
 """
-import os, json, csv, time, logging, statistics, random
+import os, json, csv, time, logging, statistics, random, threading
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import requests
@@ -95,6 +95,7 @@ RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
 TICK_SEC = float(os.getenv("TICK_SEC", "30"))
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
+OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
 MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
@@ -134,13 +135,22 @@ try:
         label_outcome, record_decision, record_entry_audit, record_exit_audit,
         record_rejection,
     )
+    from ml.ml_base.market_regime import regime_snapshot_for_audit
 except ImportError as e:  # ML capture is optional; it never gates trading.
     pool_condition = features_from_pool = record_decision = None
     label_outcome = record_entry_audit = record_exit_audit = None
     record_rejection = None
+    regime_snapshot_for_audit = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
+
+try:
+    from ml.ml_base.rejection_observer import (
+        RejectionObserver, schedule_from_rejection,
+    )
+except ImportError:
+    RejectionObserver = schedule_from_rejection = None
 
 # ---------- Konfiguracja kopiowania (Stage 11 - advisory/papier) ----------
 # COPY_TICK_SEC      - co ile sekund sprawdzać obserwowane portfele pod kątem sygnałów kopiowania
@@ -173,6 +183,13 @@ ARMS = {
 }
 
 def entry_signal(c, p):
+    """Return True when pool *p* matches the entry rules of strategy arm *c*.
+
+    Każde ramię ma inny pomysł na wejście:
+    - momentum: cena rośnie w krótkim i dłuższym oknie,
+    - dip: cena odbiła po spadku,
+    - flow: przewaga kupujących nad sprzedającymi.
+    """
     buys, sells = p["buys"], max(p["sells"], 1)
     gmgn_style = p.get("sells", 0) == 0 and p.get("pc_h1", 0) == 0
     if c["kind"] == "momentum":
@@ -191,9 +208,10 @@ def entry_signal(c, p):
     return False
 
 # ---------- Źródła danych ----------
-def f(x):
+def _to_float(value):
+    """Convert API values to float; missing/invalid values become 0.0."""
     try:
-        return float(x)
+        return float(value)
     except (TypeError, ValueError):
         return 0.0
 
@@ -221,7 +239,12 @@ def _retry_after(resp, attempt):
     return min(30.0, max(1.0, 0.5 * 2 ** attempt + random.random() * 0.5))
 
 
-def get_json(url, params=None, headers=None, tries=3, timeout=15):
+def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False):
+    """Pobiera JSON z retry/backoff; po wyczerpaniu prób zwraca None.
+
+    Bot jest odporny na chwilowe błędy API: `None` oznacza "brak danych",
+    a nie wyjątek, który zatrzymałby pętlę.
+    """
     for i in range(tries):
         try:
             r = requests.get(url, params=params, headers=headers, timeout=timeout)
@@ -236,10 +259,14 @@ def get_json(url, params=None, headers=None, tries=3, timeout=15):
             log.debug(f"GET {url}: {e}")
             if i + 1 < tries:
                 time.sleep(min(10.0, 0.5 * 2 ** i + random.random() * 0.5))
-    log.warning(f"GET {url}: nie udało się pobrać JSON po {tries} próbach")
+    if silent:
+        log.debug("GET %s: nie udalo sie pobrac JSON po %d probach" % (url, tries))
+    else:
+        log.warning("GET %s: nie udalo sie pobrac JSON po %d probach" % (url, tries))
     return None
 
 def parse_pool(it):
+    """Zamienia odpowiedź GeckoTerminal na wspólny słownik puli używany przez bota."""
     a = it.get("attributes") or {}
     base = (((it.get("relationships") or {}).get("base_token") or {}).get("data") or {}).get("id", "")
     tx = (a.get("transactions") or {}).get("m5") or {}
@@ -250,15 +277,16 @@ def parse_pool(it):
     except Exception:
         age = 1e9
     return dict(pool=a.get("address"), mint=base.split("_", 1)[-1], name=a.get("name"),
-                price=f(a.get("base_token_price_usd")), liq=f(a.get("reserve_in_usd")), age=age,
-                pc_m5=f(pc.get("m5")), pc_h1=f(pc.get("h1")),
+                price=_to_float(a.get("base_token_price_usd")),
+                liq=_to_float(a.get("reserve_in_usd")), age=age,
+                pc_m5=_to_float(pc.get("m5")), pc_h1=_to_float(pc.get("h1")),
                 buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
                 buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
                 _source="geckoterminal", _flow_window="m5")
 
 
 def parse_ds_pair(it):
-    """Normalizuje pare DexScreener do tego samego slownika co parse_pool."""
+    """Normalizuje parę DexScreener do tego samego słownika co parse_pool()."""
     base = (it.get("baseToken") or {})
     quote = (it.get("quoteToken") or {})
     liq = (it.get("liquidity") or {})
@@ -277,11 +305,11 @@ def parse_ds_pair(it):
         pool=it.get("pairAddress"),
         mint=base.get("address"),
         name=base.get("name") or base.get("symbol") or quote.get("symbol"),
-        price=f(it.get("priceUsd")),
-        liq=f(liq.get("usd")),
+        price=_to_float(it.get("priceUsd")),
+        liq=_to_float(liq.get("usd")),
         age=age,
-        pc_m5=f(pc.get("m5")),
-        pc_h1=f(pc.get("h1")),
+        pc_m5=_to_float(pc.get("m5")),
+        pc_h1=_to_float(pc.get("h1")),
         buys=buys,
         sells=sells,
         buyers=int(m5.get("buyers") or buys),
@@ -292,6 +320,8 @@ def parse_ds_pair(it):
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
 class LiveSource:
+    """Pobiera nowe pule i odpowiada za wstępną weryfikację bezpieczeństwa tokenów."""
+
     H = {"Accept": "application/json;version=20230302"}
 
     def __init__(self):
@@ -301,26 +331,32 @@ class LiveSource:
         self._gsec = {}                  # mint -> (ok, powód, do_kiedy) - GMGN security z TTL
         self._gmgn_cache = {}            # pool -> p (dla pul GMGN, bo GeckoTerminal ich nie zna)
         self._gmgn_last = 0.0
-        self._multi_backoff_until = 0.0  # czas, do którego pomijamy multi po błędzie API
+        self._multi_backoff_until = 0.0
+        self._ds_pools = set()           # adresy par DexScreener (routing w multi)  # czas, do którego pomijamy multi po błędzie API
 
     def new_pools(self):
+        """Zwraca świeże pule z GMGN, GeckoTerminal i DexScreener (bez duplikatów)."""
         # GMGN (jeśli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
-        # Bez klucza API wracamy do GeckoTerminal.
         if gmgn is not None and gmgn.available():
             pools = gmgn.trenches()
-            if pools:                      # GMGN może zwrócić [] przy 429 - wtedy fallback
+            if pools:
                 for p in pools:
                     self._gmgn_cache[p["pool"]] = dict(p)
                 self._gmgn_last = time.time()
                 log.info(f"Skan GMGN: pobrano {len(pools)} pul")
                 return pools
+
+        # GeckoTerminal
+        gt_pools = []
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
-        pools = [parse_pool(i) for i in (j or {}).get("data", [])]
-        if pools:
-            log.info(f"Skan GeckoTerminal: pobrano {len(pools)} pul")
-            return pools
-        # GeckoTerminal zwrócilo pusto (np. 429/awaria) - probój DexScreener jako zrodlo zapasowe.
-        log.warning("Skan GeckoTerminal: API nie zwróciło pul; probój DexScreener")
+        gt_pools = [parse_pool(i) for i in (j or {}).get("data", [])]
+        if gt_pools:
+            log.info(f"Skan GeckoTerminal: pobrano {len(gt_pools)} pul")
+        else:
+            log.warning("Skan GeckoTerminal: API nie zwrocilo pul; probuj DexScreener")
+
+        # DexScreener - zawsze (nie tylko fallback), dla wiekszej pokrycia memecoinow
+        ds_pools = []
         try:
             boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
             sol = [b for b in boosts if b.get("chainId") == "solana"]
@@ -329,19 +365,35 @@ class LiveSource:
                 ds_headers = {"Accept": "application/json"}
                 if DS_API_KEY:
                     ds_headers["X-API-Key"] = DS_API_KEY
-                j2 = get_json(f"{DS}/" + ",".join(addrs), None, ds_headers, tries=2, timeout=15) or {}
+                j2 = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
+                             None, ds_headers, tries=2, timeout=15) or {}
                 for p in (j2.get("pairs") or []):
-                    pools.append(parse_ds_pair(p))
-            if pools:
-                log.info(f"Skan DexScreener: pobrano {len(pools)} pul (fallback)")
-            else:
-                log.warning("Skan DexScreener: brak pul (fallback)")
+                    ds_pools.append(parse_ds_pair(p))
         except Exception as e:
-            log.debug(f"Skan DexScreener fallback: {e}")
-        return pools
+            log.debug(f"Skan DexScreener: {e}")
+
+        # Deduplikacja po mint (preferuj GeckoTerminal - bogatsze dane m5)
+        seen = set()
+        out = []
+        for p in gt_pools + ds_pools:
+            mint = p.get("mint")
+            if mint and mint in seen:
+                continue
+            if mint:
+                seen.add(mint)
+            out.append(p)
+            if p.get("_source") == "dexscreener":
+                self._ds_pools.add(p["pool"])
+
+        if ds_pools:
+            log.info(f"Skan DexScreener: pobrano {len(ds_pools)} pul (lacznie {len(out)})")
+        if not out:
+            log.warning("Skan: brak pul (GT+DexScreener)")
+        return out
 
     def multi(self, addrs):
-        # Odśwież cache GMGN co 30 s, żeby pule GMGN miały aktualne ceny/płynność.
+        """Pobiera aktualne dane wielu pul naraz, z cache i fallbackiem DexScreener."""
+        # Odśwież cache GMGN co 60 s
         if gmgn is not None and gmgn.available() and time.time() - self._gmgn_last > 60:
             try:
                 for p in (gmgn.trenches() or []):
@@ -349,42 +401,66 @@ class LiveSource:
                 self._gmgn_last = time.time()
             except Exception:
                 pass
+
         out = []
-        # GeckoTerminal zna tylko swoje pule; dla GMGN używamy cache.
-        gecko = [a for a in addrs if a not in self._gmgn_cache]
-        # Po błędzie API krótko nie dobijamy GeckoTerminal - inaczej co 30 s
-        # dostajemy kolejne 429 i zamykamy pozycje na pustych snapshotach.
-        if gecko and time.time() < self._multi_backoff_until:
-            log.debug("multi: backoff GeckoTerminal, pomijam skan")
-            return []
-        failed_chunks = []
-        for i in range(0, len(gecko), 30):
-            chunk = gecko[i:i+30]
-            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H)
-            if j is None:
-                failed_chunks.append(chunk)
-                continue
-            out += [parse_pool(x) for x in (j or {}).get("data", [])]
-        # Fallback DexScreener dla chunków, których GeckoTerminal nie zwróciło.
-        if failed_chunks and time.time() >= self._multi_backoff_until:
-            for chunk in failed_chunks:
-                try:
-                    ds_headers = {"Accept": "application/json"}
-                    if DS_API_KEY:
-                        ds_headers["X-API-Key"] = DS_API_KEY
-                    jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15) or {}
-                    for p in (jd.get("pairs") or []):
-                        out.append(parse_ds_pair(p))
-                except Exception as e:
-                    log.debug(f"multi: DexScreener fallback: {e}")
-        if gecko and failed_chunks and not out:
-            self._multi_backoff_until = time.time() + 30.0
-            log.warning("multi: GeckoTerminal niedostępny; wznówę skan za 30 s")
-            return []                      # sygnał dla ticka: pomiń ten tick
+        ds_addrs = [a for a in addrs if a in self._ds_pools]
+        gt_addrs = [a for a in addrs if a not in self._ds_pools and a not in self._gmgn_cache]
+
+        # GeckoTerminal (z backoffem)
+        gt_failed = False
+        if gt_addrs:
+            if time.time() < self._multi_backoff_until:
+                log.debug("multi: backoff GeckoTerminal, pomijam skan GT")
+                gt_failed = True
+            else:
+                failed_chunks = []
+                for idx in range(0, len(gt_addrs), 10):
+                    chunk = gt_addrs[idx:idx+10]
+                    j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H, silent=True)
+                    if idx + 10 < len(gt_addrs):
+                        time.sleep(0.5)
+                    if j is None:
+                        failed_chunks.append(chunk)
+                        continue
+                    out += [parse_pool(x) for x in (j or {}).get("data", [])]
+                # Fallback DexScreener dla chunkow GT, ktore padly
+                if failed_chunks and time.time() >= self._multi_backoff_until:
+                    for chunk in failed_chunks:
+                        try:
+                            ds_headers = {"Accept": "application/json"}
+                            if DS_API_KEY:
+                                ds_headers["X-API-Key"] = DS_API_KEY
+                            jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15, silent=True) or {}
+                            for p in (jd.get("pairs") or []):
+                                out.append(parse_ds_pair(p))
+                        except Exception as e:
+                            log.debug(f"multi: DexScreener fallback: {e}")
+                if gt_addrs and failed_chunks and not any(p.get("_source") == "geckoterminal" for p in out) and not ds_addrs:
+                    self._multi_backoff_until = time.time() + 30.0
+                    gt_failed = True
+
+        # DexScreener (bezposrednio dla pul odkrytych przez DS)
+        if ds_addrs:
+            try:
+                ds_headers = {"Accept": "application/json"}
+                if DS_API_KEY:
+                    ds_headers["X-API-Key"] = DS_API_KEY
+                jd = get_json(f"{DS}/" + ",".join(ds_addrs), None, ds_headers, tries=2, timeout=15, silent=True) or {}
+                for p in (jd.get("pairs") or []):
+                    out.append(parse_ds_pair(p))
+            except Exception as e:
+                log.debug(f"multi: DexScreener ds_pools: {e}")
+
+        # GMGN cache
         found = {p["pool"] for p in out}
         for a in addrs:
             if a not in found and a in self._gmgn_cache:
                 out.append(dict(self._gmgn_cache[a]))
+
+        # Jesli wszystko padlo (GT backoff + brak DS) - sygnal dla ticka
+        if gt_failed and not ds_addrs and not out:
+            log.warning("multi: GeckoTerminal niedostepny; wznawiam skan za 30 s")
+            return []
         return out
 
     # --- bezpieczeństwo: twarde cechy batchowo, RugCheck z cache
@@ -518,8 +594,11 @@ class LiveSource:
 
 # ---------- Silnik ----------
 def cheap_ok(p):
-    # GeckoTerminal: brak selli w 5 min = honeypot (MIN_SELLS_M5). GMGN daje tylko
-    # 24h (lub 0), więc dla źródeł bez danych 5-min pomijamy ten filtr.
+    """Tanie filtry przed drogą weryfikacją: płynność, wiek, sprzedaże, cena.
+
+    GeckoTerminal: brak selli w 5 min = honeypot (MIN_SELLS_M5). GMGN daje tylko
+    24h (lub 0), więc dla źródeł bez danych 5-min pomijamy ten filtr.
+    """
     gmgn_style = (p.get("_source") == "gmgn")
     if gmgn_style:
         sells_ok = (p["sells"] == 0) or (p["sells"] >= MIN_SELLS_M5)
@@ -528,6 +607,32 @@ def cheap_ok(p):
     buyers_ok = (p["buyers"] == 0) or (p["buyers"] >= MIN_BUYERS_M5)
     return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
             and sells_ok and buyers_ok and p["price"] > 0)
+
+
+def _fetch_sol_market_data():
+    """Pobiera dane rynkowe SOL do klasyfikacji re?imu (best-effort, bez look-ahead)."""
+    try:
+        j = get_json(
+            "https://api.coingecko.com/api/v3/coins/solana",
+            params={},
+            timeout=10,
+            tries=1,
+            silent=True,
+        )
+        if not isinstance(j, dict):
+            return {}
+        market = j.get("market_data") or {}
+        price = (market.get("current_price") or {}).get("usd")
+        change = market.get("price_change_percentage_24h")
+        volume = (market.get("total_volume") or {}).get("usd")
+        return {
+            "sol_price_usd": price,
+            "sol_change_24h": change,
+            "volume_24h": volume,
+            "timestamp": time.time(),
+        }
+    except Exception:
+        return {}
 
 
 def _cheap_rejection_reason(p):
@@ -601,7 +706,31 @@ def _record_rejection_safe(**kwargs):
         log.warning(f"rejection analytics not recorded: {e}")
         return None
 
+
+def _record_rejection_and_schedule(**kwargs):
+    """Record a rejection and queue passive 5/15/30/60-minute observations."""
+    rejection_id = _record_rejection_safe(**kwargs)
+    if rejection_id and schedule_from_rejection:
+        try:
+            schedule_from_rejection(
+                mint=kwargs.get("mint"),
+                pool=kwargs.get("pool"),
+                rejection_id=rejection_id,
+                source=kwargs.get("source"),
+                stage=kwargs.get("stage"),
+                reason_code=kwargs.get("reason_code"),
+            )
+        except Exception as e:
+            log.debug(f"rejection observation not scheduled: {e}")
+    return rejection_id
+
 class Engine:
+    """Serce bota: obserwuje pule, otwiera/zamyka pozycje i zapisuje wyniki.
+
+    Cały stan (otwarte pozycje, zamknięte pule, limity strat) jest trzymany
+    w pliku `dex_state.json`, więc restart nie kasuje otwartych pozycji.
+    """
+
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
         self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
@@ -669,7 +798,7 @@ class Engine:
         if not self.persist:
             return
         new = not os.path.exists(TRADES_FILE)
-        with open(TRADES_FILE, "a", newline="") as fh:
+        with open(TRADES_FILE, "a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(row))
             if new:
                 w.writeheader()
@@ -677,7 +806,7 @@ class Engine:
 
     def _write_live(self, row):
         new = not os.path.exists(LIVE_TRADES_FILE)
-        with open(LIVE_TRADES_FILE, "a", newline="") as fh:
+        with open(LIVE_TRADES_FILE, "a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(row))
             if new:
                 w.writeheader()
@@ -685,6 +814,7 @@ class Engine:
 
     # --- skan nowych pul
     def scan(self, src):
+        """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
         for p in src.new_pools():
             if p["pool"] and p["pool"] not in self.watch and p["pool"] not in self.done_pools():
                 self.watch[p["pool"]] = {"p": p, "safe": None}
@@ -695,10 +825,18 @@ class Engine:
                 del self.watch[k]
 
     def done_pools(self):
-        return {k.split("|")[0] for k in self.done if k.startswith("REJ|") is False} | {k[4:] for k in self.done if k.startswith("REJ|")}
+        """Return pools already rejected or finished, so scanning can skip them."""
+        pools = set()
+        for key in self.done:
+            if key.startswith("REJ|"):
+                pools.add(key[len("REJ|"):])
+            else:
+                pools.add(key.split("|", 1)[0])
+        return pools
 
     # --- tick (papier + wejścia)
     def tick(self, src):
+        """Jeden cykl: odśwież dane, zarządzaj pozycjami, sprawdź filtry i wejścia."""
         if not self.watch:
             return
         snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
@@ -738,7 +876,7 @@ class Engine:
                     if not w.get("_cheap_rejected"):
                         w["_cheap_rejected"] = True
                         code, text = _cheap_rejection_reason(p)
-                        _record_rejection_safe(
+                        _record_rejection_and_schedule(
                             mint=p.get("mint"), pool=pool,
                             source=p.get("_source", "geckoterminal"),
                             stage="cheap_filter", reason_code=code,
@@ -751,7 +889,7 @@ class Engine:
                     w["safe"] = src.safe(p["mint"])
                     log.info(f"{p['name']}: bezpieczeństwo -> {w['safe']}")
                     if not w["safe"][0]:
-                        _record_rejection_safe(
+                        _record_rejection_and_schedule(
                             mint=p.get("mint"), pool=pool,
                             source=p.get("_source", "geckoterminal"),
                             stage="safety",
@@ -770,7 +908,7 @@ class Engine:
                         )
                         log.info(f"{p['name']}: weryfikacja X -> {(social_ok, social_why)}")
                         if not social_ok:
-                            _record_rejection_safe(
+                            _record_rejection_and_schedule(
                                 mint=p.get("mint"), pool=pool,
                                 source=p.get("_source", "geckoterminal"),
                                 stage="x_verification",
@@ -866,11 +1004,13 @@ class Engine:
         return set(ARMS)
 
     def _entries(self, pool, p):
+        """Evaluate every strategy arm for one pool and open paper/live entries."""
         # Paper arms remain parallel; only live exposure is limited per pool.
         if any(k.startswith(pool + "|") for k in self.pos):
             return
+        allowed_arms = self._adaptive_allowed_arms()
         for arm, c in ARMS.items():
-            if arm not in self._adaptive_allowed_arms():
+            if arm not in allowed_arms:
                 continue
             key = f"{pool}|{arm}"
             if key in self.pos or key in self.done:
@@ -958,6 +1098,8 @@ class Engine:
                     record_entry_audit(pos["decision_id"], {
                         "strategy": pos["arm"],
                         "pool_condition": pool_condition(features),
+                        "market_regime": (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
+                                          if regime_snapshot_for_audit else None),
                         "decision_ts": self.now(),
                         "risk_multiplier": pos.get("risk"),
                         "position_usd": pos.get("usd"),
@@ -977,6 +1119,7 @@ class Engine:
 
     # --- zarządzanie pozycją papierową
     def _manage(self, key, p):
+        """Zarządza papierową pozycją: target, stop, trailing, czas lub płynność."""
         pos = self.pos[key]
         if pos.get("real"):          # prawdziwe pozycje obsługuje live_tick na wycenach Jupitera
             return
@@ -1103,6 +1246,7 @@ class Engine:
         return ok
 
     def champion(self):
+        """Zwraca ramię z najwyższą średnią, jeśli ma min. MIN_N transakcji."""
         champ, best = None, 0
         for arm in ARMS:
             t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
@@ -1467,6 +1611,7 @@ class Engine:
 
     # --- raport
     def report(self):
+        """Loguje skuteczność ramion, championa, stan LIVE i pamięć bota."""
         lines, champion, best = [], None, 0
         for arm in ARMS:
             t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
@@ -1495,7 +1640,38 @@ class Engine:
             ai_advisor.review_async(self.trades)
 
 
+def _start_rejection_observer():
+    """Run passive false-rejection analysis in a background thread.
+
+    The observer only fetches public market data for tokens the bot rejected.
+    It never buys, sells or touches the trading path.  A daemon thread keeps
+    slow HTTP calls away from the main scan/tick loop.
+    """
+    if RejectionObserver is None:
+        return None
+    observer = RejectionObserver()
+
+    def loop():
+        while True:
+            try:
+                stats = observer.run_due(limit=5)
+                if stats.get("due"):
+                    log.info(
+                        "obserwacja odrzuceń: należne=%s obserwowane=%s "
+                        "brak_danych=%s nieznane=%s",
+                        stats["due"], stats["observed"],
+                        stats["data_unavailable"], stats["unknown"],
+                    )
+            except Exception as e:
+                log.debug(f"rejection observer: {e}")
+            time.sleep(OBSERVER_TICK_SEC)
+
+    threading.Thread(target=loop, daemon=True, name="rejection-observer").start()
+    return observer
+
+
 def main():
+    """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
     if LIVE_MODE != "off":
         from jupiter_exec import Jupiter, load_keypair
@@ -1510,6 +1686,7 @@ def main():
                 raise SystemExit(f"Za mało SOL: {bal:.4f}, potrzeba min. {TRADE_SOL + LIVE_MIN_SOL:.4f}")
     eng, src = Engine(executor=executor), LiveSource()
     eng.reconcile()
+    _start_rejection_observer()
     label = {"off": "PAPER (papier)", "quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))

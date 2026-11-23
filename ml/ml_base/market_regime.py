@@ -505,12 +505,16 @@ def classify_regime(
 # Aliases
 detect_regime = classify_regime
 market_regime = classify_regime
+regime_snapshot_for_audit = classify_regime
 get_market_regime = classify_regime
+regime_snapshot_for_audit = classify_regime
 get_regime = classify_regime
 classify = classify_regime
 detect = classify_regime
 classify_market_regime = classify_regime
+regime_snapshot_for_audit = classify_regime
 detect_market_regime = classify_regime
+regime_snapshot_for_audit = classify_regime
 regime = classify_regime
 market_regime_detect = classify_regime
 classify_regime_snapshot = classify_regime

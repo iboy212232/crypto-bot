@@ -25,6 +25,11 @@ archives/
 venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# wygenerowane artefakty i kopie zapasowe
+graphify-out/
+*.bak
 
 # systemowe
 .DS_Store

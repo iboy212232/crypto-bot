@@ -77,7 +77,7 @@ def load_keypair():
         if mode & 0o077:
             log.warning("Plik %s ma uprawnienia %o - ustaw chmod 600", path, mode)
         try:
-            with open(path) as fh:
+            with open(path, encoding="utf-8") as fh:
                 raw = json.load(fh)
         except (OSError, ValueError) as e:
             raise JupiterError(f"nie mogę sparsować pliku klucza: {e}")
