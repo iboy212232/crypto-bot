@@ -13,8 +13,9 @@ import json
 import sqlite3
 import time
 import uuid
-from pathlib import Path
 from typing import Callable, Optional
+
+import requests
 
 from .store import connect, DEFAULT_DB
 
@@ -401,18 +402,21 @@ def schedule_from_rejections(
         scheduled_total += len(sids)
     return {"rejections_scanned": len(rows), "observations_scheduled": scheduled_total}
 
-import requests as _ro_requests
-
-
 class RejectionObserver:
-    def __init__(self, db_path=None, fetch_json=None):
-        if db_path is None:
-            from .store import DEFAULT_DB
-            db_path = DEFAULT_DB
+    """Small stateful facade for the passive observation pipeline.
+
+    The bot calls :meth:`schedule` when it rejects a token and :meth:`run_due`
+    from its main loop.  The observer only fetches public price/liquidity data;
+    it never buys, sells or changes position sizing.
+    """
+
+    def __init__(self, db_path=DEFAULT_DB, fetch_json=None):
         self.db_path = db_path
+        # fetch_json(pool_id) -> parsed GeckoTerminal JSON, injectable for tests
         self._fetch_json = fetch_json
 
     def _fetch_pool(self, pool):
+        """Return one GeckoTerminal pool payload, or None when unavailable."""
         if self._fetch_json is not None:
             try:
                 return self._fetch_json(pool)
@@ -420,39 +424,40 @@ class RejectionObserver:
                 return None
         url = "https://api.geckoterminal.com/api/v2/networks/solana/pools/" + str(pool)
         try:
-            r = _ro_requests.get(url, timeout=10)
-            if r.status_code != 200:
+            response = requests.get(url, timeout=DEFAULT_FETCH_TIMEOUT_SEC)
+            if response.status_code != 200:
                 return None
-            return r.json()
+            return response.json()
         except Exception:
             return None
 
     def _fetch_price(self, mint, pool):
-        j = self._fetch_pool(pool) if pool else None
-        if not j:
+        """(price_usd, liquidity_usd, token_found, data_available) for one token."""
+        payload = self._fetch_pool(pool) if pool else None
+        if not payload:
             return None, None, False, False
-        data = (j.get("data") or {})
+        data = payload.get("data") or {}
         attrs = data.get("attributes") or {}
         price = attrs.get("base_token_price_usd")
-        liq = attrs.get("reserve_in_usd")
+        liquidity = attrs.get("reserve_in_usd")
         try:
             price = float(price) if price is not None else None
         except (TypeError, ValueError):
             price = None
         try:
-            liq = float(liq) if liq is not None else None
+            liquidity = float(liquidity) if liquidity is not None else None
         except (TypeError, ValueError):
-            liq = None
+            liquidity = None
         token_found = bool(data)
-        data_available = price is not None and liq is not None
-        return price, liq, token_found, data_available
+        data_available = price is not None and liquidity is not None
+        return price, liquidity, token_found, data_available
 
     def schedule(self, mint, *, pool=None, rejection_id=None, source=None,
                  stage=None, reason_code=None, detected_at=None):
+        """Schedule 5/15/30/60-minute observations for a rejected token."""
+        if rejection_id is None:
+            return []
         try:
-            from .store import schedule_observations
-            if rejection_id is None:
-                return []
             return schedule_observations(
                 rejection_id=rejection_id,
                 mint=mint,
@@ -464,6 +469,7 @@ class RejectionObserver:
             return []
 
     def run_due(self, limit=50):
+        """Process observations whose scheduled time has passed."""
         try:
             stats = process_pending(
                 self._fetch_price,
@@ -471,20 +477,18 @@ class RejectionObserver:
                 limit=limit,
                 db_path=self.db_path,
             )
-            due = stats.get("total_due", 0)
-            observed = stats.get("processed", 0)
-            data_unavailable = stats.get("outcomes", {}).get(OUTCOME_DATA_UNAVAILABLE, 0)
-            unknown = stats.get("outcomes", {}).get(OUTCOME_UNKNOWN, 0)
+            outcomes = stats.get("outcomes", {})
             return {
-                "due": due,
-                "observed": observed,
-                "data_unavailable": data_unavailable,
-                "unknown": unknown,
+                "due": stats.get("total_due", 0),
+                "observed": stats.get("processed", 0),
+                "data_unavailable": outcomes.get(OUTCOME_DATA_UNAVAILABLE, 0),
+                "unknown": outcomes.get(OUTCOME_UNKNOWN, 0),
             }
         except Exception:
             return {"due": 0, "observed": 0, "data_unavailable": 0, "unknown": 0}
 
     def status(self, period=None):
+        """Return aggregate observation counts (optionally for a time window)."""
         try:
             return observer_summary(db_path=self.db_path, period=period)
         except Exception:
@@ -493,14 +497,11 @@ class RejectionObserver:
 
 def schedule_from_rejection(mint, *, pool=None, rejection_id=None, source=None,
                             stage=None, reason_code=None, detected_at=None,
-                            db_path=None):
-    if db_path is None:
-        from .store import DEFAULT_DB
-        db_path = DEFAULT_DB
+                            db_path=DEFAULT_DB):
+    """Convenience wrapper used by the bot when a token is rejected."""
+    if rejection_id is None:
+        return []
     try:
-        from .store import schedule_observations
-        if rejection_id is None:
-            return []
         return schedule_observations(
             rejection_id=rejection_id,
             mint=mint,

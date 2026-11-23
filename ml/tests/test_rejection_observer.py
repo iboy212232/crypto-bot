@@ -10,12 +10,14 @@ from ml.ml_base.rejection_observer import (
     OUTCOME_OBSERVATION_EXPIRED,
     OUTCOME_TOKEN_NOT_FOUND,
     OUTCOME_UNKNOWN,
+    RejectionObserver,
     classify_outcome,
     expire_stale,
     get_pending_observations,
     observer_summary,
     process_pending,
     record_observation,
+    schedule_from_rejection,
     schedule_observations,
     schedule_from_rejections,
 )
@@ -151,6 +153,51 @@ class RejectionObserverTests(unittest.TestCase):
         record_observation(sids[0], None, None, OUTCOME_UNKNOWN, db_path=db)
         summary = observer_summary(db_path=db)
         self.assertEqual(summary["unknown_count"], 1)
+
+    def test_observer_class_schedules_and_runs_due(self):
+        """The facade used by dex_bot must actually schedule and fetch data."""
+        db = self._db()
+        rid = record_rejection(
+            mint="mint-X", pool="pool-X", source="geckoterminal",
+            stage="cheap_filter", reason_code="LIQUIDITY_TOO_LOW",
+            reason_text="low liq", provider=None, metadata=None, db_path=db,
+        )
+        payload = {
+            "data": {
+                "attributes": {
+                    "base_token_price_usd": "0.001",
+                    "reserve_in_usd": "25000",
+                }
+            }
+        }
+        observer = RejectionObserver(db_path=db, fetch_json=lambda pool: payload)
+        scheduled = observer.schedule(
+            "mint-X", pool="pool-X", rejection_id=rid,
+            detected_at=time.time() - 400,
+        )
+        self.assertEqual(len(scheduled), 4)
+
+        result = observer.run_due()
+        self.assertEqual(result["due"], 1)       # only the 5-minute horizon is due
+        self.assertEqual(result["observed"], 1)
+        self.assertEqual(observer.status()["pending"], 3)
+
+    def test_schedule_from_rejection_wrapper(self):
+        """The bot's convenience wrapper schedules four observations."""
+        db = self._db()
+        rid = record_rejection(
+            mint="mint-X", pool="pool-X", source="geckoterminal",
+            stage="cheap_filter", reason_code="LIQUIDITY_TOO_LOW",
+            reason_text="low liq", provider=None, metadata=None, db_path=db,
+        )
+        sids = schedule_from_rejection(
+            "mint-X", pool="pool-X", rejection_id=rid, db_path=db,
+        )
+        self.assertEqual(len(sids), 4)
+
+    def test_schedule_without_rejection_id_is_noop(self):
+        observer = RejectionObserver(db_path=self._db())
+        self.assertEqual(observer.schedule("mint-X", pool="pool-X"), [])
 
 
 if __name__ == "__main__":
