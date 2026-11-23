@@ -306,26 +306,31 @@ class LiveSource:
         self._gsec = {}                  # mint -> (ok, powód, do_kiedy) - GMGN security z TTL
         self._gmgn_cache = {}            # pool -> p (dla pul GMGN, bo GeckoTerminal ich nie zna)
         self._gmgn_last = 0.0
-        self._multi_backoff_until = 0.0  # czas, do którego pomijamy multi po błędzie API
+        self._multi_backoff_until = 0.0
+        self._ds_pools = set()           # adresy par DexScreener (routing w multi)  # czas, do którego pomijamy multi po błędzie API
 
     def new_pools(self):
-        # GMGN (jeśli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
-        # Bez klucza API wracamy do GeckoTerminal.
+        # GMGN (jezeli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
         if gmgn is not None and gmgn.available():
             pools = gmgn.trenches()
-            if pools:                      # GMGN może zwrócić [] przy 429 - wtedy fallback
+            if pools:
                 for p in pools:
                     self._gmgn_cache[p["pool"]] = dict(p)
                 self._gmgn_last = time.time()
                 log.info(f"Skan GMGN: pobrano {len(pools)} pul")
                 return pools
+
+        # GeckoTerminal
+        gt_pools = []
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
-        pools = [parse_pool(i) for i in (j or {}).get("data", [])]
-        if pools:
-            log.info(f"Skan GeckoTerminal: pobrano {len(pools)} pul")
-            return pools
-        # GeckoTerminal zwrócilo pusto (np. 429/awaria) - probój DexScreener jako zrodlo zapasowe.
-        log.warning("Skan GeckoTerminal: API nie zwróciło pul; probój DexScreener")
+        gt_pools = [parse_pool(i) for i in (j or {}).get("data", [])]
+        if gt_pools:
+            log.info(f"Skan GeckoTerminal: pobrano {len(gt_pools)} pul")
+        else:
+            log.warning("Skan GeckoTerminal: API nie zwrocilo pul; probuj DexScreener")
+
+        # DexScreener - zawsze (nie tylko fallback), dla wiekszej pokrycia memecoinow
+        ds_pools = []
         try:
             boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
             sol = [b for b in boosts if b.get("chainId") == "solana"]
@@ -334,19 +339,34 @@ class LiveSource:
                 ds_headers = {"Accept": "application/json"}
                 if DS_API_KEY:
                     ds_headers["X-API-Key"] = DS_API_KEY
-                j2 = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs), None, ds_headers, tries=2, timeout=15) or {}
+                j2 = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
+                             None, ds_headers, tries=2, timeout=15) or {}
                 for p in (j2.get("pairs") or []):
-                    pools.append(parse_ds_pair(p))
-            if pools:
-                log.info(f"Skan DexScreener: pobrano {len(pools)} pul (fallback)")
-            else:
-                log.warning("Skan DexScreener: brak pul (fallback)")
+                    ds_pools.append(parse_ds_pair(p))
         except Exception as e:
-            log.debug(f"Skan DexScreener fallback: {e}")
-        return pools
+            log.debug(f"Skan DexScreener: {e}")
+
+        # Deduplikacja po mint (preferuj GeckoTerminal - bogatsze dane m5)
+        seen = set()
+        out = []
+        for p in gt_pools + ds_pools:
+            mint = p.get("mint")
+            if mint and mint in seen:
+                continue
+            if mint:
+                seen.add(mint)
+            out.append(p)
+            if p.get("_source") == "dexscreener":
+                self._ds_pools.add(p["pool"])
+
+        if ds_pools:
+            log.info(f"Skan DexScreener: pobrano {len(ds_pools)} pul (lacznie {len(out)})")
+        if not out:
+            log.warning("Skan: brak pul (GT+DexScreener)")
+        return out
 
     def multi(self, addrs):
-        # Odśwież cache GMGN co 30 s, żeby pule GMGN miały aktualne ceny/płynność.
+        # Odswiez cache GMGN co 30 s
         if gmgn is not None and gmgn.available() and time.time() - self._gmgn_last > 60:
             try:
                 for p in (gmgn.trenches() or []):
@@ -354,44 +374,66 @@ class LiveSource:
                 self._gmgn_last = time.time()
             except Exception:
                 pass
+
         out = []
-        # GeckoTerminal zna tylko swoje pule; dla GMGN używamy cache.
-        gecko = [a for a in addrs if a not in self._gmgn_cache]
-        # Po błędzie API krótko nie dobijamy GeckoTerminal - inaczej co 30 s
-        # dostajemy kolejne 429 i zamykamy pozycje na pustych snapshotach.
-        if gecko and time.time() < self._multi_backoff_until:
-            log.debug("multi: backoff GeckoTerminal, pomijam skan")
-            return []
-        failed_chunks = []
-        for i in range(0, len(gecko), 10):
-            chunk = gecko[i:i+10]
-            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H, silent=True)
-            if i + 10 < len(gecko):
-                time.sleep(0.5)
-            if j is None:
-                failed_chunks.append(chunk)
-                continue
-            out += [parse_pool(x) for x in (j or {}).get("data", [])]
-        # Fallback DexScreener dla chunków, których GeckoTerminal nie zwróciło.
-        if failed_chunks and time.time() >= self._multi_backoff_until:
-            for chunk in failed_chunks:
-                try:
-                    ds_headers = {"Accept": "application/json"}
-                    if DS_API_KEY:
-                        ds_headers["X-API-Key"] = DS_API_KEY
-                    jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15, silent=True) or {}
-                    for p in (jd.get("pairs") or []):
-                        out.append(parse_ds_pair(p))
-                except Exception as e:
-                    log.debug(f"multi: DexScreener fallback: {e}")
-        if gecko and failed_chunks and not out:
-            self._multi_backoff_until = time.time() + 30.0
-            log.warning("multi: GeckoTerminal niedostępny; wznówę skan za 30 s")
-            return []                      # sygnał dla ticka: pomiń ten tick
+        ds_addrs = [a for a in addrs if a in self._ds_pools]
+        gt_addrs = [a for a in addrs if a not in self._ds_pools and a not in self._gmgn_cache]
+
+        # GeckoTerminal (z backoffem)
+        gt_failed = False
+        if gt_addrs:
+            if time.time() < self._multi_backoff_until:
+                log.debug("multi: backoff GeckoTerminal, pomijam skan GT")
+                gt_failed = True
+            else:
+                failed_chunks = []
+                for idx in range(0, len(gt_addrs), 10):
+                    chunk = gt_addrs[idx:idx+10]
+                    j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H, silent=True)
+                    if idx + 10 < len(gt_addrs):
+                        time.sleep(0.5)
+                    if j is None:
+                        failed_chunks.append(chunk)
+                        continue
+                    out += [parse_pool(x) for x in (j or {}).get("data", [])]
+                # Fallback DexScreener dla chunkow GT, ktore padly
+                if failed_chunks and time.time() >= self._multi_backoff_until:
+                    for chunk in failed_chunks:
+                        try:
+                            ds_headers = {"Accept": "application/json"}
+                            if DS_API_KEY:
+                                ds_headers["X-API-Key"] = DS_API_KEY
+                            jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15, silent=True) or {}
+                            for p in (jd.get("pairs") or []):
+                                out.append(parse_ds_pair(p))
+                        except Exception as e:
+                            log.debug(f"multi: DexScreener fallback: {e}")
+                if gt_addrs and failed_chunks and not any(p.get("_source") == "geckoterminal" for p in out) and not ds_addrs:
+                    self._multi_backoff_until = time.time() + 30.0
+                    gt_failed = True
+
+        # DexScreener (bezposrednio dla pul odkrytych przez DS)
+        if ds_addrs:
+            try:
+                ds_headers = {"Accept": "application/json"}
+                if DS_API_KEY:
+                    ds_headers["X-API-Key"] = DS_API_KEY
+                jd = get_json(f"{DS}/" + ",".join(ds_addrs), None, ds_headers, tries=2, timeout=15, silent=True) or {}
+                for p in (jd.get("pairs") or []):
+                    out.append(parse_ds_pair(p))
+            except Exception as e:
+                log.debug(f"multi: DexScreener ds_pools: {e}")
+
+        # GMGN cache
         found = {p["pool"] for p in out}
         for a in addrs:
             if a not in found and a in self._gmgn_cache:
                 out.append(dict(self._gmgn_cache[a]))
+
+        # Jesli wszystko padlo (GT backoff + brak DS) - sygnal dla ticka
+        if gt_failed and not ds_addrs and not out:
+            log.warning("multi: GeckoTerminal niedostepny; wznawiam skan za 30 s")
+            return []
         return out
 
     # --- bezpieczeństwo: twarde cechy batchowo, RugCheck z cache
