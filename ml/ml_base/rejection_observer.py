@@ -400,3 +400,113 @@ def schedule_from_rejections(
         )
         scheduled_total += len(sids)
     return {"rejections_scanned": len(rows), "observations_scheduled": scheduled_total}
+
+import requests as _ro_requests
+
+
+class RejectionObserver:
+    def __init__(self, db_path=None, fetch_json=None):
+        if db_path is None:
+            from .store import DEFAULT_DB
+            db_path = DEFAULT_DB
+        self.db_path = db_path
+        self._fetch_json = fetch_json
+
+    def _fetch_pool(self, pool):
+        if self._fetch_json is not None:
+            try:
+                return self._fetch_json(pool)
+            except Exception:
+                return None
+        url = "https://api.geckoterminal.com/api/v2/networks/solana/pools/" + str(pool)
+        try:
+            r = _ro_requests.get(url, timeout=10)
+            if r.status_code != 200:
+                return None
+            return r.json()
+        except Exception:
+            return None
+
+    def _fetch_price(self, mint, pool):
+        j = self._fetch_pool(pool) if pool else None
+        if not j:
+            return None, None, False, False
+        data = (j.get("data") or {})
+        attrs = data.get("attributes") or {}
+        price = attrs.get("base_token_price_usd")
+        liq = attrs.get("reserve_in_usd")
+        try:
+            price = float(price) if price is not None else None
+        except (TypeError, ValueError):
+            price = None
+        try:
+            liq = float(liq) if liq is not None else None
+        except (TypeError, ValueError):
+            liq = None
+        token_found = bool(data)
+        data_available = price is not None and liq is not None
+        return price, liq, token_found, data_available
+
+    def schedule(self, mint, *, pool=None, rejection_id=None, source=None,
+                 stage=None, reason_code=None, detected_at=None):
+        try:
+            from .store import schedule_observations
+            if rejection_id is None:
+                return []
+            return schedule_observations(
+                rejection_id=rejection_id,
+                mint=mint,
+                pool=pool,
+                detected_at=detected_at,
+                db_path=self.db_path,
+            )
+        except Exception:
+            return []
+
+    def run_due(self, limit=50):
+        try:
+            stats = process_pending(
+                self._fetch_price,
+                now=None,
+                limit=limit,
+                db_path=self.db_path,
+            )
+            due = stats.get("total_due", 0)
+            observed = stats.get("processed", 0)
+            data_unavailable = stats.get("outcomes", {}).get(OUTCOME_DATA_UNAVAILABLE, 0)
+            unknown = stats.get("outcomes", {}).get(OUTCOME_UNKNOWN, 0)
+            return {
+                "due": due,
+                "observed": observed,
+                "data_unavailable": data_unavailable,
+                "unknown": unknown,
+            }
+        except Exception:
+            return {"due": 0, "observed": 0, "data_unavailable": 0, "unknown": 0}
+
+    def status(self, period=None):
+        try:
+            return observer_summary(db_path=self.db_path, period=period)
+        except Exception:
+            return {}
+
+
+def schedule_from_rejection(mint, *, pool=None, rejection_id=None, source=None,
+                            stage=None, reason_code=None, detected_at=None,
+                            db_path=None):
+    if db_path is None:
+        from .store import DEFAULT_DB
+        db_path = DEFAULT_DB
+    try:
+        from .store import schedule_observations
+        if rejection_id is None:
+            return []
+        return schedule_observations(
+            rejection_id=rejection_id,
+            mint=mint,
+            pool=pool,
+            detected_at=detected_at,
+            db_path=db_path,
+        )
+    except Exception:
+        return []

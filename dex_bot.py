@@ -134,10 +134,12 @@ try:
         label_outcome, record_decision, record_entry_audit, record_exit_audit,
         record_rejection,
     )
+    from ml.ml_base.market_regime import regime_snapshot_for_audit
 except ImportError as e:  # ML capture is optional; it never gates trading.
     pool_condition = features_from_pool = record_decision = None
     label_outcome = record_entry_audit = record_exit_audit = None
     record_rejection = None
+    regime_snapshot_for_audit = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
@@ -332,7 +334,7 @@ class LiveSource:
                 ds_headers = {"Accept": "application/json"}
                 if DS_API_KEY:
                     ds_headers["X-API-Key"] = DS_API_KEY
-                j2 = get_json(f"{DS}/" + ",".join(addrs), None, ds_headers, tries=2, timeout=15) or {}
+                j2 = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs), None, ds_headers, tries=2, timeout=15) or {}
                 for p in (j2.get("pairs") or []):
                     pools.append(parse_ds_pair(p))
             if pools:
@@ -533,6 +535,58 @@ def cheap_ok(p):
     buyers_ok = (p["buyers"] == 0) or (p["buyers"] >= MIN_BUYERS_M5)
     return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
             and sells_ok and buyers_ok and p["price"] > 0)
+
+
+def _fetch_sol_market_data():
+    """Pobiera dane rynkowe SOL do klasyfikacji re?imu (best-effort, bez look-ahead)."""
+    try:
+        j = get_json(
+            "https://api.coingecko.com/api/v3/coins/solana",
+            params={},
+            timeout=10,
+            tries=1,
+            silent=True,
+        )
+        if not isinstance(j, dict):
+            return {}
+        market = j.get("market_data") or {}
+        price = (market.get("current_price") or {}).get("usd")
+        change = market.get("price_change_percentage_24h")
+        volume = (market.get("total_volume") or {}).get("usd")
+        return {
+            "sol_price_usd": price,
+            "sol_change_24h": change,
+            "volume_24h": volume,
+            "timestamp": time.time(),
+        }
+    except Exception:
+        return {}
+
+
+def _fetch_sol_market_data():
+    """Pobiera dane rynkowe SOL do klasyfikacji re?imu (best-effort, bez look-ahead)."""
+    try:
+        j = get_json(
+            "https://api.coingecko.com/api/v3/coins/solana",
+            params={},
+            timeout=10,
+            tries=1,
+            silent=True,
+        )
+        if not isinstance(j, dict):
+            return {}
+        market = j.get("market_data") or {}
+        price = (market.get("current_price") or {}).get("usd")
+        change = market.get("price_change_percentage_24h")
+        volume = (market.get("total_volume") or {}).get("usd")
+        return {
+            "sol_price_usd": price,
+            "sol_change_24h": change,
+            "volume_24h": volume,
+            "timestamp": time.time(),
+        }
+    except Exception:
+        return {}
 
 
 def _cheap_rejection_reason(p):
@@ -963,6 +1017,8 @@ class Engine:
                     record_entry_audit(pos["decision_id"], {
                         "strategy": pos["arm"],
                         "pool_condition": pool_condition(features),
+                        "market_regime": (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
+                                          if regime_snapshot_for_audit else None),
                         "decision_ts": self.now(),
                         "risk_multiplier": pos.get("risk"),
                         "position_usd": pos.get("usd"),
