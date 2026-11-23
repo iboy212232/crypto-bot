@@ -141,8 +141,8 @@ $env:PYTHONPATH="."
 python -m unittest discover -s ml/tests
 ```
 
-Dwa testy mogą zostać pominięte/errorować, jeśli nie masz zainstalowanego
-`scikit-learn` — to zależność opcjonalna.
+Testy wymagające `scikit-learn` są pomijane, gdy ta opcjonalna zależność
+nie jest zainstalowana.
 
 ## Gdzie szukać szczegółów
 

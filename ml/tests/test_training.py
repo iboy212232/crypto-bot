@@ -1,11 +1,14 @@
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 
 try:
     import pandas
 except ImportError:
     pandas = None
+
+HAS_SKLEARN = find_spec("sklearn") is not None
 
 from ml.ml_base.train import chronological_split, load_frame, train
 from ml.ml_base.store import connect, record_decision, label_outcome
@@ -56,6 +59,7 @@ class TrainingTests(unittest.TestCase):
                 con.close()
             self.assertEqual(len(load_frame(db)), 0)
 
+    @unittest.skipUnless(HAS_SKLEARN, "install optional ML requirements")
     def test_candidate_is_saved_only_after_holdout_beats_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "events.sqlite3"
@@ -75,6 +79,7 @@ class TrainingTests(unittest.TestCase):
             self.assertTrue(report["candidate_only"])
             self.assertEqual(len(list(output.glob("candidate_*.joblib"))), 1)
 
+    @unittest.skipUnless(HAS_SKLEARN, "install optional ML requirements")
     def test_candidate_that_only_matches_baseline_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "events.sqlite3"
