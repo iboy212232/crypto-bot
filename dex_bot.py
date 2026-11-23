@@ -669,7 +669,7 @@ class Engine:
         if not self.persist:
             return
         new = not os.path.exists(TRADES_FILE)
-        with open(TRADES_FILE, "a", newline="") as fh:
+        with open(TRADES_FILE, "a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(row))
             if new:
                 w.writeheader()
@@ -677,7 +677,7 @@ class Engine:
 
     def _write_live(self, row):
         new = not os.path.exists(LIVE_TRADES_FILE)
-        with open(LIVE_TRADES_FILE, "a", newline="") as fh:
+        with open(LIVE_TRADES_FILE, "a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(row))
             if new:
                 w.writeheader()
