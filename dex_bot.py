@@ -1050,8 +1050,7 @@ class Engine:
                     self.done.add(key)
                     continue
                 real = (LIVE_MODE == "live" and self._is_live_arm(arm)
-                        and self.live_net > -MAX_LIVE_LOSS_SOL
-                        and not self.halted
+                        and self._live_risk_ok()
                         and self._live_open_count() < LIVE_MAX_OPEN
                         and not any(
                             pos.get("real") and pos.get("pool") == pool
@@ -1231,6 +1230,10 @@ class Engine:
     # --- prawdziwe transakcje
     def _live_open_count(self):
         return sum(1 for v in self.pos.values() if v.get("real"))
+
+    def _live_risk_ok(self):
+        """Return True when no hard live-loss limit blocks a new real entry."""
+        return not self.halted and not self._hard_limit_breached()
 
     def _is_live_arm(self, arm):
         return (arm == LIVE_ARM) if LIVE_ARM else (arm == self.champion())

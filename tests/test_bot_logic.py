@@ -264,6 +264,75 @@ class HaltedLiveTickTests(unittest.TestCase):
         manage.assert_not_called()
 
 
+class LiveRiskGateTests(unittest.TestCase):
+    LIMITS = HaltLifecycleTests.LIMITS
+
+    def test_gate_blocks_each_hard_limit(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.halted = False
+        engine.live_net = 0.0
+        engine.day_loss = 0.0
+        engine.live_peak = 0.0
+        with patch.multiple(dex_bot, **self.LIMITS):
+            self.assertTrue(engine._live_risk_ok())
+            engine.halted = True
+            self.assertFalse(engine._live_risk_ok())
+            engine.halted = False
+            engine.live_net = -0.15
+            self.assertFalse(engine._live_risk_ok())
+            engine.live_net = 0.0
+            engine.day_loss = 0.10
+            self.assertFalse(engine._live_risk_ok())
+            engine.day_loss = 0.0
+            engine.live_peak = 0.10
+            self.assertFalse(engine._live_risk_ok())
+
+    def test_gate_allows_trading_inside_all_limits(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.halted = False
+        engine.live_net = 0.15
+        engine.day_loss = 0.05
+        engine.live_peak = 0.20
+        with patch.multiple(dex_bot, **self.LIMITS):
+            self.assertTrue(engine._live_risk_ok())
+
+    def test_entries_block_real_buy_when_a_hard_limit_is_breached(self):
+        cases = (
+            dict(day_loss=0.10),
+            dict(live_net=-0.15),
+            dict(live_net=0.0, live_peak=0.10),
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                executor = MagicMock()
+                executor.check_entry.return_value = {"ok": True}
+                engine = dex_bot.Engine(persist=False, executor=executor)
+                for name, value in case.items():
+                    setattr(engine, name, value)
+                engine.live_peak = max(engine.live_peak, engine.live_net, 0.0)
+                with (
+                    patch.multiple(dex_bot, **self.LIMITS),
+                    patch("dex_bot.entry_signal", side_effect=lambda c, _p: c["kind"] == "momentum"),
+                    patch.object(engine, "_risk_mult", return_value=1.0),
+                    patch.object(engine, "_adaptive_allowed_arms", return_value=set(dex_bot.ARMS)),
+                    patch.object(engine, "_is_live_arm", return_value=True),
+                    patch.object(engine, "_sol_ok", return_value=True),
+                    patch.object(engine, "_live_buy") as live_buy,
+                    patch.object(engine, "_record_ml_decision"),
+                    patch("dex_bot.TRADE_USD", 10.0),
+                    patch("dex_bot.MAX_POSITION_USD", 20.0),
+                    patch("dex_bot.TRADE_SOL", 0.05),
+                    patch("dex_bot.LIVE_MAX_OPEN", 2),
+                    patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
+                    patch("dex_bot.memory", None),
+                    patch("dex_bot.LIVE_MODE", "live"),
+                ):
+                    engine._entries("pool-1", pool())
+                live_buy.assert_not_called()
+                self.assertTrue(engine.pos)
+                self.assertFalse(any(pos["real"] for pos in engine.pos.values()))
+
+
 class ChampionTests(unittest.TestCase):
     def test_champion_requires_min_samples_and_positive_median(self):
         engine = dex_bot.Engine(persist=False)
