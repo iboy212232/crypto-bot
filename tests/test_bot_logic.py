@@ -1,0 +1,179 @@
+"""Characterization tests for the core bot logic.
+
+These tests describe behavior the bot relies on. They are intentionally
+independent of the network and of the user's state files: every engine is
+created with ``persist=False`` and optional integrations are patched out.
+"""
+
+import unittest
+from unittest.mock import MagicMock, patch
+
+import dex_bot
+
+
+def pool(**overrides):
+    base = dict(
+        pool="pool-1", mint="mint-1", name="Token", price=1.0, liq=50_000.0,
+        age=30.0, pc_m5=1.0, pc_h1=1.0, buys=20, sells=5,
+        buyers=10, sellers=3, _source="geckoterminal",
+    )
+    base.update(overrides)
+    return base
+
+
+class EntrySignalTests(unittest.TestCase):
+    def test_momentum_requires_m5_h1_and_buy_pressure(self):
+        arm = dex_bot.ARMS["momentum_fast"]
+        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=10, buys=10, sells=5)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=4.9, pc_h1=10, buys=10, sells=5)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=9.9, buys=10, sells=5)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=10, buys=5, sells=5)))
+
+    def test_momentum_accepts_gmgn_payload_without_sell_history(self):
+        arm = dex_bot.ARMS["momentum_fast"]
+        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=0, sells=0)))
+
+    def test_dip_requires_rebound_and_rejects_gmgn_style(self):
+        arm = dex_bot.ARMS["dip_after_pump"]
+        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=-8, pc_h1=30, buys=7, sells=10)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=-21, pc_h1=30, buys=10, sells=5)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(sells=0, pc_h1=0)))
+
+    def test_flow_requires_buy_ratio_and_positive_m5(self):
+        arm = dex_bot.ARMS["buy_flow"]
+        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=1, buys=45, sells=10, buyers=25)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=0, buys=45, sells=10, buyers=25)))
+        self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=1, buys=10, sells=10, buyers=25)))
+
+    def test_unknown_kind_never_enters(self):
+        self.assertFalse(dex_bot.entry_signal({"kind": "unknown"}, pool()))
+
+
+class RiskMultiplierTests(unittest.TestCase):
+    def test_multiplier_is_capped(self):
+        engine = dex_bot.Engine(persist=False)
+        arm = dict(dex_bot.ARMS["momentum_fast"])
+        rich = pool(liq=1_000_000, pc_m5=100, pc_h1=100, buys=100, sells=1, buyers=100)
+        with patch.object(dex_bot, "memory", None), patch.object(dex_bot, "ai_advisor", None):
+            self.assertLessEqual(engine._risk_mult("momentum_fast", arm, rich), dex_bot.MAX_RISK_MULT)
+
+    def test_memory_or_ai_errors_do_not_break_sizing(self):
+        engine = dex_bot.Engine(persist=False)
+        arm = dict(dex_bot.ARMS["momentum_fast"])
+        with patch.object(dex_bot, "memory") as memory, patch.object(dex_bot, "ai_advisor") as advisor:
+            memory.pattern.side_effect = RuntimeError("db")
+            advisor.confidence.side_effect = RuntimeError("ai")
+            self.assertGreaterEqual(engine._risk_mult("momentum_fast", arm, pool()), 1.0)
+
+
+class ExitRuleTests(unittest.TestCase):
+    def _open(self, engine, arm="momentum_fast", ref=1.0, t0=None, peak=None):
+        engine.pos["pool-1|" + arm] = dict(
+            pool="pool-1", arm=arm, name="Token", mint="mint-1", ref=ref,
+            entry=ref, qty=10.0, peak=ref if peak is None else peak,
+            t0=engine.now() if t0 is None else t0, liq0=50_000.0,
+            real=False, usd=10.0, risk=1.0, sol_target=0.05,
+            mem=dict(liq=50_000.0, age=30.0, pc_m5=1.0, pc_h1=1.0),
+        )
+
+    def test_time_exit_wins_over_stop(self):
+        engine = dex_bot.Engine(persist=False)
+        with patch.object(engine, "now", return_value=10_000.0):
+            self._open(engine, t0=10_000.0 - 16 * 60)
+            engine._close_position = MagicMock()
+            engine._manage("pool-1|momentum_fast", pool(price=0.5, liq=50_000.0))
+        self.assertEqual(engine._close_position.call_args.args[3], "czas")
+
+    def test_liquidity_collapse_fires_before_stop(self):
+        engine = dex_bot.Engine(persist=False)
+        with patch.object(engine, "now", return_value=1.0):
+            self._open(engine)
+            engine._close_position = MagicMock()
+            engine._manage("pool-1|momentum_fast", pool(price=0.5, liq=20_000.0))
+        self.assertEqual(engine._close_position.call_args.args[3], "liq-collapse")
+
+    def test_stop_fires_at_arm_threshold(self):
+        engine = dex_bot.Engine(persist=False)
+        with patch.object(engine, "now", return_value=1.0):
+            self._open(engine)
+            engine._close_position = MagicMock()
+            engine._manage("pool-1|momentum_fast", pool(price=0.89, liq=50_000.0))
+        self.assertEqual(engine._close_position.call_args.args[3], "stop")
+
+    def test_trailing_exit_fires_before_target(self):
+        engine = dex_bot.Engine(persist=False)
+        with patch.object(engine, "now", return_value=1.0):
+            self._open(engine, peak=1.20)
+            engine._close_position = MagicMock()
+            engine._manage("pool-1|momentum_fast", pool(price=1.10, liq=50_000.0))
+        self.assertEqual(engine._close_position.call_args.args[3], "trailing")
+
+    def test_target_fires_when_price_jumps_through_tp(self):
+        engine = dex_bot.Engine(persist=False)
+        with patch.object(engine, "now", return_value=1.0):
+            self._open(engine)
+            engine._close_position = MagicMock()
+            engine._manage("pool-1|momentum_fast", pool(price=1.10, liq=50_000.0))
+        self.assertEqual(engine._close_position.call_args.args[3], "target")
+
+    def test_missing_price_keeps_position_open(self):
+        engine = dex_bot.Engine(persist=False)
+        with patch.object(engine, "now", return_value=1.0):
+            self._open(engine)
+            engine._close_position = MagicMock()
+            engine._manage("pool-1|momentum_fast", pool(price=0, liq=0))
+        engine._close_position.assert_not_called()
+
+
+class EntryPolicyTests(unittest.TestCase):
+    def test_first_entry_pass_may_open_matching_arms_together(self):
+        engine = dex_bot.Engine(persist=False)
+        with (
+            patch.object(engine, "_adaptive_allowed_arms", return_value=set(dex_bot.ARMS)),
+            patch("dex_bot.entry_signal", side_effect=lambda c, _p: c["kind"] == "momentum"),
+            patch.object(engine, "_risk_mult", return_value=1.0),
+            patch.object(engine, "_record_ml_decision"),
+            patch("dex_bot.memory", None),
+            patch("dex_bot.LIVE_MODE", "off"),
+        ):
+            engine._entries("pool-1", pool())
+        self.assertEqual(
+            {pos["arm"] for pos in engine.pos.values()},
+            {"momentum_fast", "momentum_slow"},
+        )
+
+    def test_later_entry_pass_is_skipped_once_pool_has_a_position(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.pos["pool-1|momentum_fast"] = dict(pool="pool-1", arm="momentum_fast", real=False)
+        with (
+            patch.object(engine, "_adaptive_allowed_arms", return_value=set(dex_bot.ARMS)),
+            patch("dex_bot.entry_signal", return_value=True),
+            patch.object(engine, "_risk_mult", return_value=1.0),
+            patch.object(engine, "_record_ml_decision"),
+            patch("dex_bot.memory", None),
+            patch("dex_bot.LIVE_MODE", "off"),
+        ):
+            engine._entries("pool-1", pool())
+        self.assertEqual(list(engine.pos), ["pool-1|momentum_fast"])
+
+
+class ChampionTests(unittest.TestCase):
+    def test_champion_requires_min_samples_and_positive_median(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.trades = [
+            dict(arm="momentum_fast", pnl_pct=5.0) for _ in range(dex_bot.MIN_N)
+        ]
+        self.assertEqual(engine.champion(), "momentum_fast")
+        engine.trades = engine.trades[:-1]
+        self.assertIsNone(engine.champion())
+
+    def test_champion_ignores_non_positive_median(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.trades = [
+            dict(arm="momentum_fast", pnl_pct=-6.0) for _ in range(dex_bot.MIN_N)
+        ]
+        self.assertIsNone(engine.champion())
+
+
+if __name__ == "__main__":
+    unittest.main()
