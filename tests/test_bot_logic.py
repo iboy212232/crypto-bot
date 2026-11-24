@@ -5,7 +5,11 @@ independent of the network and of the user's state files: every engine is
 created with ``persist=False`` and optional integrations are patched out.
 """
 
+import datetime as dt
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import dex_bot
@@ -155,6 +159,81 @@ class EntryPolicyTests(unittest.TestCase):
         ):
             engine._entries("pool-1", pool())
         self.assertEqual(list(engine.pos), ["pool-1|momentum_fast"])
+
+
+class HaltLifecycleTests(unittest.TestCase):
+    LIMITS = dict(
+        MAX_LIVE_LOSS_SOL=0.15,
+        MAX_DAILY_LOSS_SOL=0.10,
+        MAX_LIVE_DRAWDOWN_SOL=0.10,
+    )
+
+    def test_daily_halt_clears_on_new_day(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.day = dt.date.today() - dt.timedelta(days=1)
+        engine.day_loss = dex_bot.MAX_DAILY_LOSS_SOL
+        engine.halted = True
+        engine.live_net = 0.0
+        engine.live_peak = 0.0
+        with patch.multiple(dex_bot, **self.LIMITS), patch.object(engine, "_close_all_live"):
+            engine._enforce_limits()
+        self.assertFalse(engine.halted)
+        self.assertEqual(engine.day_loss, 0.0)
+
+    def test_net_loss_halt_survives_new_day(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.day = dt.date.today() - dt.timedelta(days=1)
+        engine.day_loss = dex_bot.MAX_DAILY_LOSS_SOL
+        engine.halted = True
+        engine.live_net = -0.15
+        engine.live_peak = 0.0
+        with patch.multiple(dex_bot, **self.LIMITS), patch.object(engine, "_close_all_live"):
+            engine._enforce_limits()
+        self.assertTrue(engine.halted)
+
+    def test_drawdown_halt_survives_new_day(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.day = dt.date.today() - dt.timedelta(days=1)
+        engine.day_loss = dex_bot.MAX_DAILY_LOSS_SOL
+        engine.halted = True
+        engine.live_net = -0.10
+        engine.live_peak = 0.0
+        with patch.multiple(dex_bot, **self.LIMITS), patch.object(engine, "_close_all_live"):
+            engine._enforce_limits()
+        self.assertTrue(engine.halted)
+
+    def test_load_clears_daily_halt_after_day_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            state.write_text(json.dumps({
+                "pos": {}, "done": [], "live_net": 0.0, "live_peak": 0.0,
+                "day_loss": 0.10, "halted": True,
+                "day": (dt.date.today() - dt.timedelta(days=1)).isoformat(),
+            }), encoding="utf-8")
+            with (
+                patch.object(dex_bot, "STATE_FILE", str(state)),
+                patch.object(dex_bot, "TRADES_FILE", str(Path(directory) / "trades.csv")),
+            ):
+                engine = dex_bot.Engine(persist=True)
+        self.assertFalse(engine.halted)
+        self.assertEqual(engine.day, dt.date.today())
+
+    def test_load_keeps_halt_when_net_loss_still_exceeded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            state.write_text(json.dumps({
+                "pos": {}, "done": [], "live_net": -0.15, "live_peak": 0.0,
+                "day_loss": 0.10, "halted": True,
+                "day": (dt.date.today() - dt.timedelta(days=1)).isoformat(),
+            }), encoding="utf-8")
+            with (
+                patch.multiple(dex_bot, **self.LIMITS),
+                patch.object(dex_bot, "STATE_FILE", str(state)),
+                patch.object(dex_bot, "TRADES_FILE", str(Path(directory) / "trades.csv")),
+            ):
+                engine = dex_bot.Engine(persist=True)
+        self.assertTrue(engine.halted)
+        self.assertEqual(engine.day_loss, 0.0)
 
 
 class ChampionTests(unittest.TestCase):

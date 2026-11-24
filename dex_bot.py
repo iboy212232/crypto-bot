@@ -762,10 +762,15 @@ class Engine:
                     self.day = dt.date.today()
             else:
                 self.day = dt.date.today()
-            if self.day != dt.date.today():
+            day_changed = self.day != dt.date.today()
+            if day_changed:
                 self.day = dt.date.today()
                 self.day_loss = 0.0
             self.live_peak = max(self.live_peak, self.live_net, 0.0)
+            if day_changed:
+                # Dzienny halt wygasa z końcem dnia, ale limity netto i drawdown
+                # nadal obowiązują i muszą zostać odtworzone z zapisanego stanu.
+                self.halted = self._hard_limit_breached()
             for k, v in list(self.pos.items()):
                 # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
                 # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
@@ -1514,12 +1519,24 @@ class Engine:
                     pass
                 self._save()
 
+    def _hard_limit_breached(self):
+        """Return True when any hard live-loss limit is currently exceeded."""
+        if self.live_net <= -MAX_LIVE_LOSS_SOL:
+            return True
+        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
+            return True
+        return (MAX_LIVE_DRAWDOWN_SOL > 0
+                and self.live_peak - self.live_net >= MAX_LIVE_DRAWDOWN_SOL)
+
     def _enforce_limits(self):
         """Twardy limit strat: dzienny, drawdown i netto. Ustawia halted i opcjonalnie zamyka wszystkie pozycje."""
         today = dt.date.today()
         if today != self.day:
             self.day = today
             self.day_loss = 0.0
+            # Dzienny limit zaczyna się od nowa; limity netto/drawdown są
+            # natychmiast sprawdzane ponownie poniżej.
+            self.halted = False
         self.live_peak = max(self.live_peak, self.live_net)
         trip = False
         if self.live_net <= -MAX_LIVE_LOSS_SOL:
