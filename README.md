@@ -230,6 +230,11 @@ python gui/app.py
 
 - `Ctrl+C` zatrzymuje bota.
 - Po restarcie otwarte pozycje są odtwarzane z `dex_state.json`.
+- Po halcie nowe realne wejścia są wstrzymane, ale otwarte pozycje nadal są
+  pilnowane i zamykane.
+- Dzienny limit strat (`MAX_DAILY_LOSS_SOL`) zeruje się o północy. Limity netto
+  i drawdown (`MAX_LIVE_LOSS_SOL`, `MAX_LIVE_DRAWDOWN_SOL`) przetrwają restart
+  do świadomego resetu — patrz `LIVE.md`, sekcja 9.
 - Aby zresetować demo: zatrzymaj bota, zrób kopię plików stanu i usuń
   `dex_state.json` oraz `dex_trades.csv`.
 
