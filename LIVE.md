@@ -148,17 +148,56 @@ jeszcze przed wejściem.
 przetrwa restart. Po przekroczeniu progu nowe realne wejścia są wyłączone, ale
 otwarte pozycje nadal są zamykane.
 
-Reset (świadomie, po analizie):
+Reset (świadomie, po analizie `dex_live_trades.csv`):
 
 ```bash
 python - <<'PY'
+import datetime as dt
 import json
-p = "dex_state.json"
-s = json.load(open(p))
-s["live_net"] = 0.0
-json.dump(s, open(p, "w"))
+
+path = "dex_state.json"
+with open(path, encoding="utf-8") as fh:
+    state = json.load(fh)
+
+state["live_net"] = 0.0
+state["live_peak"] = 0.0
+state["day_loss"] = 0.0
+state["halted"] = False
+state["day"] = dt.date.today().isoformat()
+
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(state, fh)
 PY
 ```
+
+Na Windows (PowerShell) ten sam kod uruchomisz tak:
+
+```powershell
+@'
+import datetime as dt
+import json
+
+path = "dex_state.json"
+with open(path, encoding="utf-8") as fh:
+    state = json.load(fh)
+
+state["live_net"] = 0.0
+state["live_peak"] = 0.0
+state["day_loss"] = 0.0
+state["halted"] = False
+state["day"] = dt.date.today().isoformat()
+
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(state, fh)
+'@ | python -
+```
+
+Reset to świadoma decyzja: najpierw przejrzyj `dex_live_trades.csv` i ustal
+przyczynę strat. Snippet zeruje `live_net`, `live_peak`, `day_loss` i `halted`,
+więc odblokowuje wszystkie trzy limity. Limit dzienny i tak zeruje się
+automatycznie o północy; limity netto i drawdown wymagają tego resetu.
+Wyzerowanie liczników nie usuwa historii transakcji ani otwartych pozycji
+z `dex_state.json`.
 
 ## 10. Co obserwować
 

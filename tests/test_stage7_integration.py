@@ -43,7 +43,10 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         src = MagicMock()
         src.multi.return_value = [p]
         recorded = []
-        with patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"):
+        with (
+            patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"),
+            patch("dex_bot.schedule_from_rejection"),
+        ):
             eng.tick(src)
         self.assertTrue(recorded)
         self.assertEqual(recorded[0]["stage"], "cheap_filter")
@@ -63,7 +66,10 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         src.multi.return_value = [p]
         src.safe.return_value = (False, "GMGN: brak danych bezpieczeństwa")
         recorded = []
-        with patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"):
+        with (
+            patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"),
+            patch("dex_bot.schedule_from_rejection"),
+        ):
             eng.tick(src)
         self.assertTrue(recorded)
         self.assertEqual(recorded[0]["stage"], "safety")
@@ -83,7 +89,10 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         src = MagicMock()
         src.multi.return_value = [p]
         src.safe.return_value = (False, "RugCheck danger: ['x']")
-        with patch("dex_bot.record_rejection", side_effect=RuntimeError("db down")):
+        with (
+            patch("dex_bot.record_rejection", side_effect=RuntimeError("db down")),
+            patch("dex_bot.schedule_from_rejection"),
+        ):
             eng.tick(src)  # must not raise
         self.assertNotIn(pool, eng.watch)
 
