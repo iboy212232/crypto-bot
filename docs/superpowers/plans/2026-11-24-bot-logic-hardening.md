@@ -38,7 +38,7 @@
 - Consumes: `dex_bot.entry_signal`, `dex_bot.Engine`, `dex_bot.ARMS`, `dex_bot.cheap_ok`
 - Produces: regression tests for entry signals, risk multiplier caps, exit reasons, and champion selection.
 
-- [ ] **Step 1: Write failing tests that describe current intended behavior**
+- [x] **Step 1: Write failing tests that describe current intended behavior**
 
 ```python
 import unittest
@@ -139,12 +139,12 @@ class ChampionTests(unittest.TestCase):
         self.assertIsNone(engine.champion())
 ```
 
-- [ ] **Step 2: Run the tests and confirm they pass against current behavior**
+- [x] **Step 2: Run the tests and confirm they pass against current behavior**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic -v`
 Expected: PASS. These are characterization tests, so they must pass without production changes. If one fails, the test is wrong or a real bug was found; record a ruling before changing production code.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```powershell
 git add tests/test_bot_logic.py
@@ -163,7 +163,7 @@ git commit -m "test: characterize core bot entry, risk, exit, and champion logic
 - Consumes: `Engine.halted`, `Engine.day`, `Engine.day_loss`, `Engine.live_net`, `Engine.live_peak`
 - Produces: `Engine.halted` is false on a new day unless a net-loss or drawdown limit still applies.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `tests/test_bot_logic.py`:
 
@@ -215,23 +215,23 @@ class HaltLifecycleTests(unittest.TestCase):
         self.assertEqual(engine.day, dt.date.today())
 ```
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic.HaltLifecycleTests -v`
 Expected: FAIL for at least the daily-halt tests because `halted` stays true.
 
-- [ ] **Step 3: Implement the minimal fix**
+- [x] **Step 3: Implement the minimal fix**
 
 In `Engine._load`, when the saved day differs from today, set `halted = False` after resetting `day_loss`. Net-loss and drawdown limits will re-halt on the next `_enforce_limits()` call.
 
 In `Engine._enforce_limits`, when the day changes, set `halted = False` before re-evaluating all limits.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add dex_bot.py tests/test_bot_logic.py
@@ -250,7 +250,7 @@ git commit -m "fix: reset daily live halt on a new day"
 - Consumes: `Engine.live_tick`, `Engine.halted`, `Engine.pos`
 - Produces: `live_tick` never skips exit management for an existing real position.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 class HaltedLiveTickTests(unittest.TestCase):
@@ -268,21 +268,21 @@ class HaltedLiveTickTests(unittest.TestCase):
         manage.assert_called_once()
 ```
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- [x] **Step 2: Run the test and confirm it fails**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic.HaltedLiveTickTests -v`
 Expected: FAIL because `live_tick` returns immediately when `halted` is true.
 
-- [ ] **Step 3: Remove the early return**
+- [x] **Step 3: Remove the early return**
 
 Delete the `if self.halted: return` branch in `live_tick`. `_enforce_limits` already blocks new entries through `_entries`, and `_manage_live` only exits positions.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add dex_bot.py tests/test_bot_logic.py
@@ -301,7 +301,7 @@ git commit -m "fix: keep managing live positions after a hard halt"
 - Consumes: `Engine.halted`, `Engine.live_net`, `Engine.day_loss`, `Engine.live_peak`
 - Produces: `Engine._live_risk_ok() -> bool` used before any real entry.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 class LiveRiskGateTests(unittest.TestCase):
@@ -325,12 +325,12 @@ class LiveRiskGateTests(unittest.TestCase):
         self.assertFalse(engine._live_risk_ok())
 ```
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- [x] **Step 2: Run the test and confirm it fails**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic.LiveRiskGateTests -v`
 Expected: FAIL with `AttributeError` because `_live_risk_ok` does not exist.
 
-- [ ] **Step 3: Implement the gate and use it in `_entries`**
+- [x] **Step 3: Implement the gate and use it in `_entries`**
 
 ```python
 def _live_risk_ok(self):
@@ -347,12 +347,12 @@ def _live_risk_ok(self):
 
 Replace the inline `self.live_net > -MAX_LIVE_LOSS_SOL and not self.halted` checks in `_entries` with `self._live_risk_ok()`.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add dex_bot.py tests/test_bot_logic.py
@@ -367,25 +367,25 @@ git commit -m "fix: enforce all hard live limits before live entries"
 - Modify: `tests/test_stage7_integration.py`
 - Cleanup: remove only test rows with `rejection_id='rid'` from `ml/data/ml_events.sqlite3`
 
-- [ ] **Step 1: Patch scheduling in rejection tests**
+- [x] **Step 1: Patch scheduling in rejection tests**
 
 In `test_full_flow_cheap_filter_records_rejection` and
 `test_safety_failure_records_rejection_and_removes_pool`, patch
 `dex_bot.schedule_from_rejection` in the same context manager as
 `dex_bot.record_rejection` so tests never touch the user database.
 
-- [ ] **Step 2: Run the tests**
+- [x] **Step 2: Run the tests**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_stage7_integration -v`
 Expected: PASS.
 
-- [ ] **Step 3: Verify no new `rid` rows appear**
+- [x] **Step 3: Verify no new `rid` rows appear**
 
 Run a read-only SQLite check before and after the tests. Existing four
 `observation_schedules` rows with `rejection_id='rid'` may be removed because
 they are test artifacts, not user observations.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```powershell
 git add tests/test_stage7_integration.py
@@ -404,7 +404,7 @@ git commit -m "test: keep rejection integration tests out of the real database"
 - Consumes: `Engine.trades`, `Engine.watch`, `Engine.pos`, `ARMS`
 - Produces: `Engine._arm_stats(arm)` used by both `champion()` and `report()`.
 
-- [ ] **Step 1: Add a failing consistency test**
+- [x] **Step 1: Add a failing consistency test**
 
 ```python
 class ReportChampionConsistencyTests(unittest.TestCase):
@@ -419,20 +419,20 @@ class ReportChampionConsistencyTests(unittest.TestCase):
         self.assertIn("champion: momentum_fast", info.call_args.args[0])
 ```
 
-- [ ] **Step 2: Run it and record the current result**
+- [x] **Step 2: Run it and record the current result**
 
 Run: `$env:PYTHONPATH="."; python -m unittest tests.test_bot_logic.ReportChampionConsistencyTests -v`
 
 If it passes, it is a characterization test for the extraction. If it fails,
 fix the inconsistency before extracting.
 
-- [ ] **Step 3: Extract the shared statistics**
+- [x] **Step 3: Extract the shared statistics**
 
 Add `Engine._arm_stats(arm)` returning `(count, avg, median, win_rate, worst)`
 from the last `WINDOW` trades. Use it in both `champion()` and `report()`.
 No thresholds or formulas change.
 
-- [ ] **Step 4: Fix misleading comments and simplify safe loops**
+- [x] **Step 4: Fix misleading comments and simplify safe loops**
 
 - Change the `_entries` comment from “Paper arms remain parallel” to the actual
   one-arm-per-pool policy.
@@ -441,7 +441,7 @@ No thresholds or formulas change.
 - Add docstrings to `_risk_mult`, `_adaptive_allowed_arms`, `_sol_ok`,
   `_enforce_limits`, `_close_all_live`, `_load`, and `_save`.
 
-- [ ] **Step 5: Run all tests**
+- [x] **Step 5: Run all tests**
 
 ```powershell
 $env:PYTHONPATH="."
@@ -452,7 +452,7 @@ python -m unittest discover -s ml/tests
 
 Expected: runtime suite green; ML suite green with optional skips.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add dex_bot.py tests/test_bot_logic.py
@@ -466,18 +466,18 @@ git commit -m "refactor: clarify bot statistics and comments without changing be
 **Files:**
 - Modify: `LIVE.md`
 
-- [ ] **Step 1: Make the reset snippet clear all halt state**
+- [x] **Step 1: Make the reset snippet clear all halt state**
 
 Update the kill-switch reset snippet to zero `live_net`, `live_peak`, and
 `day_loss`, and set `halted` to `False`. Add one sentence that resetting is a
 conscious decision after reviewing `dex_live_trades.csv`.
 
-- [ ] **Step 2: Verify links and Markdown**
+- [x] **Step 2: Verify links and Markdown**
 
 Run the existing link checker, if present in temp tooling, or manually inspect
 relative links. Expected: no broken local links.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```powershell
 git add LIVE.md
