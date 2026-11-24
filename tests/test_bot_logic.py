@@ -58,13 +58,21 @@ class RiskMultiplierTests(unittest.TestCase):
         engine = dex_bot.Engine(persist=False)
         arm = dict(dex_bot.ARMS["momentum_fast"])
         rich = pool(liq=1_000_000, pc_m5=100, pc_h1=100, buys=100, sells=1, buyers=100)
-        with patch.object(dex_bot, "memory", None), patch.object(dex_bot, "ai_advisor", None):
-            self.assertLessEqual(engine._risk_mult("momentum_fast", arm, rich), dex_bot.MAX_RISK_MULT)
+        with (
+            patch.object(dex_bot, "memory", None),
+            patch.object(dex_bot, "ai_advisor", None),
+            patch("dex_bot.MAX_RISK_MULT", 2.0),
+        ):
+            self.assertLessEqual(engine._risk_mult("momentum_fast", arm, rich), 2.0)
 
     def test_memory_or_ai_errors_do_not_break_sizing(self):
         engine = dex_bot.Engine(persist=False)
         arm = dict(dex_bot.ARMS["momentum_fast"])
-        with patch.object(dex_bot, "memory") as memory, patch.object(dex_bot, "ai_advisor") as advisor:
+        with (
+            patch.object(dex_bot, "memory") as memory,
+            patch.object(dex_bot, "ai_advisor") as advisor,
+            patch("dex_bot.MAX_RISK_MULT", 2.0),
+        ):
             memory.pattern.side_effect = RuntimeError("db")
             advisor.confidence.side_effect = RuntimeError("ai")
             self.assertGreaterEqual(engine._risk_mult("momentum_fast", arm, pool()), 1.0)
@@ -139,6 +147,9 @@ class EntryPolicyTests(unittest.TestCase):
             patch.object(engine, "_record_ml_decision"),
             patch("dex_bot.memory", None),
             patch("dex_bot.LIVE_MODE", "off"),
+            patch("dex_bot.TRADE_USD", 10.0),
+            patch("dex_bot.MAX_POSITION_USD", 20.0),
+            patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
         ):
             engine._entries("pool-1", pool())
         self.assertEqual(
