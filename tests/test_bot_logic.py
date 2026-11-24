@@ -236,6 +236,34 @@ class HaltLifecycleTests(unittest.TestCase):
         self.assertEqual(engine.day_loss, 0.0)
 
 
+class HaltedLiveTickTests(unittest.TestCase):
+    def test_halted_bot_still_manages_real_positions(self):
+        engine = dex_bot.Engine(persist=False, executor=object())
+        engine.halted = True
+        engine.pos["pool-1|momentum_fast"] = {"pool": "pool-1", "real": True}
+        with (
+            patch.object(engine, "_enforce_limits"),
+            patch.object(engine, "_manage_live") as manage,
+            patch.object(engine, "_save"),
+            patch("dex_bot.LIVE_MODE", "live"),
+            patch("dex_bot.memory", None),
+        ):
+            engine.live_tick()
+        manage.assert_called_once()
+
+    def test_live_tick_still_respects_mode_and_executor(self):
+        engine = dex_bot.Engine(persist=False, executor=object())
+        engine.pos["pool-1|momentum_fast"] = {"pool": "pool-1", "real": True}
+        with (
+            patch.object(engine, "_enforce_limits") as enforce,
+            patch.object(engine, "_manage_live") as manage,
+            patch("dex_bot.LIVE_MODE", "quote"),
+        ):
+            engine.live_tick()
+        enforce.assert_not_called()
+        manage.assert_not_called()
+
+
 class ChampionTests(unittest.TestCase):
     def test_champion_requires_min_samples_and_positive_median(self):
         engine = dex_bot.Engine(persist=False)

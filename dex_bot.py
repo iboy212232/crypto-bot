@@ -1506,8 +1506,8 @@ class Engine:
         if LIVE_MODE != "live" or not self.executor:
             return
         self._enforce_limits()
-        if self.halted:
-            return
+        # Halt blokuje tylko nowe wejścia. Otwarte realne pozycje muszą być
+        # dalej pilnowane i zamykane (stop, trailing, limit czasu).
         for key in [k for k, v in self.pos.items() if v.get("real")]:
             pos = self.pos.get(key)
             if pos:
