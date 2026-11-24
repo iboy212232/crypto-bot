@@ -351,5 +351,21 @@ class ChampionTests(unittest.TestCase):
         self.assertIsNone(engine.champion())
 
 
+class ReportChampionConsistencyTests(unittest.TestCase):
+    def test_report_uses_same_champion_as_champion_method(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.trades = [
+            dict(arm="momentum_fast", pnl_pct=2.0) for _ in range(dex_bot.MIN_N)
+        ]
+        with (
+            patch("dex_bot.log.info") as info,
+            patch("dex_bot.memory", None),
+            patch("dex_bot.ai_advisor", None),
+        ):
+            engine.report()
+        self.assertEqual(engine.champion(), "momentum_fast")
+        self.assertIn("champion: momentum_fast", info.call_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

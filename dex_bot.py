@@ -747,6 +747,7 @@ class Engine:
 
     # --- trwałość
     def _load(self):
+        """Wczytuje pozycje, historię transakcji oraz trwały stan limitów LIVE."""
         try:
             with open(STATE_FILE, encoding="utf-8") as fh:
                 s = json.load(fh)
@@ -787,6 +788,7 @@ class Engine:
             pass
 
     def _save(self):
+        """Zapisuje pozycje, historię i stan limitów LIVE, jeśli trwałość jest włączona."""
         if not self.persist:
             return
         done = sorted(self.done)
@@ -820,8 +822,9 @@ class Engine:
     # --- skan nowych pul
     def scan(self, src):
         """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
+        done = self.done_pools()
         for p in src.new_pools():
-            if p["pool"] and p["pool"] not in self.watch and p["pool"] not in self.done_pools():
+            if p["pool"] and p["pool"] not in self.watch and p["pool"] not in done:
                 self.watch[p["pool"]] = {"p": p, "safe": None}
         if len(self.watch) > MAX_WATCH:             # zostaw te z pozycjami i największą płynnością
             keep = {v["pool"] for v in self.pos.values()}
@@ -995,6 +998,7 @@ class Engine:
         return min(mult, MAX_RISK_MULT)
 
     def _adaptive_allowed_arms(self):
+        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie)."""
         if not PAPER_ADAPTIVE_MODE:
             return set(ARMS)
         try:
@@ -1010,7 +1014,9 @@ class Engine:
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
-        # Paper arms remain parallel; only live exposure is limited per pool.
+        # Jedna pula dostaje tylko jedną turę wejść. Po otwarciu pierwszego
+        # ramienia kolejne skany jej nie dokładają; w tej samej turze może
+        # otworzyć się kilka pasujących ramion (np. oba momentum).
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         allowed_arms = self._adaptive_allowed_arms()
@@ -1253,13 +1259,21 @@ class Engine:
         self._sol_cache = (now, need, ok)
         return ok
 
+    def _arm_stats(self, arm):
+        """Return (n, avg, median, win_rate, worst) for an arm's last WINDOW trades."""
+        t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
+        if not t:
+            return 0, 0.0, 0.0, 0.0, 0.0
+        return (len(t), statistics.mean(t), statistics.median(t),
+                sum(1 for x in t if x > 0) / len(t), min(t))
+
     def champion(self):
         """Zwraca ramię z najwyższą średnią, jeśli ma min. MIN_N transakcji."""
         champ, best = None, 0
         for arm in ARMS:
-            t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
-            if len(t) >= MIN_N and statistics.mean(t) > best and statistics.median(t) > -5:
-                champ, best = arm, statistics.mean(t)
+            n, avg, med, _win, _worst = self._arm_stats(arm)
+            if n >= MIN_N and avg > best and med > -5:
+                champ, best = arm, avg
         return champ
 
     def _live_buy(self, key, p):
@@ -1598,14 +1612,11 @@ class Engine:
         except Exception as e:
             log.debug(f"copy_tick: nie można utworzyć WalletTracker: {e}")
             return
-        if not hasattr(self, "_copy_trader"):
-            self._copy_trader = CopyTrader()
         # Ustawienie opcji kopiowania: auto_copy i minimalna pewność
         auto_copy = COPY_AUTO_COPY  # domyślnie False (papierowy/ advisory)
         min_confidence = COPY_CONFIDENCE_MIN
-        if CopyTrader:
-            self._copy_trader.auto_copy = auto_copy
-            self._copy_trader.confidence_min = min_confidence
+        self._copy_trader.auto_copy = auto_copy
+        self._copy_trader.confidence_min = min_confidence
         try:
             addresses = self._copy_trader.watchlist.addresses(enabled_only=True)
         except Exception as e:
@@ -1634,14 +1645,12 @@ class Engine:
         """Loguje skuteczność ramion, championa, stan LIVE i pamięć bota."""
         lines, champion, best = [], None, 0
         for arm in ARMS:
-            t = [x["pnl_pct"] for x in self.trades if x["arm"] == arm][-WINDOW:]
-            if not t:
+            n, avg, med, win, worst = self._arm_stats(arm)
+            if not n:
                 lines.append(f"  {arm:15s} brak transakcji")
                 continue
-            avg, med = statistics.mean(t), statistics.median(t)
-            win = sum(1 for x in t if x > 0) / len(t)
-            lines.append(f"  {arm:15s} n={len(t):3d} win={win:.0%} śr={avg:+.1f}% med={med:+.1f}% najgorsza={min(t):+.0f}%")
-            if len(t) >= MIN_N and avg > best and med > -5:
+            lines.append(f"  {arm:15s} n={n:3d} win={win:.0%} śr={avg:+.1f}% med={med:+.1f}% najgorsza={worst:+.0f}%")
+            if n >= MIN_N and avg > best and med > -5:
                 champion, best = arm, avg
         live = (f" | LIVE: {self._live_open_count()} otw., netto {self.live_net:+.4f} SOL"
                 if LIVE_MODE != "off" else "")
