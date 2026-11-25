@@ -825,6 +825,30 @@ def _normalize_adaptive_inputs(min_trades, min_sample, min_sample_size, min_mint
     return min_trades, min_mints, z, persist
 
 
+def _apply_max_priority_change(baseline_used, max_priority_change, recommended,
+                               baseline_ranking, status, rationale_parts):
+    # Compute movement and enforce the max priority change cap.
+    movement = compare_with_baseline({'recommended_ranking': recommended},
+                                      baseline_ranking=baseline_ranking)
+    if (not baseline_used) and max_priority_change is not None:
+        try:
+            if movement['max_movement'] > int(max_priority_change):
+                baseline_used = True
+                status = STATUS_BASELINE
+                recommended = list(baseline_ranking)
+                rationale_parts.append(
+                    'max priority change exceeded -> baseline'
+                )
+        except (TypeError, ValueError):
+            pass
+    if baseline_used:
+        recommended = list(baseline_ranking)
+        if status not in (STATUS_KILL_SWITCH, STATUS_UNKNOWN_REGIME,
+                          STATUS_INSUFFICIENT_DATA, STATUS_COOLDOWN):
+            status = STATUS_BASELINE
+    return baseline_used, status, recommended, rationale_parts, movement
+
+
 def compute_adaptive_ranking(
     regime=None,
     performance=None,
@@ -982,30 +1006,10 @@ def compute_adaptive_ranking(
             rationale_parts.append("baseline ranking used")
         recommended = list(baseline_ranking)
 
-    # Max priority change cap (record only; advisory layer applies)
-    # Compute movement
-    movement = compare_with_baseline({"recommended_ranking": recommended},
-                                     baseline_ranking=baseline_ranking)
+    baseline_used, status, recommended, rationale_parts, movement = _apply_max_priority_change(
+        baseline_used, max_priority_change, recommended, baseline_ranking,
+        status, rationale_parts)
 
-    # Enforce max_priority_change by truncating? We record allowed; do not silently change.
-    # But if movement exceeds cap, fall back to baseline for safety (OBSERVE_ONLY never changes anyway).
-    if (not baseline_used) and max_priority_change is not None:
-        try:
-            if movement["max_movement"] > int(max_priority_change):
-                baseline_used = True
-                status = STATUS_BASELINE
-                recommended = list(baseline_ranking)
-                rationale_parts.append(
-                    "max priority change exceeded -> baseline"
-                )
-        except (TypeError, ValueError):
-            pass
-
-    if baseline_used:
-        recommended = list(baseline_ranking)
-        if status not in (STATUS_KILL_SWITCH, STATUS_UNKNOWN_REGIME,
-                          STATUS_INSUFFICIENT_DATA, STATUS_COOLDOWN):
-            status = STATUS_BASELINE
 
     rationale = "; ".join(rationale_parts) if rationale_parts else "baseline ranking used"
 
