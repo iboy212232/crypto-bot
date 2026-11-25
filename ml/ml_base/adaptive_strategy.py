@@ -763,6 +763,40 @@ def is_baseline_recommendation(rec):
 # Core computation
 # ---------------------------------------------------------------------------
 
+def _build_sufficiency(metrics_by_strat, strategies, min_trades, min_mints, z,
+                       regime_norm, rv):
+    # Build per-strategy sufficiency data and input stats (pure helper).
+    sufficient = {}
+    input_stats = {
+        "regime": regime_norm,
+        "regime_version": rv,
+        "min_trades": min_trades,
+        "min_mints": min_mints,
+        "strategies": {},
+        "total_strategies": len(strategies),
+        "sufficient_strategies": 0,
+    }
+    for s in strategies:
+        m = metrics_by_strat.get(s, {})
+        score, trades, mints, mean, std, lower, wr = _score_strategy(m, z=z)
+        sufficient[s] = {
+            "trades": trades,
+            "unique_mints": mints,
+            "mean_net_return_pct": mean,
+            "std": std,
+            "lower_bound": lower,
+            "win_rate": wr,
+            "score": score,
+            "sufficient": trades >= int(min_trades) and mints >= int(min_mints),
+        }
+        input_stats["strategies"][s] = sufficient[s]
+
+    sufficient_strats = [s for s in strategies if sufficient[s]["sufficient"]]
+    input_stats["sufficient_strategies"] = len(sufficient_strats)
+    input_stats["sufficient_list"] = sufficient_strats
+    return sufficient, sufficient_strats, input_stats
+
+
 def compute_adaptive_ranking(
     regime=None,
     performance=None,
@@ -876,35 +910,8 @@ def compute_adaptive_ranking(
         if s not in baseline_ranking:
             baseline_ranking.append(s)
 
-    # Determine sufficiency
-    sufficient = {}
-    input_stats = {
-        "regime": regime_norm,
-        "regime_version": rv,
-        "min_trades": min_trades,
-        "min_mints": min_mints,
-        "strategies": {},
-        "total_strategies": len(strategies),
-        "sufficient_strategies": 0,
-    }
-    for s in strategies:
-        m = metrics_by_strat.get(s, {})
-        score, trades, mints, mean, std, lower, wr = _score_strategy(m, z=z)
-        sufficient[s] = {
-            "trades": trades,
-            "unique_mints": mints,
-            "mean_net_return_pct": mean,
-            "std": std,
-            "lower_bound": lower,
-            "win_rate": wr,
-            "score": score,
-            "sufficient": trades >= int(min_trades) and mints >= int(min_mints),
-        }
-        input_stats["strategies"][s] = sufficient[s]
-
-    sufficient_strats = [s for s in strategies if sufficient[s]["sufficient"]]
-    input_stats["sufficient_strategies"] = len(sufficient_strats)
-    input_stats["sufficient_list"] = sufficient_strats
+    sufficient, sufficient_strats, input_stats = _build_sufficiency(
+        metrics_by_strat, strategies, min_trades, min_mints, z, regime_norm, rv)
 
     # Decision logic
     baseline_used = False
