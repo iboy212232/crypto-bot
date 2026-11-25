@@ -1,4 +1,10 @@
 """Offline prediction helper. Results are advisory research output only."""
+
+# Spis treści (główne elementy):
+# - latest_candidate
+# - predict_candidate
+
+
 from pathlib import Path
 
 from .schema import (

@@ -12,6 +12,22 @@ Builds on Stage 9 resilience primitives (CircuitBreaker, RateLimiter,
 TTLCache, OnchainSource) imported from :mod:`ml.ml_base.onchain`.
 """
 
+# Spis treści (główne elementy):
+# - _RpcCaller
+# - WalletSource
+# - GMGNWalletSource
+# - RPCWalletSource
+# - WalletIntel
+# - _merge_holdings
+# - _confidence_from_sources
+# - normalize_wallet_intel
+# - _default_sources
+# - fetch_wallet_intel
+# - wallet_for_decision
+# - _ensure_wallet_table
+
+
+
 import json
 import sqlite3
 import threading

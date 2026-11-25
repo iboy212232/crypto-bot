@@ -21,6 +21,7 @@ Zmienne środowiskowe:
 Używaj OSOBNEGO portfela z małą kwotą. Klucza nie wpisuj w kod.
 """
 
+
 # Spis treści (sekcje):
 # 1. Konfiguracja i zmienne środowiskowe
 # 2. Klasa Jupiter: wyceny, swap, potwierdzenia

@@ -7,6 +7,22 @@ mint-disjoint splits, stability, calibration, drift and sample reporting.
 
 All functions are deterministic given the same inputs and database state.
 """
+
+# Spis treści (główne elementy):
+# - _now
+# - _to_float
+# - _coerce_list
+# - _safe_import_pandas
+# - _safe_import_joblib
+# - _ensure_table
+# - _load_candidate_model
+# - _predict_with_artifact
+# - _metrics
+# - _calibration
+# - _stability_folds
+# - _stability_folds_arrays
+
+
 import hashlib
 import json
 import math

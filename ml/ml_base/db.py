@@ -4,6 +4,16 @@ SQLite remains the default for local/offline use and tests. PostgreSQL is
 used when DATABASE_URL (or SHARED_DATABASE_URL) is set, allowing several
 bot instances to share paper trades, outcomes and lessons.
 """
+
+# Spis treści (główne elementy):
+# - database_url
+# - backend_name
+# - _adapt_sql
+# - DBConnection
+# - init_schema
+# - connect
+
+
 import os
 import re
 import sqlite3

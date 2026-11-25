@@ -12,6 +12,7 @@ zatrzymać bota jako proces potomny (przycisk Start/Stop).
 jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
 """
 
+
 # Spis treści (sekcje):
 # 1. Konfiguracja i ścieżki plików
 # 2. Wczytywanie danych (stan, transakcje, pamięć, logi)

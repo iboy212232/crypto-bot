@@ -9,6 +9,22 @@ Deterministic given the same inputs.  Insufficient data, UNKNOWN regime, or
 an active kill switch all fall back to the baseline ranking.
 """
 
+# Spis treści (główne elementy):
+# - _AdaptiveVersion
+# - _now
+# - _to_float
+# - _normalize_regime
+# - _regime_version
+# - _is_unknown
+# - _extract_metrics
+# - _looks_like_metrics
+# - _metric
+# - _std_from_metrics
+# - _score_strategy
+# - _ensure_table
+
+
+
 import json
 import math
 import sqlite3

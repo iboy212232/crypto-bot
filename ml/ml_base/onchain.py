@@ -9,6 +9,22 @@ Resilience: every provider call goes through timeout + retry + cache +
 rate-limit + circuit-breaker.  All testable offline with fixtures.
 """
 
+# Spis treści (główne elementy):
+# - CircuitBreaker
+# - RateLimiter
+# - TTLCache
+# - _sleep
+# - OnchainClient
+# - OnchainSource
+# - GeckoTerminalSource
+# - GMGNSource
+# - RPCSource
+# - OnchainIntel
+# - _to_float
+# - _to_int
+
+
+
 import json
 import math
 import sqlite3

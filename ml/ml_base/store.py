@@ -1,4 +1,20 @@
 """SQLite event store for decision snapshots and later trade outcomes."""
+
+# Spis treści (główne elementy):
+# - connect
+# - record_decision
+# - label_outcome
+# - record_shadow_prediction
+# - _audit_json
+# - record_entry_audit
+# - _is_int
+# - record_exit_audit
+# - autopsy_summary
+# - shadow_metrics
+# - claim_training_attempt
+# - record_rejection
+
+
 import json, math, sqlite3, uuid, time
 from pathlib import Path
 from .schema import validate_features, SCHEMA_VERSION

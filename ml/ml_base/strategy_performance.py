@@ -8,6 +8,20 @@ strategy's performance per regime.
 Historical audits without a regime snapshot are labelled NOT_RECORDED
 (never back-filled with future data).
 """
+
+# Spis treści (główne elementy):
+# - _to_float
+# - _load_rows
+# - _aggregate
+# - _finalize_metrics
+# - strategy_performance_by_regime
+# - strategy_performance_list
+# - strategy_performance_for_strategy
+# - strategy_performance_for_regime
+# - attach_regime_to_audit
+# - regime_coverage
+
+
 import json
 import math
 import sqlite3

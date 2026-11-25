@@ -1,4 +1,11 @@
 """Train and evaluate an offline research candidate; never deploy it."""
+
+# Spis treści (główne elementy):
+# - load_frame
+# - chronological_split
+# - train
+
+
 import argparse
 import json
 import time

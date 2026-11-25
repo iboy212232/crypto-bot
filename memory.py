@@ -5,6 +5,7 @@ SQLite is used by default; PostgreSQL is used when DATABASE_URL (or
 SHARED_DATABASE_URL) is set, so several bot instances can share memory.
 """
 
+
 # Spis treści (sekcje):
 # 1. Konfiguracja i progi (env, TTL, progi uczenia)
 # 2. Baza danych (connect, db_available, last_db_error)

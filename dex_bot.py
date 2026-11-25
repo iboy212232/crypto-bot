@@ -25,6 +25,7 @@ Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
 Uruchom:  python dex_bot.py
 """
 
+
 # Spis treści (sekcje):
 # 1. Konfiguracja i progi (env, ARMS)
 # 2. Źródła danych (GeckoTerminal, DexScreener, RugCheck, GMGN)

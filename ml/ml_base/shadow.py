@@ -1,4 +1,12 @@
 """Best-effort shadow prediction and gated research-candidate training."""
+
+# Spis treści (główne elementy):
+# - readiness
+# - on_paper_decision
+# - _train_candidate
+# - on_paper_outcome
+
+
 import logging
 from threading import Thread
 
