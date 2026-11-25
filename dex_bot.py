@@ -24,6 +24,18 @@ wyznacza model papierowy (TICK_SEC), więc bot nie jest snajperem.
 Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
 Uruchom:  python dex_bot.py
 """
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i progi (env, ARMS)
+# 2. Źródła danych (GeckoTerminal, DexScreener, RugCheck, GMGN)
+# 3. Engine - stan i persystencja (_load, _save)
+# 4. Engine - skan i tick (scan, tick, done_pools)
+# 5. Engine - wejścia (_entries, entry_signal, cheap_ok)
+# 6. Engine - wyjścia papierowe (_manage, _close_position)
+# 7. Engine - prawdziwe transakcje LIVE (_live_buy, _live_sell, _manage_live, live_tick)
+# 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
+# 9. Engine - champion, report, statystyki (_arm_stats)
+# 10. Kopiowanie sygnałów (copy_tick)
 import os, json, csv, time, logging, statistics, random, threading
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
