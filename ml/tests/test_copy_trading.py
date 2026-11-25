@@ -170,7 +170,7 @@ class CopyWatchlistTests(unittest.TestCase):
         wl = CopyWatchlist(db_path=self.db)
         wid = wl.add(ADDRESS, label=LABEL_KOL, enabled=True, note="top trader")
         self.assertIsInstance(wid, str)
-        rows = wl.list()
+        rows = wl.get_entries()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["address"], ADDRESS)
         self.assertEqual(rows[0]["label"], LABEL_KOL)
@@ -181,7 +181,7 @@ class CopyWatchlistTests(unittest.TestCase):
         wl = CopyWatchlist(db_path=self.db)
         wl.add(ADDRESS, label=LABEL_KOL, enabled=True)
         wid2 = wl.add(ADDRESS, label=LABEL_WHALE, enabled=False)
-        rows = wl.list()
+        rows = wl.get_entries()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["label"], LABEL_WHALE)
         self.assertEqual(rows[0]["enabled"], 0)
@@ -191,13 +191,13 @@ class CopyWatchlistTests(unittest.TestCase):
         wl.add(ADDRESS)
         self.assertTrue(wl.remove(ADDRESS))
         self.assertFalse(wl.remove(ADDRESS))
-        self.assertEqual(len(wl.list()), 0)
+        self.assertEqual(len(wl.get_entries()), 0)
 
     def test_set_enabled(self):
         wl = CopyWatchlist(db_path=self.db)
         wl.add(ADDRESS, enabled=False)
         self.assertTrue(wl.set_enabled(ADDRESS, True))
-        self.assertEqual(wl.list(enabled_only=True)[0]["address"], ADDRESS)
+        self.assertEqual(wl.get_entries(enabled_only=True)[0]["address"], ADDRESS)
         self.assertFalse(wl.set_enabled("nonexistent", True))
 
     def test_addresses_enabled_only(self):

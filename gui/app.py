@@ -356,7 +356,7 @@ def _watchlist_payload() -> dict:
     if not _HAVE_WATCHLIST:
         return {"available": False, "wallets": []}
     try:
-        rows = CopyWatchlist().list()
+        rows = CopyWatchlist().get_entries()
         return {"available": True, "wallets": rows}
     except Exception:
         return {"available": False, "wallets": []}
@@ -372,7 +372,7 @@ def _copy_trading_payload() -> dict:
         from ml.ml_base.copy_trading import copy_summary, list_copy_signals
         summ = copy_summary() or {}
         signals = list_copy_signals(limit=50) or []
-        watched = CopyWatchlist().list()
+        watched = CopyWatchlist().get_entries()
         return {
             "available": True,
             "summary": summ,

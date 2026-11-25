@@ -24,7 +24,7 @@ class WebUiTests(unittest.TestCase):
             })
             self.assertTrue(ok)
             self.assertEqual(extra["imported"], 2)
-            rows = CopyWatchlist(db_path=db_path).list()
+            rows = CopyWatchlist(db_path=db_path).get_entries()
             self.assertEqual(len(rows), 2)
             self.assertTrue(all(row["label"] == LABEL_KOL for row in rows))
 
@@ -32,7 +32,7 @@ class WebUiTests(unittest.TestCase):
                 "action": "remove", "address": rows[0]["address"],
             })
             self.assertTrue(ok)
-            self.assertEqual(len(CopyWatchlist(db_path=db_path).list()), 1)
+            self.assertEqual(len(CopyWatchlist(db_path=db_path).get_entries()), 1)
 
     def test_import_rejects_bad_addresses_without_partial_write(self):
         db_path = Path(tempfile.mkdtemp()) / "watchlist.sqlite3"
@@ -44,7 +44,7 @@ class WebUiTests(unittest.TestCase):
             })
         self.assertFalse(ok)
         self.assertIn("nieprawidłowy", msg)
-        self.assertEqual(CopyWatchlist(db_path=db_path).list(), [])
+        self.assertEqual(CopyWatchlist(db_path=db_path).get_entries(), [])
 
     def test_wallet_payload_decodes_saved_holdings(self):
         with patch.object(app, "WALLET_ADDRESS", "wallet-1"), \
