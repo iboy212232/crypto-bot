@@ -84,7 +84,7 @@ Kolejność pętli głównej:
 
 1. `scan()` — nowe pule trafiają do `self.watch`,
 2. `tick()` — odświeżenie danych, filtry, zarządzanie papierem, wejścia,
-3. `live_tick()` — szybkie wyjścia z prawdziwych pozycji,
+3. `live_tick()` — szybkie wyjścia z prawdziwych pozycji (także po halcie),
 4. `report()` — raport co `REPORT_SEC`,
 5. obserwator odrzuceń — pasywnie sprawdza odrzucone tokeny w tle.
 
@@ -104,6 +104,9 @@ Kolejność pętli głównej:
 - `_risk_mult()` — dynamiczny mnożnik ryzyka,
 - `_entries()` — otwieranie pozycji,
 - `_manage()` / `_manage_live()` — wyjścia,
+- `_live_risk_ok()` — bramka nowych realnych wejść (limity LIVE),
+- `_enforce_limits()` / `_hard_limit_breached()` — kill switch LIVE,
+- `_arm_stats()` — wspólne statystyki ramienia dla `champion()` i `report()`,
 - `reconcile()` — uzgadnianie stanu z rzeczywistym portfelem po restarcie.
 
 ### `memory.py`
