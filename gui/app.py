@@ -11,6 +11,13 @@ zatrzymać bota jako proces potomny (przycisk Start/Stop).
 Świadomie NIE ma tu bazy, frameworka ani API do handlu: bot pozostaje
 jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
 """
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i ścieżki plików
+# 2. Wczytywanie danych (stan, transakcje, pamięć, logi)
+# 3. Obsługa procesu bota (Start/Stop)
+# 4. Serwer HTTP i endpointy
+# 5. Renderowanie widoków (HTML)
 import os
 import sys
 import csv
