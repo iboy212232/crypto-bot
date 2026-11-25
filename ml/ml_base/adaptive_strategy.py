@@ -797,6 +797,34 @@ def _build_sufficiency(metrics_by_strat, strategies, min_trades, min_mints, z,
     return sufficient, sufficient_strats, input_stats
 
 
+def _normalize_adaptive_inputs(min_trades, min_sample, min_sample_size, min_mints,
+                               min_unique_mints, z, uncertainty_z, store, record,
+                               kwargs, persist):
+    # Normalize the many aliases for sample size, mint count and thresholds.
+    if min_sample_size is not None:
+        min_trades = min_sample_size
+    if min_sample is not None and min_sample != DEFAULT_MIN_TRADES:
+        try:
+            min_trades = int(min_sample)
+        except (TypeError, ValueError):
+            pass
+    if min_unique_mints is not None:
+        min_mints = min_unique_mints
+    if uncertainty_z is not None:
+        z = uncertainty_z
+    if "min_samples" in kwargs and kwargs["min_samples"] is not None:
+        min_trades = kwargs["min_samples"]
+    if "minimum_sample_size" in kwargs and kwargs["minimum_sample_size"] is not None:
+        min_trades = kwargs["minimum_sample_size"]
+    if "min_n" in kwargs and kwargs["min_n"] is not None:
+        min_trades = kwargs["min_n"]
+    if store is not None:
+        persist = bool(store)
+    if record is not None:
+        persist = bool(record)
+    return min_trades, min_mints, z, persist
+
+
 def compute_adaptive_ranking(
     regime=None,
     performance=None,
@@ -831,28 +859,9 @@ def compute_adaptive_ranking(
     Returns a dict with recommended_ranking, baseline flag, rationale,
     input_stats, algorithm_version, etc.
     """
-    if min_sample_size is not None:
-        min_trades = min_sample_size
-    if min_sample is not None and min_sample != DEFAULT_MIN_TRADES:
-        # allow min_sample override
-        try:
-            min_trades = int(min_sample)
-        except (TypeError, ValueError):
-            pass
-    if min_unique_mints is not None:
-        min_mints = min_unique_mints
-    if uncertainty_z is not None:
-        z = uncertainty_z
-    if "min_samples" in kwargs and kwargs["min_samples"] is not None:
-        min_trades = kwargs["min_samples"]
-    if "minimum_sample_size" in kwargs and kwargs["minimum_sample_size"] is not None:
-        min_trades = kwargs["minimum_sample_size"]
-    if "min_n" in kwargs and kwargs["min_n"] is not None:
-        min_trades = kwargs["min_n"]
-    if store is not None:
-        persist = bool(store)
-    if record is not None:
-        persist = bool(record)
+    min_trades, min_mints, z, persist = _normalize_adaptive_inputs(
+        min_trades, min_sample, min_sample_size, min_mints, min_unique_mints,
+        z, uncertainty_z, store, record, kwargs, persist)
 
     mode = str(mode or DEFAULT_MODE).upper()
     if mode not in ADAPTIVE_MODES:
