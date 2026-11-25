@@ -738,6 +738,7 @@ class Engine:
         self.day = dt.date.today()
         self.day_loss = 0.0
         self.halted = False
+        self.halt_reasons = set()
         self._sol_cache = None
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_prev = {}
@@ -755,6 +756,10 @@ class Engine:
             self.live_peak = float(s.get("live_peak", self.live_peak))
             self.day_loss = float(s.get("day_loss", self.day_loss))
             self.halted = bool(s.get("halted", self.halted))
+            self.halt_reasons = set(s.get("halt_reasons") or [])
+            if self.halted and not self.halt_reasons:
+                # Starszy stan nie zapisywał powodu haltu. Zachowujemy blokadę.
+                self.halt_reasons.add("unknown")
             saved_day = s.get("day")
             if saved_day:
                 try:
@@ -767,11 +772,12 @@ class Engine:
             if day_changed:
                 self.day = dt.date.today()
                 self.day_loss = 0.0
+                # Tylko dzienny halt wygasa z końcem dnia. Netto i drawdown
+                # pozostają zatrzaśnięte do świadomego resetu.
+                self.halt_reasons.discard("daily")
             self.live_peak = max(self.live_peak, self.live_net, 0.0)
-            if day_changed:
-                # Dzienny halt wygasa z końcem dnia, ale limity netto i drawdown
-                # nadal obowiązują i muszą zostać odtworzone z zapisanego stanu.
-                self.halted = self._hard_limit_breached()
+            self.halt_reasons |= self._current_hard_limit_reasons()
+            self.halted = bool(self.halt_reasons)
             for k, v in list(self.pos.items()):
                 # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
                 # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
@@ -795,10 +801,16 @@ class Engine:
         if len(done) > 5000:                        # stan nie może rosnąć bez końca
             done = done[-5000:]
             self.done = set(done)
-        with open(STATE_FILE, "w", encoding="utf-8") as fh:
-            json.dump({"pos": self.pos, "done": done, "live_net": self.live_net,
-                       "live_peak": self.live_peak, "day_loss": self.day_loss,
-                       "halted": self.halted, "day": self.day.isoformat()}, fh)
+        payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
+                   "live_peak": self.live_peak, "day_loss": self.day_loss,
+                   "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
+                   "day": self.day.isoformat()}
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, STATE_FILE)
 
     def _write_trade(self, row):
         self.trades.append(row)
@@ -1344,15 +1356,15 @@ class Engine:
             got = res["out_amount"] / 1e9
             pnl = got - pos.get("sol_in", TRADE_SOL)
             pos["pnl_sol"] = pnl
-            self.live_net += pnl
-            if pnl < 0:
-                self.day_loss += -pnl
             row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
                        pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
                        router=res.get("router"), slippage_bps=slip)
             self._write_live(row)
             self._record_execution("sell", pos, res, "confirmed", reason=reason)
+            self.live_net += pnl
+            if pnl < 0:
+                self.day_loss += -pnl
             log.warning(f"[LIVE] SPRZEDAŻ {pos['name']} ({reason}) {pnl:+.4f} SOL | "
                         f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
@@ -1451,6 +1463,9 @@ class Engine:
     def reconcile(self):
         """Po restarcie: dopasowuje stan do faktycznego salda portfela."""
         if LIVE_MODE != "live" or not self.executor:
+            if any(p.get("real") for p in self.pos.values()):
+                log.warning("[LIVE] otwarte prawdziwe pozycje, ale LIVE_MODE != \"live\" - "
+                            "nie są zarządzane ani zamykane. Ustaw LIVE_MODE=live, aby je zamknąć.")
             return
         for key, pos in list(self.pos.items()):
             if not pos.get("real"):
@@ -1522,10 +1537,13 @@ class Engine:
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
         if LIVE_MODE != "live" or not self.executor:
             return
+        self._live_close_attempted = set()
         self._enforce_limits()
         # Halt blokuje tylko nowe wejścia. Otwarte realne pozycje muszą być
         # dalej pilnowane i zamykane (stop, trailing, limit czasu).
         for key in [k for k, v in self.pos.items() if v.get("real")]:
+            if key in self._live_close_attempted:
+                continue
             pos = self.pos.get(key)
             if pos:
                 self._manage_live(key, pos)
@@ -1536,44 +1554,56 @@ class Engine:
                     pass
                 self._save()
 
-    def _hard_limit_breached(self):
-        """Return True when any hard live-loss limit is currently exceeded."""
+    def _current_hard_limit_reasons(self):
+        """Zwraca powody aktualnie przekroczonych twardych limitów strat."""
+        reasons = set()
         if self.live_net <= -MAX_LIVE_LOSS_SOL:
-            return True
+            reasons.add("net")
         if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
-            return True
-        return (MAX_LIVE_DRAWDOWN_SOL > 0
-                and self.live_peak - self.live_net >= MAX_LIVE_DRAWDOWN_SOL)
+            reasons.add("daily")
+        if (MAX_LIVE_DRAWDOWN_SOL > 0
+                and self.live_peak - self.live_net >= MAX_LIVE_DRAWDOWN_SOL):
+            reasons.add("drawdown")
+        return reasons
+
+    def _hard_limit_breached(self):
+        """Zwraca True, gdy którykolwiek twardy limit strat jest aktualnie przekroczony."""
+        return bool(self._current_hard_limit_reasons())
 
     def _enforce_limits(self):
         """Twardy limit strat: dzienny, drawdown i netto. Ustawia halted i opcjonalnie zamyka wszystkie pozycje."""
+        if self.halted and not self.halt_reasons:
+            # Starszy stan lub ręczne ustawienie haltu bez powodu: nie zdejmujemy blokady.
+            self.halt_reasons.add("unknown")
         today = dt.date.today()
         if today != self.day:
             self.day = today
             self.day_loss = 0.0
-            # Dzienny limit zaczyna się od nowa; limity netto/drawdown są
-            # natychmiast sprawdzane ponownie poniżej.
-            self.halted = False
+            # Nowy dzień zeruje tylko limit dzienny. Halt netto/drawdown
+            # pozostaje zatrzaśnięty do świadomego resetu.
+            self.halt_reasons.discard("daily")
+            self.halted = bool(self.halt_reasons)
         self.live_peak = max(self.live_peak, self.live_net)
-        trip = False
-        if self.live_net <= -MAX_LIVE_LOSS_SOL:
-            self.halted = True
+        reasons = self._current_hard_limit_reasons()
+        if "net" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: strata netto {self.live_net:+.4f} SOL <= -{MAX_LIVE_LOSS_SOL} SOL")
-            trip = True
-        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
-            self.halted = True
+        if "daily" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: strata dzienna {self.day_loss:.4f} SOL >= {MAX_DAILY_LOSS_SOL} SOL")
-            trip = True
-        if MAX_LIVE_DRAWDOWN_SOL > 0 and (self.live_peak - self.live_net) >= MAX_LIVE_DRAWDOWN_SOL:
-            self.halted = True
+        if "drawdown" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - self.live_net:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
-            trip = True
-        if trip and HARD_LIMIT_CLOSE_ALL:
+        self.halt_reasons |= reasons
+        self.halted = bool(self.halt_reasons)
+        if reasons and HARD_LIMIT_CLOSE_ALL:
             self._close_all_live("hard-limit")
 
     def _close_all_live(self, reason):
         """Wymuszone wyjście ze wszystkich otwartych pozycji po trafieniu twardego limitu straty."""
+        attempted = getattr(self, "_live_close_attempted", None)
+        if attempted is None:
+            attempted = set()
+            self._live_close_attempted = attempted
         for key in [k for k, v in self.pos.items() if v.get("real")]:
+            attempted.add(key)
             pos = self.pos.get(key)
             if not pos:
                 continue
