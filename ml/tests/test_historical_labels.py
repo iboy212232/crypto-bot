@@ -29,10 +29,10 @@ class TestLabelRegistry(unittest.TestCase):
     def test_all_have_required_fields(self):
         labels = list_labels()
         for name, defn in labels.items():
-            self.assertHasAttr(defn, "name")
-            self.assertHasAttr(defn, "horizon")
-            self.assertHasAttr(defn, "label_type")
-            self.assertHasAttr(defn, "required_features")
+            self.assertTrue(hasattr(defn, "name"))
+            self.assertTrue(hasattr(defn, "horizon"))
+            self.assertTrue(hasattr(defn, "label_type"))
+            self.assertTrue(hasattr(defn, "required_features"))
 
     def test_binary_label_type(self):
         """Test that binary labels have label_type='binary'."""

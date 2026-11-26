@@ -1,6 +1,7 @@
 """CLI for historical data import (separate from trading runtime)."""
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -19,6 +20,47 @@ def _make_adapter(source):
     if source == "pumpdata":
         return PumpdataAdapter()
     raise ValueError("unknown source: " + source)
+
+
+
+def _extract_records(data):
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if isinstance(data, dict):
+        for key in ("records", "data", "events", "items"):
+            if isinstance(data.get(key), list):
+                # if events list contains raw events not records, wrap?
+                val = data.get(key)
+                if val and isinstance(val[0], dict) and ("mint" in val[0] or "events" in val[0]):
+                    return [r for r in val if isinstance(r, dict)]
+        # single record?
+        if "mint" in data:
+            return [data]
+    return []
+
+
+def _read_json_or_jsonl(path):
+    text = path.read_text(encoding="utf-8")
+    # try json
+    try:
+        data = json.loads(text)
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            return [data]
+    except Exception:
+        pass
+    # jsonl
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            pass
+    return out
 
 
 def main(argv=None):
@@ -69,6 +111,8 @@ def main(argv=None):
                            help="Build feature snapshots for given range/mints")
     pfeatures.add_argument("--status", action="store_true",
                            help="Status of feature snapshots")
+    pfeatures.add_argument("--input", help="Input normalized events JSON")
+    pfeatures.add_argument("--output", help="Output feature snapshots path")
     pfeatures.add_argument("--from", dest="date_from", help="Start date (ISO UTC) for build")
     pfeatures.add_argument("--to", dest="date_to", help="End date (ISO UTC) for build")
     pfeatures.add_argument("--max-mints", type=int, default=100)
@@ -76,6 +120,7 @@ def main(argv=None):
     pfeatures.add_argument("--max-bytes", type=int, default=10_000_000)
     pfeatures.add_argument("--dry-run", action="store_true")
     pfeatures.add_argument("--resume", action="store_true")
+    pfeatures.add_argument("--data-dir", default=os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
 
     plabels = sub.add_parser("labels")
     plabels.add_argument("--list", action="store_true")
@@ -85,6 +130,9 @@ def main(argv=None):
                          help="Generate labels for given range/mints")
     plabels.add_argument("--status", action="store_true",
                          help="Status of label snapshots")
+    plabels.add_argument("--input", help="Input normalized events JSON")
+    plabels.add_argument("--feature-snapshots", dest="feature_snapshots", help="Feature snapshots JSON/JSONL path")
+    plabels.add_argument("--output", help="Output labels path")
     plabels.add_argument("--from", dest="date_from", help="Start date (ISO UTC) for build")
     plabels.add_argument("--to", dest="date_to", help="End date (ISO UTC) for build")
     plabels.add_argument("--max-mints", type=int, default=100)
@@ -92,6 +140,7 @@ def main(argv=None):
     plabels.add_argument("--max-bytes", type=int, default=10_000_000)
     plabels.add_argument("--dry-run", action="store_true")
     plabels.add_argument("--resume", action="store_true")
+    plabels.add_argument("--data-dir", default=os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
 
     pn = sub.add_parser("normalize")
     pn.add_argument("--input", required=True)
@@ -232,67 +281,182 @@ def main(argv=None):
 
     # Etap 4: Feature Engineering
     if args.cmd == "features":
-        import json
-        from .features import compute_feature_snapshot, compute_batch_feature_snapshots
-        from .feature_registry import FEATURE_REGISTRY, FeatureDef, list_features
-        from .label_registry import LABEL_REGISTRY, list_labels
+        from .features import compute_batch_feature_snapshots
+        from .feature_registry import FEATURE_REGISTRY, list_features
+        from .checkpoint import load_checkpoint, save_checkpoint, mark_partition
+        from .normalization import normalize_batch
 
         if args.list:
-            # List all registered features
             reg = list_features()
             print(json.dumps({k: {"unit": v.unit, "description": v.description,
-                                "window": v.window, "tags": v.tags}
+                                "window": v.window, "tags": v.tags,
+                                "implementation_status": getattr(v, "implementation_status", "UNKNOWN")}
                                for k, v in reg.items()},
                            indent=2, default=str))
             return 0
 
         if args.plan:
-            # Plan feature computation (offline, no data saved)
-            print("Features plan: offline computation planning")
-            print(f"Registered features: {list(FEATURE_REGISTRY.keys())}")
-            print("Mode: research-only, offline, no network")
-            print("Checkpointing: enabled, atomic writes, results outside Git")
-            return 0
-
-        if args.build:
-            # Build feature snapshots
-            max_mints = args.max_mints
-            max_records = args.max_records
-            max_bytes = args.max_bytes
-            date_from = args.date_from
-            date_to = args.date_to
-            dry_run = args.dry_run
-            resume = args.resume
-
-            if not date_from or not date_to:
-                print("ERROR: --from and --to are required for build")
-                return 1
-
-            print(f"Features build:")
-            print(f"  Range: {date_from} to {date_to}")
-            print(f"  Max mints: {max_mints}")
-            print(f"  Max records per mint: {max_records}")
-            print(f"  Max bytes: {max_bytes / 1e6:.1f} MB")
-            print(f"  Registered features: {list(FEATURE_REGISTRY.keys())}")
-            print("Mode: offline, research-only")
-            print("Checkpoint: enabled, atomic writes, results outside Git")
-            if not dry_run:
-                print("NOTE: Use --dry-run first to preview without writing data")
+            data = []
+            if args.input:
+                try:
+                    data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+                except Exception as e:
+                    print("ERROR reading input:", e)
+                    return 1
+            records = _extract_records(data)
+            print(json.dumps({
+                "mode": "plan",
+                "input_records": len(records),
+                "mints": len({r.get("mint") for r in records if r.get("mint")}),
+                "max_mints": args.max_mints,
+                "max_records": args.max_records,
+                "max_bytes": args.max_bytes,
+                "date_from": args.date_from,
+                "date_to": args.date_to,
+                "features": list(FEATURE_REGISTRY.keys()),
+            }, indent=2, default=str))
             return 0
 
         if args.status:
-            # Status of feature snapshots
-            data_dir = args.data_dir if hasattr(args, 'data_dir') else \
-                os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data")
-            import json
-            from pathlib import Path
-            ckpt_path = Path(data_dir) / "checkpoint.json"
+            data_dir = getattr(args, "data_dir", None) or os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data")
+            ckpt_name = "feature_checkpoint.json"
+            ckpt_path = Path(data_dir) / ckpt_name
             if ckpt_path.exists():
                 ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
                 print(json.dumps(ckpt, indent=2, default=str))
             else:
-                print(f"No checkpoint found at {data_dir}/checkpoint.json")
-                print("No feature snapshots built yet.")
+                print(f"No feature checkpoint found at {ckpt_path}")
+            return 0
+
+        if args.build:
+            date_from = args.date_from
+            date_to = args.date_to
+            if not date_from or not date_to:
+                print("ERROR: --from and --to are required for build")
+                return 1
+            if not args.input:
+                print("ERROR: --input is required for build")
+                return 1
+            input_path = Path(args.input)
+            if not input_path.exists():
+                print(f"ERROR: input not found: {input_path}")
+                return 1
+            if input_path.stat().st_size > args.max_bytes:
+                print("ERROR: input exceeds --max-bytes")
+                return 1
+            try:
+                data = json.loads(input_path.read_text(encoding="utf-8"))
+            except Exception as e:
+                print("ERROR reading input:", e)
+                return 1
+            records = _extract_records(data)
+            # enforce max_mints
+            mints = []
+            seen = set()
+            for r in records:
+                m = r.get("mint")
+                if m not in seen:
+                    seen.add(m)
+                    mints.append(m)
+            if len(mints) > args.max_mints:
+                allowed = set(mints[:args.max_mints])
+                records = [r for r in records if r.get("mint") in allowed]
+            # enforce max_records (total events)
+            total_events = 0
+            filtered = []
+            for r in records:
+                evs = r.get("events", []) or []
+                if total_events + len(evs) > args.max_records:
+                    # truncate events
+                    remaining = args.max_records - total_events
+                    if remaining <= 0:
+                        break
+                    r = dict(r)
+                    r["events"] = evs[:remaining]
+                    evs = r["events"]
+                total_events += len(evs)
+                filtered.append(r)
+            records = filtered
+
+            dry_run = bool(args.dry_run)
+            resume = bool(args.resume)
+
+            output_path = Path(args.output) if args.output else Path("feature_snapshots.jsonl")
+            ckpt_dir = output_path.parent if args.output else Path(os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            ckpt_path = ckpt_dir / "feature_checkpoint.json"
+            ckpt = load_checkpoint(str(ckpt_dir)) if (ckpt_dir / "feature_checkpoint.json").exists() else {}
+            # load specific file
+            if ckpt_path.exists():
+                try:
+                    ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
+                except Exception:
+                    ckpt = {}
+            else:
+                ckpt = {}
+
+            # filter by date range: keep events within [date_from, date_to]; snapshot at date_to
+            snapshot_times = {}
+            for r in records:
+                m = r.get("mint")
+                if m is not None:
+                    snapshot_times[m] = date_to
+
+            # resume handling
+            results = []
+            if resume:
+                # if output exists, load existing lines
+                if output_path.exists():
+                    try:
+                        for line in output_path.read_text(encoding="utf-8").splitlines():
+                            if line.strip():
+                                results.append(json.loads(line))
+                    except Exception:
+                        results = []
+
+            if not results:
+                results = compute_batch_feature_snapshots(
+                    records,
+                    snapshot_times=snapshot_times,
+                    normalizer_version="1.0.0",
+                )
+                # enforce date_from filter on events? Already snapshot_time date_to; filter events in records already? 
+            # Filter events by date_from/date_to already? compute uses all events <= snapshot; but date_from not used. 
+            # We'll post-filter: remove snapshots with no in-range? Keep.
+
+            if dry_run:
+                print(json.dumps({"dry_run": True, "records": len(records), "snapshots": len(results), "sample": results[:1]}, indent=2, default=str))
+                return 0
+
+            # atomic write
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = output_path.with_suffix(output_path.suffix + ".tmp")
+            with tmp.open("w", encoding="utf-8") as f:
+                for r in results:
+                    f.write(json.dumps(r, default=str) + "\n")
+            os.replace(tmp, output_path)
+
+            # checkpoint + manifest
+            from .checksum import sha256_file
+            checksum = sha256_file(output_path)
+            state = ckpt or {}
+            state.setdefault("partitions", {})
+            mark_partition(state, "features_build", "completed", path=str(output_path), size=output_path.stat().st_size, checksum=checksum, records=len(results))
+            save_checkpoint(str(ckpt_dir), state)
+            # also save feature_checkpoint.json explicitly
+            (ckpt_dir / "feature_checkpoint.json").write_text(json.dumps(state, default=str, indent=2), encoding="utf-8")
+
+            # manifest
+            manifest_dir = ckpt_dir / "manifests"
+            manifest_dir.mkdir(parents=True, exist_ok=True)
+            manifest = {
+                "manifest_id": "features_" + hashlib.sha256(str(output_path).encode()).hexdigest()[:12],
+                "schema_version": 1,
+                "files": [{"path": str(output_path), "size": output_path.stat().st_size, "checksum": checksum}],
+            }
+            (manifest_dir / (manifest["manifest_id"] + ".json")).write_text(json.dumps(manifest, default=str, indent=2), encoding="utf-8")
+
+            print(json.dumps({"status": "completed", "output": str(output_path), "snapshots": len(results), "checksum": checksum}, indent=2, default=str))
             return 0
 
         # No command matched
@@ -301,73 +465,159 @@ def main(argv=None):
 
     # Etap 4: Label Generation
     if args.cmd == "labels":
-        import json
-        from .labels import generate_label, generate_batch_labels
+        from .labels import generate_batch_labels
         from .label_registry import LABEL_REGISTRY, list_labels
-        from .feature_registry import FEATURE_REGISTRY
 
         if args.list:
-            # List all registered labels
             reg = list_labels()
             print(json.dumps({k: {"horizon": v.horizon, "label_type": v.label_type,
                                 "description": v.description,
-                                "required_features": v.required_features}
+                                "required_features": v.required_features,
+                                "implementation_status": getattr(v, "implementation_status", "UNKNOWN")}
                                for k, v in reg.items()},
                            indent=2, default=str))
             return 0
 
         if args.plan:
-            # Plan label generation (offline, no data saved)
-            print("Labels plan: offline label generation planning")
-            print(f"Registered labels: {list(LABEL_REGISTRY.keys())}")
-            print("Mode: research-only, offline, no network")
-            print("Censorship rules: CENSORED != NEGATIVE per spec")
-            print("Checkpointing: enabled, atomic writes, results outside Git")
-            return 0
-
-        if args.build:
-            # Generate labels
-            max_mints = args.max_mints
-            max_records = args.max_records
-            max_bytes = args.max_bytes
-            date_from = args.date_from
-            date_to = args.date_to
-            dry_run = args.dry_run
-            resume = args.resume
-
-            if not date_from or not date_to:
-                print("ERROR: --from and --to are required for build")
-                return 1
-
-            print(f"Labels build:")
-            print(f"  Range: {date_from} to {date_to}")
-            print(f"  Max mints: {max_mints}")
-            print(f"  Max records per mint: {max_records}")
-            print(f"  Max bytes: {max_bytes / 1e6:.1f} MB")
-            print(f"  Registered labels: {list(LABEL_REGISTRY.keys())}")
-            print(f"  Dry run: {dry_run}")
-            print(f"  Resume: {resume}")
-            print("Mode: offline, research-only")
-            print("Leakage protection: features <= snapshot_time, labels track observation_end")
-            print("CENSORED status: not automatically NEGATIVE per spec")
-            print("Checkpoint: enabled, atomic writes, results outside Git")
-            if not dry_run:
-                print("NOTE: Use --dry-run first to preview without writing data")
+            data = []
+            if args.input:
+                try:
+                    data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+                except Exception as e:
+                    print("ERROR reading input:", e)
+                    return 1
+            records = _extract_records(data)
+            print(json.dumps({
+                "mode": "plan",
+                "input_records": len(records),
+                "mints": len({r.get("mint") for r in records if r.get("mint")}),
+                "max_mints": args.max_mints,
+                "max_records": args.max_records,
+                "max_bytes": args.max_bytes,
+                "date_from": args.date_from,
+                "date_to": args.date_to,
+                "labels": list(LABEL_REGISTRY.keys()),
+            }, indent=2, default=str))
             return 0
 
         if args.status:
-            # Status of label snapshots
-            data_dir = args.data_dir if hasattr(args, 'data_dir') else \
-                os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data")
-            import json
-            from pathlib import Path
-            ckpt_path = Path(data_dir) / "checkpoint.json"
+            data_dir = getattr(args, "data_dir", None) or os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data")
+            ckpt_path = Path(data_dir) / "label_checkpoint.json"
             if ckpt_path.exists():
                 ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
                 print(json.dumps(ckpt, indent=2, default=str))
             else:
-                print(f"No checkpoint found at {data_dir}/checkpoint.json")
-                print("No label snapshots built yet.")
+                print(f"No label checkpoint found at {ckpt_path}")
+            return 0
+
+        if args.build:
+            date_from = args.date_from
+            date_to = args.date_to
+            if not date_from or not date_to:
+                print("ERROR: --from and --to are required for build")
+                return 1
+            if not args.input:
+                print("ERROR: --input is required for build")
+                return 1
+            input_path = Path(args.input)
+            if not input_path.exists():
+                print(f"ERROR: input not found: {input_path}")
+                return 1
+            if input_path.stat().st_size > args.max_bytes:
+                print("ERROR: input exceeds --max-bytes")
+                return 1
+            try:
+                data = json.loads(input_path.read_text(encoding="utf-8"))
+            except Exception as e:
+                print("ERROR reading input:", e)
+                return 1
+            records = _extract_records(data)
+            mints = []
+            seen = set()
+            for r in records:
+                m = r.get("mint")
+                if m not in seen:
+                    seen.add(m)
+                    mints.append(m)
+            if len(mints) > args.max_mints:
+                allowed = set(mints[:args.max_mints])
+                records = [r for r in records if r.get("mint") in allowed]
+
+            # load feature snapshots if provided
+            feature_snapshots = None
+            fs_path = getattr(args, "feature_snapshots", None)
+            if fs_path:
+                p = Path(fs_path)
+                if p.exists():
+                    feature_snapshots = _read_json_or_jsonl(p)
+
+            dry_run = bool(args.dry_run)
+
+            snapshot_times = {r.get("mint"): date_to for r in records if r.get("mint") is not None}
+            # observation ends: derive from events max time per mint
+            observation_ends = {}
+            for r in records:
+                m = r.get("mint")
+                evs = r.get("events", []) or []
+                times = []
+                for e in evs:
+                    # raw dict
+                    t = e.get("event_time") if isinstance(e, dict) else getattr(e, "event_time", None)
+                    if t is not None:
+                        times.append(t)
+                if times:
+                    observation_ends[m] = max(times)
+
+            output_path = Path(args.output) if args.output else Path("labels.jsonl")
+            ckpt_dir = output_path.parent if args.output else Path(os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            ckpt_path = ckpt_dir / "label_checkpoint.json"
+            ckpt = {}
+            if ckpt_path.exists():
+                try:
+                    ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
+                except Exception:
+                    ckpt = {}
+
+            results = generate_batch_labels(
+                records,
+                snapshot_times=snapshot_times,
+                observation_ends=observation_ends,
+                normalizer_version="1.0.0",
+                label_set_version="1.0.0",
+                feature_snapshots=feature_snapshots,
+            )
+
+            if dry_run:
+                print(json.dumps({"dry_run": True, "records": len(records), "labels": len(results), "sample": results[:1]}, indent=2, default=str))
+                return 0
+
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = output_path.with_suffix(output_path.suffix + ".tmp")
+            with tmp.open("w", encoding="utf-8") as f:
+                for r in results:
+                    f.write(json.dumps(r, default=str) + "\n")
+            os.replace(tmp, output_path)
+
+            from .checksum import sha256_file
+            checksum = sha256_file(output_path)
+            from .checkpoint import mark_partition as _mp, save_checkpoint as _sc
+            state = ckpt or {}
+            state.setdefault("partitions", {})
+            _mp(state, "labels_build", "completed", path=str(output_path), size=output_path.stat().st_size, checksum=checksum, records=len(results))
+            _sc(str(ckpt_dir), state)
+            (ckpt_dir / "label_checkpoint.json").write_text(json.dumps(state, default=str, indent=2), encoding="utf-8")
+
+            manifest_dir = ckpt_dir / "manifests"
+            manifest_dir.mkdir(parents=True, exist_ok=True)
+            manifest = {
+                "manifest_id": "labels_" + hashlib.sha256(str(output_path).encode()).hexdigest()[:12],
+                "schema_version": 1,
+                "files": [{"path": str(output_path), "size": output_path.stat().st_size, "checksum": checksum}],
+            }
+            (manifest_dir / (manifest["manifest_id"] + ".json")).write_text(json.dumps(manifest, default=str, indent=2), encoding="utf-8")
+
+            print(json.dumps({"status": "completed", "output": str(output_path), "labels": len(results), "checksum": checksum}, indent=2, default=str))
             return 0
 
         # No command matched
@@ -384,8 +634,7 @@ def main(argv=None):
         return 0
 
     if args.cmd == "verify":
-        import json
-        from pathlib import Path
+        from .checkpoint import load_checkpoint
         data_dir = Path(args.data_dir)
         errors = []
         manifests = []

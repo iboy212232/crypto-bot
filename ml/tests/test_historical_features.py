@@ -30,10 +30,10 @@ class TestFeatureRegistry(unittest.TestCase):
     def test_all_have_required_fields(self):
         features = list_features()
         for name, defn in features.items():
-            self.assertHasAttr(defn, "name")
-            self.assertHasAttr(defn, "unit")
-            self.assertHasAttr(defn, "description")
-            self.assertHasAttr(defn, "required_fields")
+            self.assertTrue(hasattr(defn, "name"))
+            self.assertTrue(hasattr(defn, "unit"))
+            self.assertTrue(hasattr(defn, "description"))
+            self.assertTrue(hasattr(defn, "required_fields"))
 
     def test_token_age_has_no_window(self):
         defn = FEATURE_REGISTRY.get("token_age")
@@ -120,7 +120,7 @@ class TestFeatureComputation(unittest.TestCase):
         snapshot = compute_feature_snapshot(
             mint=mint,
             events=events,
-            snapshot_time="2021-01-02T00:00:00Z",
+            snapshot_time="2021-01-01T01:00:00Z",
             feature_names=["event_count_1h"],
         )
         self.assertIn("event_count_1h", snapshot["features"])
@@ -192,7 +192,7 @@ class TestFeatureComputation(unittest.TestCase):
         snapshot = compute_feature_snapshot(
             mint=mint,
             events=events,
-            snapshot_time="2021-01-02T00:00:00Z",
+            snapshot_time="2021-01-01T01:00:00Z",
             feature_names=["completeness_1h"],
         )
         self.assertIn("completeness_1h", snapshot["features"])
@@ -259,7 +259,7 @@ class TestBatchFeatureComputation(unittest.TestCase):
         ]
         results = compute_batch_feature_snapshots(
             records,
-            snapshot_times={mint: "2021-01-02T00:00:00Z"},
+            snapshot_times={mint: "2021-01-01T01:00:00Z"},
             feature_names=["event_count_1h"],
         )
         self.assertEqual(len(results), 1)
@@ -291,12 +291,12 @@ class TestBatchFeatureComputation(unittest.TestCase):
         ]
         r1 = compute_batch_feature_snapshots(
             records,
-            snapshot_times={mint: "2021-01-02T00:00:00Z"},
+            snapshot_times={mint: "2021-01-01T01:00:00Z"},
             feature_names=["event_count_1h"],
         )
         r2 = compute_batch_feature_snapshots(
             records,
-            snapshot_times={mint: "2021-01-02T00:00:00Z"},
+            snapshot_times={mint: "2021-01-01T01:00:00Z"},
             feature_names=["event_count_1h"],
         )
         # Compare ignoring computed_at timestamps (they differ by seconds)

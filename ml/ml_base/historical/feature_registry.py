@@ -25,6 +25,7 @@ class FeatureDef:
     quality_rule: str = "VALID"  # min quality needed for this feature to be VALID
     missing_behavior: str = "INSUFFICIENT_DATA"  # what to return if fields missing
     tags: List[str] = field(default_factory=list)
+    implementation_status: str = "NOT_IMPLEMENTED"  # IMPLEMENTED / SOURCE_BLOCKED / NOT_IMPLEMENTED
 
 
 FEATURE_REGISTRY: Dict[str, FeatureDef] = {}
@@ -332,6 +333,7 @@ class LabelDef:
     censorship_rule: str = "END_OBSERVATION"  # when label becomes CENSORED
     quality_rule: str = "VALID"
     description_ext: str = ""
+    implementation_status: str = "IMPLEMENTED"
 
 
 LABEL_REGISTRY: Dict[str, LabelDef] = {}
