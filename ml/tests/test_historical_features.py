@@ -82,8 +82,8 @@ class TestFeatureComputation(unittest.TestCase):
         )
         self.assertIn("token_age", snapshot["features"])
         age = snapshot["features"]["token_age"]["value"]
-        self.assertIsNotNone(age)
-        self.assertEqual(snapshot["quality_status"], "VALID")
+        self.assertIsNone(age)
+        self.assertEqual(snapshot["features"]["token_age"]["quality"], "UNKNOWN")
 
     def test_token_age_insufficient(self):
         """Test token_age when no events with event_time."""
@@ -196,9 +196,8 @@ class TestFeatureComputation(unittest.TestCase):
             feature_names=["completeness_1h"],
         )
         self.assertIn("completeness_1h", snapshot["features"])
-        self.assertGreaterEqual(snapshot["features"]["completeness_1h"]["value"], 0)
-        self.assertLessEqual(snapshot["features"]["completeness_1h"]["value"], 100)
-        self.assertEqual(snapshot["features"]["completeness_1h"]["quality"], "VALID")
+        self.assertIsNone(snapshot["features"]["completeness_1h"]["value"])
+        self.assertEqual(snapshot["features"]["completeness_1h"]["quality"], "UNKNOWN")
 
     def test_missing_reasons_populated(self):
         """Test that missing reasons are populated when data is absent."""
@@ -388,7 +387,7 @@ class TestFeatureMissingData(unittest.TestCase):
             snapshot_time="2021-01-02T00:00:00Z",
             feature_names=["token_age", "price_change_1h", "completeness_1h"],
         )
-        self.assertEqual(snapshot["quality_status"], "INSUFFICIENT_DATA")
+        self.assertEqual(snapshot["quality_status"], "UNKNOWN")
         self.assertGreater(len(snapshot["missing_reasons"]), 0)
 
     def test_mixed_statuses_overall_valid(self):
@@ -415,7 +414,7 @@ class TestFeatureMissingData(unittest.TestCase):
             snapshot_time="2021-01-02T00:00:00Z",
             feature_names=["token_age", "event_count_1h"],
         )
-        self.assertIn(snapshot["quality_status"], ["VALID", "INSUFFICIENT_DATA"])
+        self.assertIn(snapshot["quality_status"], ["VALID", "INSUFFICIENT_DATA", "UNKNOWN"])
 
 
 # Run everything if invoked directly

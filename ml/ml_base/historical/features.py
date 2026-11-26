@@ -101,18 +101,38 @@ def _consistent_pool(events_subset) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _is_confirmed_mint_event(ev) -> bool:
+    if ev is None:
+        return False
+    if getattr(ev, "event_type", None) != "TOKEN_MINT":
+        return False
+    if getattr(ev, "mint", None) is None:
+        return False
+    if parse_utc(getattr(ev, "event_time", None)) is None:
+        return False
+    # provenance: normalizer status must not be rejected
+    st = getattr(ev, "normalization_status", None)
+    if st in (STATUS_REJECTED, STATUS_UNSUPPORTED_FORMAT):
+        return False
+    return True
+
+
 def _compute_token_age(events, snapshot_time_iso: str, snapshot_time=None) -> Tuple[Optional[int], str]:
-    """Compute token age in seconds."""
+    """Compute token age in seconds from a confirmed TOKEN_MINT only."""
     snapshot_dt = parse_utc(snapshot_time) if snapshot_time is not None else parse_utc(snapshot_time_iso)
     if snapshot_dt is None:
         return None, STATUS_INVALID
     usable = _usable_events(events, snapshot_dt)
     if not usable:
         return None, STATUS_INSUFFICIENT
-    # Prefer confirmed TOKEN_MINT events; fallback to earliest event.
-    mint_events = [x for x in usable if getattr(x[0], "event_type", None) == "TOKEN_MINT"]
-    candidates = mint_events if mint_events else usable
-    creation_et = min(et for _, et in candidates)
+    mint_events = [x for x in usable if _is_confirmed_mint_event(x[0])]
+    if not mint_events:
+        return None, STATUS_UNKNOWN
+    creation_times = {et for _, et in mint_events}
+    # conflict in creation timestamps => ambiguous
+    if len(creation_times) > 1:
+        return None, STATUS_UNKNOWN
+    creation_et = min(et for _, et in mint_events)
     age = int((snapshot_dt - creation_et).total_seconds())
     if age < 0:
         return None, STATUS_INVALID
@@ -304,81 +324,236 @@ def _compute_max_price(events, window, mint, snapshot_time=None, snapshot_time_i
     return max(prices), STATUS_VALID
 
 
-def _compute_completeness(events, window_minutes, mint, snapshot_time=None, snapshot_time_iso=None) -> Tuple[float, str]:
-    window = window_minutes
-    mins = window_to_minutes(window) if isinstance(window, str) else (window if isinstance(window, int) else window_to_minutes(str(window)))
+_COVERAGE_CONFIRMED_STATUSES = {"CONFIRMED", "PARTIAL", "COMPLETE", "OK", "COVERED", "FULL"}
+
+
+def _coverage_to_dict(item):
+    if item is None:
+        return None
+    if hasattr(item, "to_dict"):
+        try:
+            return item.to_dict()
+        except Exception:
+            pass
+    if isinstance(item, dict):
+        return item
+    # object with attributes
+    try:
+        return {
+            "source_id": getattr(item, "source_id", None),
+            "start_time": getattr(item, "start_time", None) or getattr(item, "start", None) or getattr(item, "from", None),
+            "end_time": getattr(item, "end_time", None) or getattr(item, "end", None) or getattr(item, "to", None),
+            "status": getattr(item, "status", None),
+            "import_id": getattr(item, "import_id", None),
+            "partition_id": getattr(item, "partition_id", None) or getattr(item, "partition", None),
+            "provenance": getattr(item, "provenance", None),
+        }
+    except Exception:
+        return None
+
+
+def _collect_coverage(coverage=None, source_coverage=None, source_coverage_intervals=None,
+                      coverage_intervals=None, **kwargs):
+    out = []
+    for cand in (coverage, source_coverage, source_coverage_intervals, coverage_intervals):
+        if cand is None:
+            continue
+        if isinstance(cand, (list, tuple, set)):
+            out.extend(list(cand))
+        else:
+            out.append(cand)
+    # kwargs aliases
+    for key in ("source_coverage_list", "coverage_list", "intervals"):
+        if key in kwargs and kwargs[key] is not None:
+            v = kwargs[key]
+            if isinstance(v, (list, tuple, set)):
+                out.extend(list(v))
+            else:
+                out.append(v)
+    return out
+
+
+def _coverage_confirmed(item_dict) -> bool:
+    st = str(item_dict.get("status") or "").upper()
+    return st in _COVERAGE_CONFIRMED_STATUSES
+
+
+def _covered_minutes_from_coverage(coverage_items, snapshot_dt, mins, aggregation_rule=None):
+    """Return (covered_minute_count, total_minutes, source_count, has_coverage)."""
+    window_start = snapshot_dt - timedelta(minutes=mins)
+    window_end = snapshot_dt
+    dicts = []
+    for it in coverage_items or []:
+        d = _coverage_to_dict(it)
+        if d is not None:
+            dicts.append(d)
+    if not dicts:
+        return 0, mins, 0, False
+    sources = {str(d.get("source_id")) for d in dicts if d.get("source_id") is not None}
+    if len(sources) > 1 and not aggregation_rule:
+        return None, mins, len(sources), "MULTI_SOURCE"
+    # build minute coverage sets per source then aggregate
+    per_source_sets = {}
+    for d in dicts:
+        sid = str(d.get("source_id") or "unknown")
+        if not _coverage_confirmed(d):
+            continue
+        s = parse_utc(d.get("start_time") or d.get("start") or d.get("from_time"))
+        e = parse_utc(d.get("end_time") or d.get("end") or d.get("to_time"))
+        if s is None or e is None:
+            continue
+        # intersect with window
+        lo = max(s, window_start)
+        hi = min(e, window_end)
+        if hi < lo:
+            continue
+        minutes_set = set()
+        cur = lo
+        # minute buckets
+        idx = 0
+        while True:
+            bucket_start = window_start + timedelta(minutes=idx)
+            bucket_end = bucket_start + timedelta(minutes=1)
+            if bucket_start >= window_end:
+                break
+            # bucket covered if overlaps [lo,hi]
+            bs = max(bucket_start, lo)
+            be = min(bucket_end, hi)
+            if be > bs:
+                minutes_set.add(idx)
+            idx += 1
+            if idx > mins + 1:
+                break
+        per_source_sets.setdefault(sid, set()).update(minutes_set)
+    if not per_source_sets:
+        # coverage present but no confirmed intervals
+        return 0, mins, len(sources) or 1, True
+    if aggregation_rule == "intersection" and len(per_source_sets) > 1:
+        sets = list(per_source_sets.values())
+        covered = set.intersection(*[s for s in sets]) if sets else set()
+    else:
+        covered = set()
+        for s in per_source_sets.values():
+            covered |= s
+    return len(covered), mins, len(sources) or 1, True
+
+
+def _compute_completeness(events, window_minutes, mint, snapshot_time=None, snapshot_time_iso=None,
+                          source_coverage=None, coverage=None, source_coverage_intervals=None,
+                          coverage_intervals=None, aggregation_rule=None, **kwargs) -> Tuple[Any, str]:
+    mins = window_to_minutes(window_minutes) if isinstance(window_minutes, str) else (
+        window_minutes if isinstance(window_minutes, int) else window_to_minutes(str(window_minutes))
+    )
     if mins is None:
         mins = 60
     snapshot_dt = parse_utc(snapshot_time) if snapshot_time is not None else parse_utc(snapshot_time_iso)
     if snapshot_dt is None:
-        return 0.0, STATUS_INSUFFICIENT
-    usable = _usable_events(events, snapshot_dt)
-    windowed = []
-    for ev, et in usable:
-        if getattr(ev, "mint", None) != mint:
-            continue
-        if not _in_window(et, snapshot_dt, mins):
-            continue
-        windowed.append((ev, et))
-    if not windowed:
-        return 0.0, STATUS_INSUFFICIENT
-    observed_minutes = set()
-    start = snapshot_dt - timedelta(minutes=mins)
-    for _, et in windowed:
-        bucket = int((et - start).total_seconds() // 60)
-        if 0 <= bucket < mins:
-            observed_minutes.add(bucket)
-    pct = len(observed_minutes) / float(mins) * 100.0
+        return None, STATUS_INVALID
+
+    cov_items = _collect_coverage(coverage=coverage, source_coverage=source_coverage,
+                                  source_coverage_intervals=source_coverage_intervals,
+                                  coverage_intervals=coverage_intervals, **kwargs)
+    covered, total, src_count, has_cov = _covered_minutes_from_coverage(cov_items, snapshot_dt, mins, aggregation_rule)
+
+    if has_cov is False:
+        # no coverage metadata -> UNKNOWN
+        return None, STATUS_UNKNOWN
+    if has_cov == "MULTI_SOURCE" or covered is None:
+        return None, STATUS_UNKNOWN
+
+    # if coverage intervals provided but none confirmed, and no events proof -> UNKNOWN
+    if not cov_items:
+        return None, STATUS_UNKNOWN
+
+    pct = (covered / float(total)) * 100.0 if total else 0.0
     if pct > 100.0:
         pct = 100.0
-    return round(pct, 2), STATUS_VALID
+    if pct < 0:
+        pct = 0.0
+    # status: full coverage -> VALID, partial -> PARTIAL
+    if covered >= total:
+        return round(pct, 2), STATUS_VALID
+    if covered == 0:
+        return round(pct, 2), STATUS_UNKNOWN
+    return round(pct, 2), STATUS_PARTIAL_FEATURE
 
 
-def _compute_missing_intervals(events, window_minutes, mint, snapshot_time=None, snapshot_time_iso=None) -> Tuple[Optional[int], str]:
-    window = window_minutes
-    mins = window_to_minutes(window) if isinstance(window, str) else (window if isinstance(window, int) else window_to_minutes(str(window)))
+def _compute_missing_intervals(events, window_minutes, mint, snapshot_time=None, snapshot_time_iso=None,
+                              source_coverage=None, coverage=None, source_coverage_intervals=None,
+                              coverage_intervals=None, aggregation_rule=None, **kwargs) -> Tuple[Any, str]:
+    mins = window_to_minutes(window_minutes) if isinstance(window_minutes, str) else (
+        window_minutes if isinstance(window_minutes, int) else window_to_minutes(str(window_minutes))
+    )
     if mins is None:
         mins = 60
     snapshot_dt = parse_utc(snapshot_time) if snapshot_time is not None else parse_utc(snapshot_time_iso)
     if snapshot_dt is None:
-        return None, STATUS_INSUFFICIENT
-    usable = _usable_events(events, snapshot_dt)
-    windowed = []
-    for ev, et in usable:
-        if getattr(ev, "mint", None) != mint:
-            continue
-        if not _in_window(et, snapshot_dt, mins):
-            continue
-        windowed.append((ev, et))
-    if not windowed:
-        return None, STATUS_INSUFFICIENT
-    observed_minutes = set()
-    start = snapshot_dt - timedelta(minutes=mins)
-    for _, et in windowed:
-        bucket = int((et - start).total_seconds() // 60)
-        if 0 <= bucket < mins:
-            observed_minutes.add(bucket)
-    missing = mins - len(observed_minutes)
+        return None, STATUS_INVALID
+
+    cov_items = _collect_coverage(coverage=coverage, source_coverage=source_coverage,
+                                  source_coverage_intervals=source_coverage_intervals,
+                                  coverage_intervals=coverage_intervals, **kwargs)
+    covered, total, src_count, has_cov = _covered_minutes_from_coverage(cov_items, snapshot_dt, mins, aggregation_rule)
+
+    if has_cov is False or not cov_items:
+        return None, STATUS_UNKNOWN
+    if has_cov == "MULTI_SOURCE" or covered is None:
+        return None, STATUS_UNKNOWN
+
+    missing = total - covered
     if missing < 0:
         missing = 0
-    return missing, STATUS_VALID
+    return missing, STATUS_VALID if covered >= 0 else STATUS_UNKNOWN
 
 
-def _compute_active_pools_count(events, mint, snapshot_time=None, snapshot_time_iso=None) -> Tuple[Optional[int], str]:
+def _compute_active_pools_count(events, mint, snapshot_time=None, snapshot_time_iso=None,
+                                lifecycle_edges=None) -> Tuple[Optional[int], str]:
+    """Count pools proven active at snapshot time, not merely observed."""
     snapshot_dt = parse_utc(snapshot_time) if snapshot_time is not None else parse_utc(snapshot_time_iso)
     if snapshot_dt is None:
         return None, STATUS_INSUFFICIENT
     usable = _usable_events(events, snapshot_dt)
-    pools = set()
-    for ev, _ in usable:
-        if getattr(ev, "mint", None) != mint:
+    observed_pools = {
+        getattr(ev, "pool_address", None)
+        for ev, _ in usable
+        if getattr(ev, "mint", None) == mint and getattr(ev, "pool_address", None) is not None
+    }
+    edges = []
+    if lifecycle_edges is not None:
+        edges = list(lifecycle_edges) if isinstance(lifecycle_edges, (list, tuple, set)) else [lifecycle_edges]
+    if not edges:
+        return None, STATUS_UNKNOWN  # pool status cannot be reconstructed
+
+    active, closed = set(), set()
+    for edge in edges:
+        if hasattr(edge, "to_dict"):
+            try:
+                d = edge.to_dict()
+            except Exception:
+                continue
+        elif isinstance(edge, dict):
+            d = edge
+        else:
             continue
-        pa = getattr(ev, "pool_address", None)
-        if pa is not None:
-            pools.add(pa)
-    if not pools:
-        return None, STATUS_INSUFFICIENT
-    return len(pools), STATUS_VALID
+        if str(d.get("status", "")).upper() != "CONFIRMED":
+            continue
+        pool = d.get("pool_address") or d.get("to_id") or d.get("pool_id")
+        if pool is None or (observed_pools and pool not in observed_pools):
+            continue
+        etype = str(d.get("edge_type") or d.get("type") or "").lower()
+        ts = d.get("created_at") or d.get("observed_at") or d.get("timestamp")
+        if ts is not None:
+            tdt = parse_utc(ts)
+            if tdt is None or tdt > snapshot_dt:
+                continue
+        if any(k in etype for k in ("close", "remove", "migrat", "end", "inactive")):
+            closed.add(pool)
+        elif any(k in etype for k in ("create", "active", "add", "pool")):
+            active.add(pool)
+    proven_active = active - closed
+    if not proven_active:
+        return None, STATUS_UNKNOWN
+    return len(proven_active), STATUS_VALID
 
 
 # ---------------------------------------------------------------------------
@@ -402,6 +577,14 @@ def compute_feature_snapshot(
     feature_names: Optional[List[str]] = None,
     feature_set_version: str = "1.0.0",
     normalizer_version: str = "1.0.0",
+    source_coverage: Optional[Any] = None,
+    coverage: Optional[Any] = None,
+    source_coverage_intervals: Optional[Any] = None,
+    coverage_intervals: Optional[Any] = None,
+    aggregation_rule: Optional[str] = None,
+    lifecycle_edges: Optional[Any] = None,
+    edges: Optional[Any] = None,
+    migration_edges: Optional[Any] = None,
 ) -> Dict[str, Any]:
 
     snapshot_dt = parse_utc(snapshot_time)
@@ -484,16 +667,38 @@ def compute_feature_snapshot(
                 _set_feature(feat_name, val, q, None if q == STATUS_VALID else reason)
 
             elif feat_name == "completeness_1h":
-                val, q = _compute_completeness(events, "1h", mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time)
-                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "no coverage data")
+                val, q = _compute_completeness(events, "1h", mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time,
+                                                source_coverage=source_coverage, coverage=coverage,
+                                                source_coverage_intervals=source_coverage_intervals,
+                                                coverage_intervals=coverage_intervals, aggregation_rule=aggregation_rule)
+                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "no coverage metadata")
 
             elif feat_name == "missing_intervals_1h":
-                val, q = _compute_missing_intervals(events, "1h", mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time)
-                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "no coverage data")
+                val, q = _compute_missing_intervals(events, "1h", mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time,
+                                                    source_coverage=source_coverage, coverage=coverage,
+                                                    source_coverage_intervals=source_coverage_intervals,
+                                                    coverage_intervals=coverage_intervals, aggregation_rule=aggregation_rule)
+                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "no coverage metadata")
+
+            elif feat_name == "completeness_24h":
+                val, q = _compute_completeness(events, "24h", mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time,
+                                                source_coverage=source_coverage, coverage=coverage,
+                                                source_coverage_intervals=source_coverage_intervals,
+                                                coverage_intervals=coverage_intervals, aggregation_rule=aggregation_rule)
+                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "no coverage metadata")
+
+            elif feat_name == "missing_intervals_24h":
+                val, q = _compute_missing_intervals(events, "24h", mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time,
+                                                    source_coverage=source_coverage, coverage=coverage,
+                                                    source_coverage_intervals=source_coverage_intervals,
+                                                    coverage_intervals=coverage_intervals, aggregation_rule=aggregation_rule)
+                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "no coverage metadata")
 
             elif feat_name == "active_pools_count":
-                val, q = _compute_active_pools_count(events, mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time)
-                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "pool data not available")
+                pool_edges = lifecycle_edges if lifecycle_edges is not None else (edges if edges is not None else migration_edges)
+                val, q = _compute_active_pools_count(events, mint, snapshot_time=snapshot_dt, snapshot_time_iso=snapshot_time,
+                                                     lifecycle_edges=pool_edges)
+                _set_feature(feat_name, val, q, None if q == STATUS_VALID else "pool activity not proven by lifecycle metadata")
 
             elif feat_name in ("liquidity_last_observed", "liquidity_change_1h"):
                 _set_feature(feat_name, None, STATUS_INSUFFICIENT, "liquidity data not available in source")
@@ -566,6 +771,10 @@ def compute_batch_feature_snapshots(
     feature_names: Optional[List[str]] = None,
     normalizer_version: str = "1.0.0",
     feature_set_version: str = "1.0.0",
+    source_coverage: Optional[Any] = None,
+    coverage: Optional[Any] = None,
+    aggregation_rule: Optional[str] = None,
+    lifecycle_edges: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
 
     results = []
@@ -589,8 +798,13 @@ def compute_batch_feature_snapshots(
             else:
                 snap_time = None
         if snap_time is None:
-            # cannot compute without snapshot time; skip? Use current? Avoid nondeterminism; use epoch
             snap_time = "1970-01-01T00:00:00+00:00"
+
+        rec_cov = record.get("source_coverage", record.get("coverage"))
+        cov = rec_cov if rec_cov is not None else (source_coverage if source_coverage is not None else coverage)
+        rec_edges = record.get("lifecycle_edges", record.get("edges"))
+        edges = rec_edges if rec_edges is not None else lifecycle_edges
+        rule = record.get("aggregation_rule", aggregation_rule)
 
         result = compute_feature_snapshot(
             mint=mint,
@@ -599,6 +813,9 @@ def compute_batch_feature_snapshots(
             feature_names=feature_names,
             feature_set_version=feature_set_version,
             normalizer_version=normalizer_version,
+            source_coverage=cov,
+            aggregation_rule=rule,
+            lifecycle_edges=edges,
         )
         results.append(result)
 
@@ -641,6 +858,7 @@ try:
         "price_change_1h", "price_change_6h", "price_change_24h",
         "max_price_1h", "max_price_6h", "max_price_24h",
         "completeness_1h", "missing_intervals_1h",
+        "completeness_24h", "missing_intervals_24h",
         "active_pools_count",
     }
     _SOURCE_BLOCKED = {

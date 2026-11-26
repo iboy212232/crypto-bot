@@ -13,7 +13,7 @@ from ml.ml_base.historical.features import compute_feature_snapshot
 from ml.ml_base.historical.labels import (
     generate_label, generate_batch_labels,
     LABEL_OBSERVED, LABEL_POSITIVE, LABEL_NEGATIVE,
-    LABEL_CENSORED, LABEL_INSUFFICIENT,
+    LABEL_CENSORED, LABEL_INSUFFICIENT, LABEL_SOURCE_BLOCKED,
 )
 from ml.ml_base.historical.feature_registry import FEATURE_REGISTRY
 from ml.ml_base.historical.label_registry import list_labels
@@ -116,7 +116,7 @@ class TestLabelGeneration(unittest.TestCase):
         )
 
     def test_survival_requires_coverage(self):
-        """Test survived_24h with event data."""
+        """Full horizon without survival proof must not be POSITIVE."""
         ev = self._make_canonical_event(usd_price=1.0)
         label = generate_label(
             label_name="survived_24h",
@@ -125,11 +125,12 @@ class TestLabelGeneration(unittest.TestCase):
             events=[ev],
             observation_end_time="2021-01-03T00:00:00Z",  # 24h horizon observed
         )
-        # Should have a valid status
         self.assertIn("status", label)
-        # When full horizon observed, should be OBSERVED or POSITIVE/NEGATIVE
-        self.assertIn(label["status"], [LABEL_OBSERVED, LABEL_POSITIVE, LABEL_NEGATIVE,
-                                        LABEL_INSUFFICIENT])
+        self.assertNotEqual(label["status"], LABEL_POSITIVE)
+        self.assertIn(
+            label["status"],
+            [LABEL_SOURCE_BLOCKED, LABEL_INSUFFICIENT, LABEL_OBSERVED],
+        )
 
     def test_censored_vs_negative_key_test(self):
         """Critical: CENSORED must NOT be automatically NEGATIVE per spec."""
@@ -146,14 +147,14 @@ class TestLabelGeneration(unittest.TestCase):
         # NOT automatically NEGATIVE
         self.assertNotEqual(label["status"], LABEL_NEGATIVE,
                            "CENSORED should not be NEGATIVE per spec")
-        # Should be CENSORED or INSUFFICIENT
+        # Should be CENSORED or INSUFFICIENT or SOURCE_BLOCKED
         self.assertIn(
-            label["status"], [LABEL_CENSORED, LABEL_INSUFFICIENT],
-            "Should be CENSORED or INSUFFICIENT, not NEGATIVE"
+            label["status"], [LABEL_CENSORED, LABEL_INSUFFICIENT, LABEL_SOURCE_BLOCKED],
+            "Should be CENSORED/INSUFFICIENT/SOURCE_BLOCKED, not NEGATIVE"
         )
 
     def test_label_observed_when_full_horizon(self):
-        """Test OBSERVED status when full horizon is observed."""
+        """Full horizon without proof is not a POSITIVE survival label."""
         ev = self._make_canonical_event(usd_price=1.0)
         label = generate_label(
             label_name="survived_24h",
@@ -162,8 +163,12 @@ class TestLabelGeneration(unittest.TestCase):
             events=[ev],
             observation_end_time="2021-01-03T00:00:00Z",  # Exactly 24h observed
         )
-        # When full horizon observed, should be OBSERVED
-        self.assertIn(label["status"], [LABEL_OBSERVED, LABEL_POSITIVE, LABEL_NEGATIVE])
+        self.assertNotEqual(label["status"], LABEL_POSITIVE)
+        self.assertNotEqual(label["status"], LABEL_NEGATIVE)
+        self.assertIn(
+            label["status"],
+            [LABEL_SOURCE_BLOCKED, LABEL_INSUFFICIENT, LABEL_OBSERVED],
+        )
 
     def test_label_deterministic_id(self):
         """Test that label ID is deterministic for same inputs."""

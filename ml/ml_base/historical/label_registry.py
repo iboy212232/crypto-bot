@@ -20,6 +20,7 @@ class LabelDef:
     negative_value: Optional[float] = None
     censorship_rule: str = "END_OBSERVATION"  # when label becomes CENSORED
     quality_rule: str = "VALID"
+    implementation_status: str = "NOT_IMPLEMENTED"  # IMPLEMENTED / SOURCE_BLOCKED
     description_ext: str = ""
 
 
@@ -55,6 +56,7 @@ register_label(LabelDef(
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Wymaga wiarygodnych cen USD w oknie 1h.",
 ))
 
@@ -66,6 +68,7 @@ register_label(LabelDef(
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Wymaga wiarygodnych cen USD w oknie 6h.",
 ))
 
@@ -77,6 +80,7 @@ register_label(LabelDef(
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Wymaga wiarygodnych cen USD w oknie 24h.",
 ))
 
@@ -92,6 +96,7 @@ register_label(LabelDef(
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Cena bazowa: ostatni poprawny punkt <= snapshot_time.",
 ))
 
@@ -129,7 +134,8 @@ register_label(LabelDef(
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Drawdown = (max_price - min_price) / max_price, zwracany jako ujemny procent.",
+    implementation_status="IMPLEMENTED",
+    description_ext="Drawdown = (running_peak - price) / running_peak, zwracany jako dodatni procent straty.",
 ))
 
 register_label(LabelDef(
@@ -146,7 +152,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="survived_24h",
-    description="Czy token pozostał obserwowalny przez pełny horyzont 24h.",
+    description="Wymaga potwierdzonego dowodu survival; pełny horyzont obserwacji nie jest dowodem.",
     horizon="24h",
     required_features=["event_count_24h"],
     label_type="binary",
@@ -154,6 +160,7 @@ register_label(LabelDef(
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Survival requires sufficient event coverage, not just absence of events.",
 ))
 
@@ -169,6 +176,7 @@ register_label(LabelDef(
     negative_value=0.0,  # activity observed (label=0 means active)
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Inactivity only marked if completeness_24h indicates sufficient coverage.",
 ))
 
@@ -176,7 +184,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="migration_observed_24h",
-    description="Potwierdzona migracja w horyzoncie 24h (na podstawie lifecycle edges z Etapu 2).",
+    description="Potwierdzona relacja migracji w horyzoncie 24h; status INFERRED nie jest akceptowany.",
     horizon="24h",
     required_features=["event_count_24h"],
     label_type="binary",
@@ -184,6 +192,7 @@ register_label(LabelDef(
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="Must use confirmed token->pool edges from Etap 2, not name-based inference.",
 ))
 
@@ -197,6 +206,7 @@ register_label(LabelDef(
     label_type="censored",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    implementation_status="IMPLEMENTED",
     description_ext="CENSORED when observation_end_time < snapshot_time + horizon.",
 ))
 

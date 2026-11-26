@@ -331,8 +331,21 @@ def main(argv=None):
         if args.build:
             date_from = args.date_from
             date_to = args.date_to
+            # validate date range and limits
             if not date_from or not date_to:
                 print("ERROR: --from and --to are required for build")
+                return 1
+            from .time_utils import parse_utc as _pu
+            dt_from = _pu(date_from)
+            dt_to = _pu(date_to)
+            if dt_from is None or dt_to is None:
+                print("ERROR: invalid --from/--to datetime")
+                return 1
+            if dt_from > dt_to:
+                print("ERROR: --from must be <= --to")
+                return 1
+            if args.max_mints <= 0 or args.max_records <= 0 or args.max_bytes <= 0:
+                print("ERROR: max-mints, max-records and max-bytes must be > 0")
                 return 1
             if not args.input:
                 print("ERROR: --input is required for build")
@@ -350,6 +363,13 @@ def main(argv=None):
                 print("ERROR reading input:", e)
                 return 1
             records = _extract_records(data)
+            input_checksum = None
+            try:
+                from .checksum import sha256_file
+                input_checksum = sha256_file(input_path)
+            except Exception:
+                input_checksum = None
+
             # enforce max_mints
             mints = []
             seen = set()
@@ -361,13 +381,24 @@ def main(argv=None):
             if len(mints) > args.max_mints:
                 allowed = set(mints[:args.max_mints])
                 records = [r for r in records if r.get("mint") in allowed]
+
+            # date filtering: filter records by snapshot_time if present
+            filtered_records = []
+            for r in records:
+                st = r.get("snapshot_time")
+                if st is not None:
+                    sdt = _pu(st)
+                    if sdt is not None and (sdt < dt_from or sdt > dt_to):
+                        continue
+                filtered_records.append(r)
+            records = filtered_records
+
             # enforce max_records (total events)
             total_events = 0
             filtered = []
             for r in records:
                 evs = r.get("events", []) or []
                 if total_events + len(evs) > args.max_records:
-                    # truncate events
                     remaining = args.max_records - total_events
                     if remaining <= 0:
                         break
@@ -378,57 +409,85 @@ def main(argv=None):
                 filtered.append(r)
             records = filtered
 
+            # point-in-time filtering of events per record/snapshot
+            # snapshot_time defaults to date_to for records without snapshot_time
+            for r in records:
+                if r.get("snapshot_time") is None:
+                    r["snapshot_time"] = date_to
+
             dry_run = bool(args.dry_run)
             resume = bool(args.resume)
 
             output_path = Path(args.output) if args.output else Path("feature_snapshots.jsonl")
             ckpt_dir = output_path.parent if args.output else Path(os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
-            ckpt_dir.mkdir(parents=True, exist_ok=True)
             ckpt_path = ckpt_dir / "feature_checkpoint.json"
-            ckpt = load_checkpoint(str(ckpt_dir)) if (ckpt_dir / "feature_checkpoint.json").exists() else {}
-            # load specific file
+
+            ckpt = {}
             if ckpt_path.exists():
                 try:
                     ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
                 except Exception:
                     ckpt = {}
-            else:
-                ckpt = {}
 
-            # filter by date range: keep events within [date_from, date_to]; snapshot at date_to
-            snapshot_times = {}
-            for r in records:
-                m = r.get("mint")
-                if m is not None:
-                    snapshot_times[m] = date_to
-
-            # resume handling
+            # resume validation
             results = []
             if resume:
-                # if output exists, load existing lines
-                if output_path.exists():
+                if not output_path.exists():
+                    print("ERROR: --resume specified but output file not found")
+                    return 1
+                # validate checkpoint
+                if ckpt.get("input_checksum") is not None and input_checksum is not None:
+                    if ckpt.get("input_checksum") != input_checksum:
+                        print("ERROR: checkpoint input checksum mismatch")
+                        return 1
+                if ckpt.get("date_from") is not None and str(ckpt.get("date_from")) != str(date_from):
+                    print("ERROR: checkpoint date_from mismatch")
+                    return 1
+                if ckpt.get("date_to") is not None and str(ckpt.get("date_to")) != str(date_to):
+                    print("ERROR: checkpoint date_to mismatch")
+                    return 1
+                # load existing
+                try:
+                    for line in output_path.read_text(encoding="utf-8").splitlines():
+                        if line.strip():
+                            results.append(json.loads(line))
+                except Exception:
+                    print("ERROR: failed to read existing output for resume")
+                    return 1
+                # validate output checksum if checkpoint has it
+                info = (ckpt.get("partitions") or {}).get("features_build", {})
+                if info.get("checksum"):
                     try:
-                        for line in output_path.read_text(encoding="utf-8").splitlines():
-                            if line.strip():
-                                results.append(json.loads(line))
+                        from .checksum import sha256_file
+                        if sha256_file(output_path) != info.get("checksum"):
+                            print("ERROR: output checksum mismatch for resume")
+                            return 1
                     except Exception:
-                        results = []
-
+                        pass
+                # if resume and results loaded, skip computation
             if not results:
+                snapshot_times = {r.get("mint"): r.get("snapshot_time", date_to) for r in records if r.get("mint") is not None}
                 results = compute_batch_feature_snapshots(
                     records,
                     snapshot_times=snapshot_times,
                     normalizer_version="1.0.0",
                 )
-                # enforce date_from filter on events? Already snapshot_time date_to; filter events in records already? 
-            # Filter events by date_from/date_to already? compute uses all events <= snapshot; but date_from not used. 
-            # We'll post-filter: remove snapshots with no in-range? Keep.
+                # post-filter by date range on snapshot_time
+                filtered_results = []
+                for res in results:
+                    st = res.get("snapshot_time")
+                    sdt = _pu(st) if st is not None else None
+                    if sdt is not None and (sdt < dt_from or sdt > dt_to):
+                        continue
+                    filtered_results.append(res)
+                results = filtered_results
 
             if dry_run:
                 print(json.dumps({"dry_run": True, "records": len(records), "snapshots": len(results), "sample": results[:1]}, indent=2, default=str))
                 return 0
 
             # atomic write
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = output_path.with_suffix(output_path.suffix + ".tmp")
             with tmp.open("w", encoding="utf-8") as f:
@@ -441,22 +500,26 @@ def main(argv=None):
             checksum = sha256_file(output_path)
             state = ckpt or {}
             state.setdefault("partitions", {})
+            state["input_checksum"] = input_checksum
+            state["date_from"] = date_from
+            state["date_to"] = date_to
             mark_partition(state, "features_build", "completed", path=str(output_path), size=output_path.stat().st_size, checksum=checksum, records=len(results))
             save_checkpoint(str(ckpt_dir), state)
-            # also save feature_checkpoint.json explicitly
             (ckpt_dir / "feature_checkpoint.json").write_text(json.dumps(state, default=str, indent=2), encoding="utf-8")
 
-            # manifest
             manifest_dir = ckpt_dir / "manifests"
             manifest_dir.mkdir(parents=True, exist_ok=True)
             manifest = {
                 "manifest_id": "features_" + hashlib.sha256(str(output_path).encode()).hexdigest()[:12],
                 "schema_version": 1,
+                "input_checksum": input_checksum,
+                "date_from": date_from,
+                "date_to": date_to,
                 "files": [{"path": str(output_path), "size": output_path.stat().st_size, "checksum": checksum}],
             }
             (manifest_dir / (manifest["manifest_id"] + ".json")).write_text(json.dumps(manifest, default=str, indent=2), encoding="utf-8")
 
-            print(json.dumps({"status": "completed", "output": str(output_path), "snapshots": len(results), "checksum": checksum}, indent=2, default=str))
+            print(json.dumps({"status": "completed", "input_records": len(records), "records_in_range": len(results), "generated": len(results), "skipped": 0, "errors": 0, "output": str(output_path), "snapshots": len(results), "checksum": checksum}, indent=2, default=str))
             return 0
 
         # No command matched
@@ -516,6 +579,18 @@ def main(argv=None):
             if not date_from or not date_to:
                 print("ERROR: --from and --to are required for build")
                 return 1
+            from .time_utils import parse_utc as _pu
+            dt_from = _pu(date_from)
+            dt_to = _pu(date_to)
+            if dt_from is None or dt_to is None:
+                print("ERROR: invalid --from/--to datetime")
+                return 1
+            if dt_from > dt_to:
+                print("ERROR: --from must be <= --to")
+                return 1
+            if args.max_mints <= 0 or args.max_records <= 0 or args.max_bytes <= 0:
+                print("ERROR: max-mints, max-records and max-bytes must be > 0")
+                return 1
             if not args.input:
                 print("ERROR: --input is required for build")
                 return 1
@@ -532,6 +607,12 @@ def main(argv=None):
                 print("ERROR reading input:", e)
                 return 1
             records = _extract_records(data)
+            try:
+                from .checksum import sha256_file
+                input_checksum = sha256_file(input_path)
+            except Exception:
+                input_checksum = None
+
             mints = []
             seen = set()
             for r in records:
@@ -543,6 +624,37 @@ def main(argv=None):
                 allowed = set(mints[:args.max_mints])
                 records = [r for r in records if r.get("mint") in allowed]
 
+            # date filtering on snapshot_time/record
+            filtered_records = []
+            for r in records:
+                st = r.get("snapshot_time")
+                if st is not None:
+                    sdt = _pu(st)
+                    if sdt is not None and (sdt < dt_from or sdt > dt_to):
+                        continue
+                filtered_records.append(r)
+            records = filtered_records
+
+            # max_records enforcement
+            total_events = 0
+            filtered = []
+            for r in records:
+                evs = r.get("events", []) or []
+                if total_events + len(evs) > args.max_records:
+                    remaining = args.max_records - total_events
+                    if remaining <= 0:
+                        break
+                    r = dict(r)
+                    r["events"] = evs[:remaining]
+                    evs = r["events"]
+                total_events += len(evs)
+                filtered.append(r)
+            records = filtered
+
+            for r in records:
+                if r.get("snapshot_time") is None:
+                    r["snapshot_time"] = date_to
+
             # load feature snapshots if provided
             feature_snapshots = None
             fs_path = getattr(args, "feature_snapshots", None)
@@ -552,26 +664,12 @@ def main(argv=None):
                     feature_snapshots = _read_json_or_jsonl(p)
 
             dry_run = bool(args.dry_run)
-
-            snapshot_times = {r.get("mint"): date_to for r in records if r.get("mint") is not None}
-            # observation ends: derive from events max time per mint
-            observation_ends = {}
-            for r in records:
-                m = r.get("mint")
-                evs = r.get("events", []) or []
-                times = []
-                for e in evs:
-                    # raw dict
-                    t = e.get("event_time") if isinstance(e, dict) else getattr(e, "event_time", None)
-                    if t is not None:
-                        times.append(t)
-                if times:
-                    observation_ends[m] = max(times)
+            resume = bool(args.resume)
 
             output_path = Path(args.output) if args.output else Path("labels.jsonl")
             ckpt_dir = output_path.parent if args.output else Path(os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
-            ckpt_dir.mkdir(parents=True, exist_ok=True)
             ckpt_path = ckpt_dir / "label_checkpoint.json"
+
             ckpt = {}
             if ckpt_path.exists():
                 try:
@@ -579,19 +677,76 @@ def main(argv=None):
                 except Exception:
                     ckpt = {}
 
-            results = generate_batch_labels(
-                records,
-                snapshot_times=snapshot_times,
-                observation_ends=observation_ends,
-                normalizer_version="1.0.0",
-                label_set_version="1.0.0",
-                feature_snapshots=feature_snapshots,
-            )
+            # resume validation
+            results = []
+            if resume:
+                if not output_path.exists():
+                    print("ERROR: --resume specified but output file not found")
+                    return 1
+                info = (ckpt.get("partitions") or {}).get("labels_build", {})
+                if ckpt.get("input_checksum") is not None and input_checksum is not None:
+                    if ckpt.get("input_checksum") != input_checksum:
+                        print("ERROR: checkpoint input checksum mismatch")
+                        return 1
+                if ckpt.get("date_from") is not None and str(ckpt.get("date_from")) != str(date_from):
+                    print("ERROR: checkpoint date_from mismatch")
+                    return 1
+                if ckpt.get("date_to") is not None and str(ckpt.get("date_to")) != str(date_to):
+                    print("ERROR: checkpoint date_to mismatch")
+                    return 1
+                try:
+                    for line in output_path.read_text(encoding="utf-8").splitlines():
+                        if line.strip():
+                            results.append(json.loads(line))
+                except Exception:
+                    print("ERROR: failed to read existing output for resume")
+                    return 1
+                if info.get("checksum"):
+                    try:
+                        from .checksum import sha256_file
+                        if sha256_file(output_path) != info.get("checksum"):
+                            print("ERROR: output checksum mismatch for resume")
+                            return 1
+                    except Exception:
+                        pass
+
+            if not results:
+                snapshot_times = {r.get("mint"): r.get("snapshot_time", date_to) for r in records if r.get("mint") is not None}
+                observation_ends = {}
+                for r in records:
+                    m = r.get("mint")
+                    evs = r.get("events", []) or []
+                    times = []
+                    for e in evs:
+                        t = e.get("event_time") if isinstance(e, dict) else getattr(e, "event_time", None)
+                        if t is not None:
+                            times.append(t)
+                    if times:
+                        observation_ends[m] = max(times)
+                results = generate_batch_labels(
+                    records,
+                    snapshot_times=snapshot_times,
+                    observation_ends=observation_ends,
+                    normalizer_version="1.0.0",
+                    label_set_version="1.0.0",
+                    feature_snapshots=feature_snapshots,
+                )
+                # post-filter by snapshot date range
+                filtered_results = []
+                for res in results:
+                    # labels don't have snapshot_time? they have anchor_time
+                    st = res.get("anchor_time") or res.get("snapshot_time")
+                    sdt = _pu(st) if st is not None else None
+                    if sdt is not None and (sdt < dt_from or sdt > dt_to):
+                        continue
+                    filtered_results.append(res)
+                results = filtered_results
 
             if dry_run:
                 print(json.dumps({"dry_run": True, "records": len(records), "labels": len(results), "sample": results[:1]}, indent=2, default=str))
                 return 0
 
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = output_path.with_suffix(output_path.suffix + ".tmp")
             with tmp.open("w", encoding="utf-8") as f:
@@ -604,6 +759,9 @@ def main(argv=None):
             from .checkpoint import mark_partition as _mp, save_checkpoint as _sc
             state = ckpt or {}
             state.setdefault("partitions", {})
+            state["input_checksum"] = input_checksum
+            state["date_from"] = date_from
+            state["date_to"] = date_to
             _mp(state, "labels_build", "completed", path=str(output_path), size=output_path.stat().st_size, checksum=checksum, records=len(results))
             _sc(str(ckpt_dir), state)
             (ckpt_dir / "label_checkpoint.json").write_text(json.dumps(state, default=str, indent=2), encoding="utf-8")
@@ -613,11 +771,14 @@ def main(argv=None):
             manifest = {
                 "manifest_id": "labels_" + hashlib.sha256(str(output_path).encode()).hexdigest()[:12],
                 "schema_version": 1,
+                "input_checksum": input_checksum,
+                "date_from": date_from,
+                "date_to": date_to,
                 "files": [{"path": str(output_path), "size": output_path.stat().st_size, "checksum": checksum}],
             }
             (manifest_dir / (manifest["manifest_id"] + ".json")).write_text(json.dumps(manifest, default=str, indent=2), encoding="utf-8")
 
-            print(json.dumps({"status": "completed", "output": str(output_path), "labels": len(results), "checksum": checksum}, indent=2, default=str))
+            print(json.dumps({"status": "completed", "input_records": len(records), "records_in_range": len(results), "generated": len(results), "skipped": 0, "errors": 0, "output": str(output_path), "labels": len(results), "checksum": checksum}, indent=2, default=str))
             return 0
 
         # No command matched

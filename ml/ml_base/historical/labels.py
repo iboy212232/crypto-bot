@@ -17,6 +17,7 @@ LABEL_CENSORED = "CENSORED"
 LABEL_INSUFFICIENT = "INSUFFICIENT_DATA"
 LABEL_UNKNOWN = "UNKNOWN"
 LABEL_INVALID = "INVALID"
+LABEL_SOURCE_BLOCKED = "SOURCE_BLOCKED"
 
 HORIZON_MINUTES_MAP = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "6h": 360, "24h": 1440, "7d": 10080}
 
@@ -80,6 +81,24 @@ def _future_priced_events(future_events, base_pool):
     return out
 
 
+def _threshold_from_label_name(label_name: str) -> float:
+    """Return threshold percentage from names like ``hit_+50pct_1h``."""
+    import re
+    m = re.search(r"([+-]?\d+(?:\.\d+)?)pct", label_name or "")
+    return float(m.group(1)) if m else 50.0
+
+
+def _ambiguous_target_stop(future_priced, threshold: float, stop: float) -> bool:
+    """True if target and stop are reached in the same indistinguishable bucket."""
+    if not future_priced:
+        return False
+    first_ts = future_priced[0][1]
+    bucket = [(ev, et) for ev, et in future_priced if et == first_ts]
+    hit_target = any(float(getattr(ev, "usd_price", 0)) >= threshold for ev, _ in bucket)
+    hit_stop = any(float(getattr(ev, "usd_price", 0)) <= stop for ev, _ in bucket)
+    return hit_target and hit_stop
+
+
 def generate_label(
     label_name: str,
     mint: str,
@@ -89,6 +108,16 @@ def generate_label(
     label_set_version: str = "1.0.0",
     normalizer_version: str = "1.0.0",
     feature_snapshot_id: Optional[str] = None,
+    feature_snapshot: Optional[Dict[str, Any]] = None,
+    source_coverage: Optional[Any] = None,
+    coverage: Optional[Any] = None,
+    source_coverage_intervals: Optional[Any] = None,
+    coverage_intervals: Optional[Any] = None,
+    aggregation_rule: Optional[str] = None,
+    lifecycle_edges: Optional[Any] = None,
+    edges: Optional[Any] = None,
+    migration_edges: Optional[Any] = None,
+    survival_evidence: Optional[Any] = None,
 ) -> Dict[str, Any]:
 
     label_def = LABEL_REGISTRY.get(label_name)
@@ -143,7 +172,9 @@ def generate_label(
         horizon_minutes = 1440
     horizon_delta = timedelta(minutes=horizon_minutes)
 
-    # Separate base (<=T) and future (T, T+horizon]
+    # Separate base (<=T, observed_at<=T) and future (T, T+horizon],
+    # observed_at<=T+horizon].  Never use imported_at as availability proof.
+    horizon_end_dt = snap_dt + horizon_delta
     base_events = []
     future_events = []
     for ev in (events or []):
@@ -151,24 +182,21 @@ def generate_label(
         if et is None:
             continue
         oa = parse_utc(getattr(ev, "observed_at", None))
-        if oa is not None and oa > et:
-            # observed later than event time; still event time governs availability? 
-            pass
         if et <= snap_dt:
             if oa is not None and oa > snap_dt:
-                continue
+                continue  # event was not known at snapshot time
             base_events.append((ev, et))
-        elif snap_dt < et <= snap_dt + horizon_delta:
+        elif et <= horizon_end_dt:
+            if oa is not None and oa > horizon_end_dt:
+                continue  # future observation arrived after the label horizon
             future_events.append((ev, et))
 
-    # observation end
+    # Observation end: explicit proof from caller, else latest future event.
     obs_end_dt = parse_utc(observation_end_time) if observation_end_time is not None else None
     if obs_end_dt is None and future_events:
         obs_end_dt = max(et for _, et in future_events)
     if obs_end_dt is None:
-        # no future coverage
-        obs_end_dt = snap_dt  # censored
-
+        obs_end_dt = snap_dt
     is_censored = _check_censorship(obs_end_dt, snap_dt, horizon_minutes)
 
     base_ev, base_et, base_pool, pool_conflict = _base_price_events(base_events, snap_dt)
@@ -178,38 +206,173 @@ def generate_label(
 
     future_priced = _future_priced_events(future_events, base_pool)
 
-    # Required data checks
-    needs_price = "price" in (label_def.required_features or []) or label_name.startswith(("max_return_", "hit_+", "drawdown_"))
-    # Actually price labels need base price
-    price_labels = label_name.startswith(("max_return_", "hit_+", "drawdown_"))
-    if price_labels and base_price is None and not pool_conflict:
-        has_required = False
-    elif pool_conflict:
-        has_required = False
-    else:
-        has_required = True
+    # Coverage assessment for the future horizon (source metadata only).
+    cov_items = []
+    try:
+        from .features import _collect_coverage, _covered_minutes_from_coverage
+        cov_items = _collect_coverage(coverage=coverage, source_coverage=source_coverage,
+                                      source_coverage_intervals=source_coverage_intervals,
+                                      coverage_intervals=coverage_intervals)
+    except Exception:
+        cov_items = []
+    covered = 0
+    total = horizon_minutes
+    src_count = 0
+    has_cov = False
+    if cov_items:
+        try:
+            covered, total, src_count, has_cov = _covered_minutes_from_coverage(
+                cov_items, horizon_end_dt, horizon_minutes, aggregation_rule
+            )
+        except Exception:
+            has_cov = False
+    coverage_known = bool(cov_items) and has_cov not in (False, "MULTI_SOURCE") and covered is not None
+    coverage_full = coverage_known and bool(total) and covered >= total
 
-    # Determine value/status
+    # Required-data validation.  A feature snapshot, when supplied, must
+    # contain every feature required by the label definition with usable status.
+    price_labels = label_name.startswith(("max_return_", "hit_+", "drawdown_"))
+    has_required = True
+    reason_required = ""
+    if pool_conflict:
+        has_required = False
+        reason_required = "market/quote/pool conflict in base or future prices"
+    if feature_snapshot is not None:
+        feats = feature_snapshot.get("features", feature_snapshot) if isinstance(feature_snapshot, dict) else {}
+        bad_statuses = {"UNKNOWN", "SOURCE_BLOCKED", "INVALID", "INSUFFICIENT_DATA"}
+        for fname in (label_def.required_features or []):
+            entry = feats.get(fname) if isinstance(feats, dict) else None
+            if entry is None:
+                has_required = False
+                reason_required = f"required feature missing: {fname}"
+                break
+            if isinstance(entry, dict) and str(entry.get("status", "")).upper() in bad_statuses:
+                has_required = False
+                reason_required = f"required feature not usable: {fname}"
+                break
+    if price_labels and base_price is None:
+        has_required = False
+        reason_required = reason_required or "base price unavailable"
+
     value = None
     status = LABEL_UNKNOWN
     reason = ""
 
     if not has_required:
-        if pool_conflict:
-            status = LABEL_UNKNOWN
-            reason = "market/quote/pool conflict in base or future prices"
+        status = LABEL_INSUFFICIENT
+        reason = reason_required or "required data unavailable"
+    elif label_name == "survived_24h":
+        # Full horizon alone is not proof of survival.
+        if is_censored:
+            status = LABEL_CENSORED
+            reason = "observation ended before horizon"
+        elif survival_evidence:
+            value = label_def.positive_value
+            status = LABEL_POSITIVE
+            reason = "confirmed survival evidence provided"
         else:
-            status = LABEL_INSUFFICIENT
-            reason = "base price unavailable"
-    elif is_censored:
+            status = LABEL_SOURCE_BLOCKED
+            reason = "no confirmed survival evidence available"
+    elif label_name == "inactivity_24h":
+        if not coverage_known:
+            status = LABEL_SOURCE_BLOCKED
+            reason = "source coverage unknown for inactivity horizon"
+        elif not coverage_full:
+            status = LABEL_CENSORED
+            reason = "incomplete source coverage for inactivity horizon"
+        elif is_censored:
+            status = LABEL_CENSORED
+            reason = "observation ended before horizon"
+        elif not future_events:
+            value = label_def.positive_value
+            status = LABEL_POSITIVE
+            reason = "no events in fully covered horizon"
+        else:
+            value = label_def.negative_value
+            status = LABEL_NEGATIVE
+            reason = "activity observed in fully covered horizon"
+    elif label_name == "migration_observed_24h":
+        edge_items = []
+        for cand in (lifecycle_edges, edges, migration_edges):
+            if cand is None:
+                continue
+            if isinstance(cand, (list, tuple, set)):
+                edge_items.extend(list(cand))
+            else:
+                edge_items.append(cand)
+
+        def _edict(e):
+            if hasattr(e, "to_dict"):
+                try:
+                    return e.to_dict()
+                except Exception:
+                    pass
+            if isinstance(e, dict):
+                return e
+            return {}
+
+        confirmed = False
+        for e in edge_items:
+            d = _edict(e)
+            if str(d.get("status", "")).upper() != "CONFIRMED":
+                continue  # INFERRED is never silently promoted
+            from_id = d.get("from_id") or d.get("from") or d.get("mint")
+            if from_id is not None and str(from_id) != str(mint):
+                continue
+            to_id = d.get("to_id") or d.get("to_mint") or d.get("pool_address")
+            if to_id is not None and str(to_id) == str(mint):
+                continue  # self edge is not a migration
+            etype = str(d.get("edge_type") or d.get("type") or "").lower()
+            if ("migrat" not in etype) and ("token->pool" not in etype) and ("token_pool" not in etype):
+                if not d.get("migration") and not d.get("is_migration"):
+                    continue
+            ts = d.get("created_at") or d.get("observed_at") or d.get("timestamp") or d.get("event_time")
+            if ts is not None:
+                tdt = parse_utc(ts)
+                if tdt is None or not (snap_dt < tdt <= horizon_end_dt):
+                    continue
+            confirmed = True
+            break
+        if confirmed:
+            value = label_def.positive_value
+            status = LABEL_POSITIVE
+            reason = "confirmed migration edge in future horizon"
+        elif not coverage_known or not coverage_full or is_censored:
+            status = LABEL_SOURCE_BLOCKED
+            reason = "no confirmed migration edge / insufficient coverage"
+        else:
+            value = label_def.negative_value
+            status = LABEL_NEGATIVE
+            reason = "no confirmed migration in fully observed horizon"
+    elif label_name == "censored":
         status = LABEL_CENSORED
-        reason = f"Observation ended at {obs_end_dt.isoformat()} before horizon end at {(snap_dt + horizon_delta).isoformat()}"
+        reason = "censored status"
     else:
-        # full coverage
-        if label_name.startswith("max_return_"):
-            if not future_priced:
-                status = LABEL_INSUFFICIENT
-                reason = "no future priced observations in horizon"
+        if not future_priced:
+            status = LABEL_CENSORED if is_censored else LABEL_INSUFFICIENT
+            reason = "no future priced observations in horizon"
+        elif label_name.startswith("hit_+"):
+            threshold_pct = _threshold_from_label_name(label_name)
+            threshold = float(base_price) * (1.0 + threshold_pct / 100.0)
+            stop = float(base_price) * (1.0 - threshold_pct / 100.0)
+            if _ambiguous_target_stop(future_priced, threshold, stop):
+                status = LABEL_UNKNOWN
+                reason = "target and stop reached in indistinguishable time bucket"
+            elif any(float(ev.usd_price) >= threshold for ev, _ in future_priced):
+                value = label_def.positive_value
+                status = LABEL_POSITIVE
+                reason = f"price reached +{threshold_pct:g}% threshold in horizon"
+            elif is_censored:
+                status = LABEL_CENSORED
+                reason = f"observation ended at {obs_end_dt.isoformat()} before horizon end"
+            else:
+                value = label_def.negative_value
+                status = LABEL_NEGATIVE
+                reason = f"threshold not reached in fully observed horizon"
+        elif label_name.startswith("max_return_"):
+            if is_censored:
+                status = LABEL_CENSORED
+                reason = f"observation ended at {obs_end_dt.isoformat()} before horizon end"
             else:
                 prices = [float(ev.usd_price) for ev, _ in future_priced]
                 max_price = max(prices)
@@ -217,80 +380,40 @@ def generate_label(
                 value = round(ret, 6)
                 status = LABEL_OBSERVED
                 reason = "max return computed over future horizon"
-        elif label_name.startswith("hit_+"):
-            if not future_priced:
-                status = LABEL_INSUFFICIENT
-                reason = "no future priced observations in horizon"
-            else:
-                threshold = float(base_price) * 1.5
-                hit = any(float(ev.usd_price) >= threshold for ev, _ in future_priced)
-                if hit:
-                    value = label_def.positive_value
-                    status = LABEL_POSITIVE
-                    reason = "price reached +50% threshold during horizon"
-                else:
-                    value = label_def.negative_value
-                    status = LABEL_NEGATIVE
-                    reason = "horizon observed, +50% threshold not reached"
         elif label_name.startswith("drawdown_"):
-            if not future_priced:
-                status = LABEL_INSUFFICIENT
-                reason = "no future priced observations in horizon"
+            if is_censored:
+                status = LABEL_CENSORED
+                reason = f"observation ended at {obs_end_dt.isoformat()} before horizon end"
             else:
-                prices = [float(ev.usd_price) for ev, _ in future_priced]
-                maxp = max(prices)
-                minp = min(prices)
-                if maxp <= 0:
+                peak = float(base_price)
+                max_dd = 0.0
+                valid = True
+                for ev, _ in future_priced:
+                    price = float(ev.usd_price)
+                    if price <= 0:
+                        valid = False
+                        break
+                    if price > peak:
+                        peak = price
+                    dd = (peak - price) / peak * 100.0
+                    if dd > max_dd:
+                        max_dd = dd
+                if not valid:
                     status = LABEL_INVALID
                     reason = "invalid price values"
                 else:
-                    dd = (maxp - minp) / maxp * 100.0
-                    value = round(dd, 6)
+                    value = round(max_dd, 6)
                     status = LABEL_OBSERVED
-                    reason = "drawdown computed over future horizon"
-        elif label_name == "survived_24h":
-            value = label_def.positive_value
-            status = LABEL_POSITIVE
-            reason = "full horizon observed"
-        elif label_name == "inactivity_24h":
-            future_event_count = len(future_events)
-            if future_event_count == 0:
-                value = label_def.positive_value
-                status = LABEL_POSITIVE
-                reason = "no events in fully observed horizon"
-            else:
-                value = label_def.negative_value
-                status = LABEL_NEGATIVE
-                reason = "activity observed in horizon"
-        elif label_name == "migration_observed_24h":
-            migrated = any(getattr(ev, "event_type", None) in ("MIGRATION",) for ev, _ in future_events)
-            # also POOL_CREATE in future could indicate migration
-            if not migrated:
-                migrated = any(getattr(ev, "event_type", None) == "POOL_CREATE" for ev, _ in future_events)
-            if migrated:
-                value = label_def.positive_value
-                status = LABEL_POSITIVE
-                reason = "confirmed migration edge in future horizon"
-            else:
-                value = label_def.negative_value
-                status = LABEL_NEGATIVE
-                reason = "no confirmed migration in fully observed horizon"
-        elif label_name == "censored":
-            value = None
-            status = LABEL_CENSORED
-            reason = "censored status"
+                    reason = "chronological running-peak maximum drawdown (positive percent)"
         else:
-            # generic binary
             if label_def.label_type == "binary":
                 value = label_def.positive_value
                 status = LABEL_POSITIVE
                 reason = "observed"
             elif label_def.label_type == "continuous":
-                value = None
                 status = LABEL_INSUFFICIENT
                 reason = "calculator not implemented"
             else:
-                value = None
                 status = LABEL_UNKNOWN
                 reason = f"unknown label type {label_def.label_type}"
 
@@ -370,6 +493,12 @@ def generate_batch_labels(
     label_set_version: str = "1.0.0",
     feature_snapshot_ids: Optional[Dict[str, str]] = None,
     feature_snapshots: Optional[List[Dict[str, Any]]] = None,
+    source_coverage: Optional[Any] = None,
+    coverage: Optional[Any] = None,
+    lifecycle_edges: Optional[Any] = None,
+    edges: Optional[Any] = None,
+    migration_edges: Optional[Any] = None,
+    survival_evidence: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
 
     if label_names is None:
@@ -388,7 +517,7 @@ def generate_batch_labels(
             if isinstance(fs, dict):
                 m = fs.get("mint")
                 if m is not None:
-                    fs_map[m] = fs.get("feature_snapshot_id")
+                    fs_map[m] = fs
 
     results = []
 
@@ -416,13 +545,24 @@ def generate_batch_labels(
         if obs_end is None:
             obs_end = record.get("observation_end_time")
 
+        fs_obj = fs_map.get(mint) or record.get("feature_snapshot")
         fsid = None
         if isinstance(feature_snapshot_ids, dict):
             fsid = feature_snapshot_ids.get(mint)
-        if fsid is None:
-            fsid = fs_map.get(mint)
+        if fsid is None and isinstance(fs_obj, dict):
+            fsid = fs_obj.get("feature_snapshot_id")
         if fsid is None:
             fsid = record.get("feature_snapshot_id")
+
+        cov = record.get("source_coverage", record.get("coverage"))
+        if cov is None:
+            cov = source_coverage if source_coverage is not None else coverage
+        edges = record.get("lifecycle_edges", record.get("edges", record.get("migration_edges")))
+        if edges is None:
+            if lifecycle_edges is not None:
+                edges = lifecycle_edges
+            elif migration_edges is not None:
+                edges = migration_edges
 
         for label_name in label_names:
             try:
@@ -435,6 +575,10 @@ def generate_batch_labels(
                     label_set_version=label_set_version,
                     normalizer_version=normalizer_version,
                     feature_snapshot_id=fsid,
+                    feature_snapshot=fs_obj,
+                    source_coverage=cov,
+                    lifecycle_edges=edges,
+                    survival_evidence=record.get("survival_evidence", survival_evidence),
                 )
                 results.append(result)
             except Exception as e:

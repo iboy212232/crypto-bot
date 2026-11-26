@@ -55,12 +55,13 @@ def list_features() -> Dict[str, FeatureDef]:
 register_feature(FeatureDef(
     name="token_age",
     unit="seconds",
-    description="Czas trwania życia tokena od pierwszego potwierdzonego zdarzenia do chwili snapshotu.",
-    required_fields=["mint", "event_time", "slot"],
+    description="Czas od potwierdzonego zdarzenia TOKEN_MINT do snapshotu. Bez dowodu mintu: UNKNOWN.",
+    required_fields=["mint", "event_time", "event_type", "provenance"],
     window=None,
     quality_rule="VALID",
-    missing_behavior="INSUFFICIENT_DATA",
+    missing_behavior="UNKNOWN",
     tags=["token", "age"],
+    implementation_status="IMPLEMENTED",
 ))
 
 register_feature(FeatureDef(
@@ -261,12 +262,13 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="active_pools_count",
     unit="count",
-    description="Liczba aktywnych poolów dla tokena w chwili snapshotu.",
-    required_fields=["mint", "pool_address"],
+    description="Liczba poolów potwierdzonych jako aktywne w snapshot przez wiarygodne lifecycle edges.",
+    required_fields=["mint", "pool_address", "lifecycle_edges"],
     window=None,
     quality_rule="VALID",
-    missing_behavior="INSUFFICIENT_DATA",
+    missing_behavior="UNKNOWN",
     tags=["liquidity", "market"],
+    implementation_status="IMPLEMENTED",
 ))
 
 # --- Wallet/concentration features (when wallet data available) ---
@@ -298,23 +300,49 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="completeness_1h",
     unit="percent",
-    description="Procent okna 1h, dla którego mamy dane (0-100).",
-    required_fields=["mint", "event_time"],
+    description="Procent okna 1h potwierdzony metadanymi pokrycia źródła (0-100), nie przez aktywność eventów.",
+    required_fields=["mint", "source_coverage"],
     window="1h",
     quality_rule="VALID",
-    missing_behavior="INSUFFICIENT_DATA",
+    missing_behavior="UNKNOWN",
     tags=["quality", "coverage"],
+    implementation_status="IMPLEMENTED",
 ))
 
 register_feature(FeatureDef(
     name="missing_intervals_1h",
     unit="count",
-    description="Liczba nieobecnych/interwałów brakujących w oknie 1h.",
-    required_fields=["mint", "event_time"],
+    description="Liczba minut bez potwierdzonego pokrycia źródła w oknie 1h.",
+    required_fields=["mint", "source_coverage"],
     window="1h",
     quality_rule="VALID",
-    missing_behavior="INSUFFICIENT_DATA",
+    missing_behavior="UNKNOWN",
     tags=["quality", "coverage"],
+    implementation_status="IMPLEMENTED",
+))
+
+register_feature(FeatureDef(
+    name="completeness_24h",
+    unit="percent",
+    description="Procent okna 24h potwierdzony metadanymi pokrycia źródła (0-100), nie przez aktywność eventów.",
+    required_fields=["mint", "source_coverage"],
+    window="24h",
+    quality_rule="VALID",
+    missing_behavior="UNKNOWN",
+    tags=["quality", "coverage"],
+    implementation_status="IMPLEMENTED",
+))
+
+register_feature(FeatureDef(
+    name="missing_intervals_24h",
+    unit="count",
+    description="Liczba minut bez potwierdzonego pokrycia źródła w oknie 24h.",
+    required_fields=["mint", "source_coverage"],
+    window="24h",
+    quality_rule="VALID",
+    missing_behavior="UNKNOWN",
+    tags=["quality", "coverage"],
+    implementation_status="IMPLEMENTED",
 ))
 
 # ---------------------------------------------------------------------------
@@ -452,7 +480,7 @@ register_label(LabelDef(
     negative_value=None,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Drawdown = (max_price - min_price) / max_price.",
+    description_ext="Drawdown = (running_peak - price) / running_peak, dodatni procent straty.",
 ))
 
 register_label(LabelDef(
