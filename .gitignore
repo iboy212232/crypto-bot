@@ -21,6 +21,7 @@ ai_review.md
 ml/data/
 ml/models/
 archives/
+historical_data/
 
 # python
 venv/

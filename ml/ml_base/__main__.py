@@ -2,10 +2,14 @@ import argparse
 import json
 from .store import autopsy_summary, connect, DEFAULT_DB, shadow_metrics
 p=argparse.ArgumentParser(description="CryptoBot isolated ML research scaffold")
-p.add_argument("command",choices=["init-db","train","status"])
+p.add_argument("command",choices=["init-db","train","status","historical"])
 p.add_argument("--db",default=str(DEFAULT_DB))
 p.add_argument("--output")
+p.add_argument("hist_args",nargs=argparse.REMAINDER)
 a=p.parse_args()
+if a.command=="historical":
+    from .historical.cli import main as hist_main
+    raise SystemExit(hist_main(a.hist_args))
 if a.command=="init-db":
     c=connect(a.db); c.close(); print("ML event DB ready:",a.db)
 elif a.command=="status":
