@@ -2207,21 +2207,7 @@ function render(s) {
     onchainRows.innerHTML = orows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join('');
   }
 
-  // --- inteligencja strategii (Etap C) ---
-  const si = s.strategy_intelligence || {};
-  const siBox = $('si_card');
-  const siPre = $('strategy_intelligence');
-  if (!si.available) {
-    siBox.textContent = 'moduł inteligencji strategii niedostępny';
-    siBox.className = 'hint neg';
-    if (siPre) siPre.textContent = '';
-  } else {
-    siBox.textContent = 'reżim: ' + (si.latest_regime && si.latest_regime.regime ? si.latest_regime.regime : 'brak') +
-      ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
-      ' · manifesty: ' + (si.manifests ? si.manifests.length : 0);
-    siBox.className = 'hint pos';
-    if (siPre) siPre.textContent = JSON.stringify(si, null, 2);
-  }
+  // strategy intelligence rendered above
 
   const logs = s.logs.join("\n");
   if (logs !== lastLog) {
