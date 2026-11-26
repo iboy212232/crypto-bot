@@ -33,7 +33,7 @@ import threading
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
@@ -294,11 +294,14 @@ WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
 # wykonują transakcji. Import chroniony: panel działa też bez pakietu ml.
 try:  # pragma: no cover - zależne od ml/
     from ml.ml_base.onchain import onchain_summary, latest_onchain_snapshot
-    from ml.ml_base.wallet import wallet_summary, latest_wallet_snapshot
+    from ml.ml_base.wallet import (wallet_summary, latest_wallet_snapshot,
+                                   latest_wallet_baseline, wallet_baseline_age,
+                                   is_baseline_fresh)
     _HAVE_ONCHAIN = True
 except Exception:  # pragma: no cover - ml niedostępne
     onchain_summary = latest_onchain_snapshot = None
     wallet_summary = latest_wallet_snapshot = None
+    latest_wallet_baseline = wallet_baseline_age = is_baseline_fresh = None
     _HAVE_ONCHAIN = False
 
 try:  # pragma: no cover - zależne od ml/
@@ -567,6 +570,8 @@ def snapshot():
         "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
     }
 
+    provider_health = _provider_health_payload(rpc_health)
+
     if _HAVE_SCAN_EVENTS and scanner_summary is not None:
         try:
             scanner = scanner_summary()
@@ -588,8 +593,8 @@ def snapshot():
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
         wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
-        copy_trading=copy_trading, rpc_health=rpc_health, scanner=scanner,
-        strategy_intelligence=strategy_intelligence,
+        copy_trading=copy_trading, rpc_health=rpc_health, provider_health=provider_health,
+        scanner=scanner, strategy_intelligence=strategy_intelligence,
     )
 
 
@@ -618,6 +623,108 @@ def _json_list(value) -> list:
         return result if isinstance(result, list) else []
     except (TypeError, ValueError):
         return []
+
+
+def _valid_solana_address(address: str) -> bool:
+    address = str(address or "").strip()
+    alphabet = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+    return 32 <= len(address) <= 44 and set(address) <= alphabet
+
+
+def _wallets_list_payload() -> dict:
+    """List tracked wallets (C2) with status, last poll age, holdings count."""
+    if not _HAVE_WATCHLIST:
+        return {"available": False, "wallets": []}
+    try:
+        rows = CopyWatchlist().get_entries()
+    except Exception:
+        return {"available": False, "wallets": []}
+    out = []
+    now = time.time()
+    for row in rows or []:
+        addr = row.get("address")
+        latest = None
+        try:
+            latest = latest_wallet_snapshot(addr) if _HAVE_ONCHAIN else None
+        except Exception:
+            latest = None
+        holdings = []
+        if isinstance(latest, dict):
+            holdings = _json_list(latest.get("holdings_json"))
+        baseline_age = None
+        try:
+            if wallet_baseline_age is not None:
+                baseline_age = wallet_baseline_age(addr, now=now)
+        except Exception:
+            baseline_age = None
+        if isinstance(latest, dict) and latest.get("ts") is not None:
+            try:
+                last_poll_age = max(0.0, now - float(latest.get("ts")))
+            except (TypeError, ValueError):
+                last_poll_age = None
+        else:
+            last_poll_age = None
+        # status
+        if not isinstance(latest, dict):
+            status = "no_baseline"
+        elif baseline_age is not None and not is_baseline_fresh(addr, max_age_sec=300.0, now=now):
+            status = "stale"
+        else:
+            status = "baselined"
+        # error if snapshot confidence unknown and no holdings? keep simple
+        if isinstance(latest, dict) and latest.get("confidence") == "unknown" and not holdings:
+            status = "error"
+        out.append({
+            "address": addr,
+            "label": row.get("label"),
+            "enabled": bool(row.get("enabled")),
+            "added_at": row.get("added_at"),
+            "note": row.get("note"),
+            "status": status,
+            "last_poll_age_sec": last_poll_age,
+            "baseline_age_sec": baseline_age,
+            "holdings_count": len(holdings),
+            "pnl_24h_usd": (latest.get("pnl_24h_usd") if isinstance(latest, dict) else None),
+            "confidence": (latest.get("confidence") if isinstance(latest, dict) else None),
+        })
+    return {"available": True, "wallets": out, "count": len(out)}
+
+
+def _wallet_detail_payload(address: str) -> dict:
+    if not _valid_solana_address(address):
+        return {"available": False, "msg": "nieprawidłowy adres"}
+    latest = None
+    try:
+        if _HAVE_ONCHAIN:
+            latest = latest_wallet_snapshot(address)
+    except Exception:
+        latest = None
+    holdings = []
+    if isinstance(latest, dict):
+        holdings = _json_list(latest.get("holdings_json"))
+    activity = []
+    # Recent activity from persisted snapshots (best effort).
+    try:
+        if _HAVE_ONCHAIN:
+            from ml.ml_base.wallet import latest_wallet_snapshot as _lws
+    except Exception:
+        pass
+    pnl = None
+    if isinstance(latest, dict):
+        pnl = latest.get("pnl_24h_usd")
+    return {
+        "available": True,
+        "address": address,
+        "status": "baselined" if isinstance(latest, dict) else "no_baseline",
+        "holdings": holdings,
+        "recent_activity": activity,
+        "pnl_24h_usd": pnl,
+        "pnl_7d_usd": (latest.get("pnl_7d_usd") if isinstance(latest, dict) else None),
+        "win_rate": (latest.get("win_rate") if isinstance(latest, dict) else None),
+        "confidence": (latest.get("confidence") if isinstance(latest, dict) else None),
+        "last_ts": (latest.get("ts") if isinstance(latest, dict) else None),
+        "baseline_age_sec": (wallet_baseline_age(address) if wallet_baseline_age is not None else None),
+    }
 
 
 def _wallet_payload() -> dict:
@@ -662,100 +769,61 @@ def _copy_trading_payload() -> dict:
     try:
         # Reuse CopyWatchlist which is already imported for the dashboard.
         # Access the underlying CopyTrading module directly for summary.
-        from ml.ml_base.copy_trading import copy_summary, list_copy_signals
+        from ml.ml_base.copy_trading import (copy_summary, list_copy_signals,
+                                            consensus_signals)
         summ = copy_summary() or {}
         signals = list_copy_signals(limit=50) or []
         watched = CopyWatchlist().get_entries()
+        consensus = []
+        try:
+            consensus = consensus_signals(window_sec=300.0, min_wallets=2)
+        except Exception:
+            consensus = []
         return {
             "available": True,
             "summary": summ,
             "signals": signals,
             "watched": watched,
+            "consensus": consensus,
+            "paper": True,
         }
     except Exception:  # pragma: no cover - must not break the panel
         return {"available": False}
 
 
-def _strategy_intelligence_payload() -> dict:
-    """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
-    if not _HAVE_STRATEGY_INTEL:
-        return {"available": False}
-    out = {"available": True}
+def _provider_health_payload(rpc_health: dict) -> dict:
+    """Provider health panel (C4): RPC, market data, wallet data."""
+    out = {"rpc": rpc_health, "market_data": {}, "wallet_data": {}}
     try:
-        if regime_summary is not None:
-            out["regime_summary"] = regime_summary()
-        if latest_regime_snapshot is not None:
-            out["latest_regime"] = latest_regime_snapshot()
+        if _HAVE_ONCHAIN and onchain_summary is not None:
+            summ = onchain_summary() or {}
+            out["market_data"] = {
+                "available": True,
+                "last_success": summ.get("last_success"),
+                "last_error": summ.get("last_error"),
+                "stale": bool(summ.get("stale", False)),
+            }
+        else:
+            out["market_data"] = {"available": False, "stale": True}
     except Exception:
-        pass
+        out["market_data"] = {"available": False, "stale": True}
     try:
-        if get_latest_recommendation is not None:
-            rec = get_latest_recommendation()
-            if rec is not None:
-                out["latest_recommendation"] = {
-                    "status": rec.get("status"),
-                    "regime": rec.get("regime"),
-                    "mode": rec.get("mode"),
-                    "ranking": rec.get("recommended_ranking") or rec.get("ranking"),
-                    "baseline_ranking": rec.get("baseline_ranking"),
-                    "rationale": rec.get("rationale"),
-                    "allocation": rec.get("allocation"),
-                    "input_stats": rec.get("input_stats"),
-                    "cooldown_active": rec.get("cooldown_active"),
-                    "kill_switch": rec.get("kill_switch"),
-                    "timestamp": rec.get("timestamp"),
+        if _HAVE_ONCHAIN and WALLET_ADDRESS:
+            latest = latest_wallet_snapshot(WALLET_ADDRESS)
+            if isinstance(latest, dict) and latest.get("ts") is not None:
+                age = max(0.0, time.time() - float(latest.get("ts")))
+                out["wallet_data"] = {
+                    "available": True,
+                    "last_success": latest.get("ts"),
+                    "last_poll_age_sec": age,
+                    "stale": age > 300.0,
                 }
+            else:
+                out["wallet_data"] = {"available": False, "stale": True}
+        else:
+            out["wallet_data"] = {"available": False, "stale": True}
     except Exception:
-        pass
-    try:
-        if is_kill_switch_active is not None:
-            out["kill_switch"] = bool(is_kill_switch_active())
-    except Exception:
-        pass
-    try:
-        if list_strategy_manifests is not None:
-            manifests = list_strategy_manifests()
-            out["manifests"] = [
-                {"strategy_id": m.get("strategy_id"), "version": m.get("version"),
-                 "status": m.get("status")} for m in manifests
-            ]
-    except Exception:
-        pass
-    try:
-        if rejections_summary is not None:
-            out["rejections"] = rejections_summary()
-    except Exception:
-        pass
-    try:
-        if regime_coverage is not None:
-            out["regime_coverage"] = regime_coverage()
-    except Exception:
-        pass
-    # Champion model + active configs (E2c/E2b)
-    try:
-        if get_champion is not None:
-            champ = get_champion()
-            if champ is not None:
-                out["champion_model"] = {
-                    "model_id": champ.get("model_id"),
-                    "version": champ.get("version"),
-                    "family": champ.get("family"),
-                    "promoted_at": champ.get("promoted_at"),
-                }
-    except Exception:
-        pass
-    try:
-        if get_active_config is not None and list_strategy_manifests is not None:
-            configs = {}
-            for m in (list_strategy_manifests() or []):
-                sid = m.get("strategy_id")
-                cfg = get_active_config(sid)
-                if cfg is not None:
-                    configs[sid] = cfg.get("params")
-            if configs:
-                out["active_configs"] = configs
-    except Exception:
-        pass
+        out["wallet_data"] = {"available": False, "stale": True}
     return out
 
 
@@ -814,6 +882,7 @@ def _strategy_intelligence_payload() -> dict:
             out["regime_coverage"] = regime_coverage()
     except Exception:
         pass
+    # Champion model + active configs (E2c/E2b)
     try:
         if get_champion is not None:
             champ = get_champion()
@@ -1204,6 +1273,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(events)
         elif route == "/api/state":
             self._json(snapshot())
+        elif route == "/api/wallets":
+            self._json(_wallets_list_payload())
+        elif route.startswith("/api/wallets/"):
+            addr = route[len("/api/wallets/"):]
+            addr = unquote(addr).strip()
+            if not _valid_solana_address(addr):
+                self._json({"ok": False, "msg": "nieprawidłowy adres Solana (base58, 32–44 znaki)"}, 400)
+                return
+            self._json(_wallet_detail_payload(addr))
         else:
             self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
 
@@ -1722,8 +1800,13 @@ textarea:focus{outline:none;border-color:var(--accent)}
 </main>
 <main class="view" id="view-cp">
   <section>
-    <h2>Copy trading — sygnały portfeli</h2>
-    <div class="soon"><strong>Wkrótce (Faza B)</strong>Najpierw trzeba dodać trwałą bazę (baseline) migawek portfela, żeby pierwszy odczyt nie tworzył fałszywych sygnałów kupna.</div>
+    <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
+    <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
+    <div class="sc"><table id="copy_signals_table">
+      <thead><tr><th>Czas</th><th>Portfel</th><th>Token</th><th>Akcja</th><th>Decyzja</th><th>Powód</th></tr></thead>
+      <tbody id="copy_signals_rows"></tbody>
+    </table></div>
+    <div id="copy_consensus" class="hint"></div>
   </section>
 </main>
 <main class="view" id="view-sr">

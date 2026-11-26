@@ -2007,13 +2007,52 @@ class Engine:
                 current = tracker.fetch(addr)
             except Exception:
                 continue
-            prev_row = self._copy_prev.get(addr)
             if current is None:
                 continue
+            # Phase C1: load persisted baseline instead of in-memory only.
+            prev_row = None
+            baseline_ts = None
             try:
-                signals = self._copy_trader.check_wallet(current, prev_row)
+                from ml.ml_base.wallet import latest_wallet_snapshot
+                prow = latest_wallet_snapshot(addr)
+                if isinstance(prow, dict):
+                    age = None
+                    try:
+                        age = time.time() - float(prow.get("ts") or 0)
+                    except (TypeError, ValueError):
+                        age = None
+                    # Convert persisted row to a dict usable by detect_copy_signals.
+                    holdings = []
+                    try:
+                        import json as _json
+                        raw = prow.get("holdings_json")
+                        if isinstance(raw, str):
+                            holdings = _json.loads(raw)
+                        elif isinstance(raw, list):
+                            holdings = raw
+                    except Exception:
+                        holdings = []
+                    prev_row = {
+                        "address": addr,
+                        "holdings": holdings if isinstance(holdings, list) else [],
+                        "tx_count_24h": prow.get("tx_count_24h"),
+                        "timestamp": prow.get("ts"),
+                        "baseline_ts": prow.get("baseline_ts") or prow.get("ts"),
+                    }
+                    baseline_ts = prev_row.get("baseline_ts")
             except Exception:
-                continue
+                prev_row = self._copy_prev.get(addr)
+            # Stale baseline handling is inside detect_copy_signals.
+            try:
+                signals = self._copy_trader.check_wallet(
+                    current, prev_row, baseline_ts=baseline_ts)
+            except Exception:
+                signals = []
+            # Persist current snapshot as the new baseline (additive).
+            try:
+                tracker.record(current)
+            except Exception:
+                pass
             self._copy_prev[addr] = current
             if signals:
                 log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")

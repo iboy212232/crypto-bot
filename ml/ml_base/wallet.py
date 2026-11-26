@@ -68,6 +68,7 @@ except ImportError:  # pragma: no cover - gmgn is optional
 WALLET_VERSION = 1
 
 WALLET_TABLE = "wallet_snapshots"
+WALLET_BASELINES_TABLE = "wallet_baselines"
 
 # Known data sources
 SOURCE_WALLET = "wallet"
@@ -663,6 +664,32 @@ def _ensure_wallet_table(con):
     """)
 
 
+def _ensure_wallet_baseline_table(con):
+    con.executescript(f"""
+    CREATE TABLE IF NOT EXISTS {WALLET_BASELINES_TABLE} (
+        baseline_id TEXT PRIMARY KEY,
+        address TEXT NOT NULL,
+        chain TEXT NOT NULL DEFAULT 'solana',
+        baseline_ts REAL NOT NULL,
+        holdings_json TEXT,
+        source TEXT,
+        max_age_sec REAL,
+        created_at REAL NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS idx_wallet_baseline_address
+        ON {WALLET_BASELINES_TABLE}(address);
+    CREATE INDEX IF NOT EXISTS idx_wallet_baseline_ts
+        ON {WALLET_BASELINES_TABLE}(baseline_ts);
+    """)
+    # Additive migration: baseline_ts column on wallet_snapshots (if missing).
+    try:
+        cols = {r[1] for r in con.execute(
+            f"PRAGMA table_info({WALLET_TABLE})").fetchall()}
+        if "baseline_ts" not in cols:
+            con.execute(f"ALTER TABLE {WALLET_TABLE} ADD COLUMN baseline_ts REAL")
+            con.commit()
+    except Exception:
+        pass
 def record_wallet_snapshot(intel: WalletIntel | dict,
                            db_path=DEFAULT_DB) -> str:
     """Persist a WalletIntel snapshot.  Returns snapshot_id.
@@ -797,6 +824,115 @@ def wallet_summary(db_path=DEFAULT_DB, period: Optional[float] = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Per-wallet baseline helpers (Phase C1)
+# ---------------------------------------------------------------------------
+
+
+def record_wallet_baseline(address: str, holdings: Any = None,
+                          baseline_ts: Optional[float] = None,
+                          source: Optional[str] = None,
+                          chain: str = "solana",
+                          max_age_sec: Optional[float] = None,
+                          db_path=DEFAULT_DB) -> str:
+    """Persist a per-wallet baseline snapshot. Additive only."""
+    if not address or not str(address).strip():
+        raise ValueError("address is required")
+    now = time.time()
+    ts = float(baseline_ts) if baseline_ts is not None else now
+    bid = str(uuid.uuid4())
+    con = connect(db_path)
+    try:
+        _ensure_wallet_baseline_table(con)
+        con.execute(
+            f"""INSERT INTO {WALLET_BASELINES_TABLE}
+               (baseline_id, address, chain, baseline_ts, holdings_json, source,
+                max_age_sec, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                bid,
+                str(address),
+                str(chain),
+                ts,
+                None if holdings is None else json.dumps(list(holdings), default=str),
+                source,
+                _to_float(max_age_sec),
+                now,
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return bid
+
+
+save_wallet_baseline = record_wallet_baseline
+
+
+def latest_wallet_baseline(address: str, db_path=DEFAULT_DB) -> Optional[dict]:
+    """Return the most recent persisted baseline for *address* (or None)."""
+    if not address:
+        return None
+    con = connect(db_path)
+    try:
+        _ensure_wallet_baseline_table(con)
+        row = con.execute(
+            f"""SELECT * FROM {WALLET_BASELINES_TABLE}
+                WHERE address=? ORDER BY baseline_ts DESC, created_at DESC LIMIT 1""",
+            (str(address),),
+        ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        # decode holdings
+        try:
+            out["holdings"] = _json_list(out.get("holdings_json"))
+        except Exception:
+            out["holdings"] = []
+        return out
+    finally:
+        con.close()
+
+
+load_wallet_baseline = latest_wallet_baseline
+
+
+def wallet_baseline_age(address: str, now: Optional[float] = None,
+                       db_path=DEFAULT_DB) -> Optional[float]:
+    base = latest_wallet_baseline(address, db_path=db_path)
+    if not base or base.get("baseline_ts") is None:
+        return None
+    n = time.time() if now is None else float(now)
+    try:
+        return max(0.0, n - float(base["baseline_ts"]))
+    except (TypeError, ValueError):
+        return None
+
+
+def is_baseline_fresh(address: str, max_age_sec: float = 300.0,
+                     now: Optional[float] = None,
+                     db_path=DEFAULT_DB) -> bool:
+    age = wallet_baseline_age(address, now=now, db_path=db_path)
+    if age is None:
+        return False
+    try:
+        return age <= float(max_age_sec)
+    except (TypeError, ValueError):
+        return False
+
+
+def _json_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    if not value:
+        return []
+    try:
+        result = json.loads(value)
+        return result if isinstance(result, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+# ---------------------------------------------------------------------------
 # OOP-style wrapper
 # ---------------------------------------------------------------------------
 
@@ -872,4 +1008,11 @@ __all__ = [
     "WalletTracker",
     "WalletIntelTracker",
     "WalletTrackerAlias",
+    "WALLET_BASELINES_TABLE",
+    "record_wallet_baseline",
+    "save_wallet_baseline",
+    "latest_wallet_baseline",
+    "load_wallet_baseline",
+    "wallet_baseline_age",
+    "is_baseline_fresh",
 ]
