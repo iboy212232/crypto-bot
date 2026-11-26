@@ -199,6 +199,7 @@ except ImportError:
 # COPY_TICK_SEC      - co ile sekund sprawdzać obserwowane portfele pod kątem sygnałów kopiowania
 # COPY_CONFIDENCE_MIN - próg pewności sygnału dla auto-copy (low/medium/high, domyślnie low)
 COPY_TICK_SEC = float(os.getenv("COPY_TICK_SEC", "60"))
+COPY_WALLET_BATCH_SIZE = int(os.getenv("COPY_WALLET_BATCH_SIZE", "10"))
 COPY_CONFIDENCE_MIN = os.getenv("COPY_CONFIDENCE_MIN", "low").strip().lower()
 if COPY_CONFIDENCE_MIN not in ("unknown", "low", "medium", "high"):
     COPY_CONFIDENCE_MIN = "low"
@@ -833,6 +834,7 @@ class Engine:
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_prev = {}
         self._copy_last_fx = 0.0
+        self._copy_wallet_offset = 0
         if persist:
             self._load()
 
@@ -2002,7 +2004,17 @@ class Engine:
             return
         if not addresses:
             return
-        for addr in addresses:
+        # Bounded polling (Phase D2): do not hammer providers for large watchlists.
+        # Process a rotating slice each tick; the rest follows in later cycles.
+        bs = max(1, int(COPY_WALLET_BATCH_SIZE))
+        if len(addresses) > bs:
+            start = self._copy_wallet_offset % len(addresses)
+            rotated = addresses[start:] + addresses[:start]
+            batch = rotated[:bs]
+            self._copy_wallet_offset = (start + bs) % len(addresses)
+        else:
+            batch = addresses
+        for addr in batch:
             try:
                 current = tracker.fetch(addr)
             except Exception:

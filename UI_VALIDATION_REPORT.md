@@ -45,7 +45,7 @@ Phase D (provider health, detail pages, performance, paper validation) on branch
 
 ## Roadmap section 15 checklist (pass/fail)
 - Provider health per capability: PASS (structure + tests).
-- No rate-limit storm under large watchlist: NOT VERIFIED (no 50+ wallet simulation run).
+- No rate-limit storm under large watchlist: PARTIALLY VERIFIED (rotating batch size `COPY_WALLET_BATCH_SIZE`, default 10, implemented in `copy_tick`; no 50+ wallet simulation run).
 - Token/position/trade history pages use persisted data: PASS (endpoints return persisted data).
 - Unknown values remain unknown: PASS (fees/slippage/security unknown preserved).
 - UI validation report exists: PASS.
