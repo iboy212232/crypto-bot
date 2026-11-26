@@ -27,10 +27,8 @@ cryptobot/
 │   └── setup.py            # kreator .env (tryb, RPC, portfel)
 ├── docs/
 │   ├── ANALYTICS.md        # Stages 9–14, ML, on-chain
-│   ├── STAGE_7_REPORT.md
-│   ├── STAGE_8_REPORT.md
-│   ├── reports/            # raporty etapów i audytu
-│   └── superpowers/        # plany i specyfikacje wdrożeń
+│   ├── reports/            # aktualne raporty audytu i etapów
+│   └── archive/            # historyczne plany/specyfikacje/raporty
 ├── .env.example            # wszystkie zmienne środowiskowe
 ├── docker-compose.yml      # bot + PostgreSQL + panel
 ├── casaos-compose.yml      # wariant CasaOS

@@ -73,6 +73,20 @@ except Exception:  # pragma: no cover - ml niedostępne
     wallet_summary = latest_wallet_snapshot = None
     _HAVE_ONCHAIN = False
 
+try:  # pragma: no cover - zależne od ml/
+    from ml.ml_base.market_regime import latest_regime_snapshot, regime_summary
+    from ml.ml_base.adaptive_strategy import get_latest_recommendation, is_kill_switch_active
+    from ml.ml_base.store import list_strategy_manifests, rejections_summary, regime_coverage
+    from ml.ml_base.model_registry import get_champion, list_models
+    from ml.ml_base.parameter_optimizer import get_active_config
+    _HAVE_STRATEGY_INTEL = True
+except Exception:  # pragma: no cover - ml niedostępne
+    latest_regime_snapshot = regime_summary = None
+    get_latest_recommendation = is_kill_switch_active = None
+    list_strategy_manifests = rejections_summary = regime_coverage = None
+    get_champion = list_models = get_active_config = None
+    _HAVE_STRATEGY_INTEL = False
+
 try:
     from ml.ml_base.copy_trading import (
         CopyWatchlist, LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
@@ -292,6 +306,7 @@ def snapshot():
     wallet = _wallet_payload()
     watched_wallets = _watchlist_payload()
     copy_trading = _copy_trading_payload()
+    strategy_intelligence = _strategy_intelligence_payload()
 
     return dict(
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
@@ -305,6 +320,7 @@ def snapshot():
         configured=configured, config=config,
         wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
         copy_trading=copy_trading,
+        strategy_intelligence=strategy_intelligence,
     )
 
 
@@ -389,6 +405,89 @@ def _copy_trading_payload() -> dict:
         }
     except Exception:  # pragma: no cover - must not break the panel
         return {"available": False}
+
+
+def _strategy_intelligence_payload() -> dict:
+    """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
+    if not _HAVE_STRATEGY_INTEL:
+        return {"available": False}
+    out = {"available": True}
+    try:
+        if regime_summary is not None:
+            out["regime_summary"] = regime_summary()
+        if latest_regime_snapshot is not None:
+            out["latest_regime"] = latest_regime_snapshot()
+    except Exception:
+        pass
+    try:
+        if get_latest_recommendation is not None:
+            rec = get_latest_recommendation()
+            if rec is not None:
+                out["latest_recommendation"] = {
+                    "status": rec.get("status"),
+                    "regime": rec.get("regime"),
+                    "mode": rec.get("mode"),
+                    "ranking": rec.get("recommended_ranking") or rec.get("ranking"),
+                    "baseline_ranking": rec.get("baseline_ranking"),
+                    "rationale": rec.get("rationale"),
+                    "allocation": rec.get("allocation"),
+                    "input_stats": rec.get("input_stats"),
+                    "cooldown_active": rec.get("cooldown_active"),
+                    "kill_switch": rec.get("kill_switch"),
+                    "timestamp": rec.get("timestamp"),
+                }
+    except Exception:
+        pass
+    try:
+        if is_kill_switch_active is not None:
+            out["kill_switch"] = bool(is_kill_switch_active())
+    except Exception:
+        pass
+    try:
+        if list_strategy_manifests is not None:
+            manifests = list_strategy_manifests()
+            out["manifests"] = [
+                {"strategy_id": m.get("strategy_id"), "version": m.get("version"),
+                 "status": m.get("status")} for m in manifests
+            ]
+    except Exception:
+        pass
+    try:
+        if rejections_summary is not None:
+            out["rejections"] = rejections_summary()
+    except Exception:
+        pass
+    try:
+        if regime_coverage is not None:
+            out["regime_coverage"] = regime_coverage()
+    except Exception:
+        pass
+    # Champion model + active configs (E2c/E2b)
+    try:
+        if get_champion is not None:
+            champ = get_champion()
+            if champ is not None:
+                out["champion_model"] = {
+                    "model_id": champ.get("model_id"),
+                    "version": champ.get("version"),
+                    "family": champ.get("family"),
+                    "promoted_at": champ.get("promoted_at"),
+                }
+    except Exception:
+        pass
+    try:
+        if get_active_config is not None and list_strategy_manifests is not None:
+            configs = {}
+            for m in (list_strategy_manifests() or []):
+                sid = m.get("strategy_id")
+                cfg = get_active_config(sid)
+                if cfg is not None:
+                    configs[sid] = cfg.get("params")
+            if configs:
+                out["active_configs"] = configs
+    except Exception:
+        pass
+    return out
 
 
 def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
@@ -1124,6 +1223,12 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
   </section>
 
   <section>
+    <h2>Inteligencja strategii (Etap C)</h2>
+    <div id="si_card" class="hint">brak danych</div>
+    <pre id="strategy_intelligence" style="max-height:260px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word"></pre>
+  </section>
+
+  <section>
     <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
     <pre id="logs"></pre>
   </section>
@@ -1542,6 +1647,22 @@ function render(s) {
       ['Zaufanie nieznane', o.unknown_confidence_count === undefined ? '—' : o.unknown_confidence_count],
     ];
     onchainRows.innerHTML = orows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join('');
+  }
+
+  // --- inteligencja strategii (Etap C) ---
+  const si = s.strategy_intelligence || {};
+  const siBox = $('si_card');
+  const siPre = $('strategy_intelligence');
+  if (!si.available) {
+    siBox.textContent = 'moduł inteligencji strategii niedostępny';
+    siBox.className = 'hint neg';
+    if (siPre) siPre.textContent = '';
+  } else {
+    siBox.textContent = 'reżim: ' + (si.latest_regime && si.latest_regime.regime ? si.latest_regime.regime : 'brak') +
+      ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
+      ' · manifesty: ' + (si.manifests ? si.manifests.length : 0);
+    siBox.className = 'hint pos';
+    if (siPre) siPre.textContent = JSON.stringify(si, null, 2);
   }
 
   const logs = s.logs.join("\n");

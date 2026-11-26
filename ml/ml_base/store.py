@@ -442,6 +442,154 @@ def rejections_summary(db_path=DEFAULT_DB, period: int | None = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Stage 1 (Etap 1): Strategy Contract — manifests & signals
+# ---------------------------------------------------------------------------
+
+def record_strategy_manifest(manifest, db_path=DEFAULT_DB):
+    """Persist a StrategyManifest (versioned). Returns manifest row id."""
+    if hasattr(manifest, "to_dict"):
+        d = manifest.to_dict()
+    else:
+        d = dict(manifest or {})
+    import uuid, time
+    manifest_id = str(uuid.uuid4())
+    now = time.time()
+    con = connect(db_path)
+    try:
+        con.execute(
+            """INSERT INTO strategy_manifests
+               (manifest_id, strategy_id, version, status, manifest_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (manifest_id, str(d.get("strategy_id")), int(d.get("version", 1) or 1),
+             str(d.get("status", "active")), json.dumps(d, default=str), now, now),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return manifest_id
+
+
+def get_strategy_manifest(strategy_id, version=None, db_path=DEFAULT_DB):
+    con = connect(db_path)
+    try:
+        if version is None:
+            row = con.execute(
+                "SELECT * FROM strategy_manifests WHERE strategy_id=? ORDER BY version DESC, created_at DESC LIMIT 1",
+                (str(strategy_id),),
+            ).fetchone()
+        else:
+            row = con.execute(
+                "SELECT * FROM strategy_manifests WHERE strategy_id=? AND version=? LIMIT 1",
+                (str(strategy_id), int(version)),
+            ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        try:
+            out["manifest"] = json.loads(out.get("manifest_json") or "{}")
+        except Exception:
+            out["manifest"] = {}
+        return out
+    finally:
+        con.close()
+
+
+def list_strategy_manifests(db_path=DEFAULT_DB, status=None):
+    con = connect(db_path)
+    try:
+        if status is None:
+            rows = con.execute(
+                "SELECT * FROM strategy_manifests ORDER BY strategy_id, version"
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM strategy_manifests WHERE status=? ORDER BY strategy_id, version",
+                (str(status),),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["manifest"] = json.loads(d.get("manifest_json") or "{}")
+            except Exception:
+                d["manifest"] = {}
+            out.append(d)
+        return out
+    finally:
+        con.close()
+
+
+def record_strategy_signal(signal, db_path=DEFAULT_DB):
+    """Persist a StrategySignal. Returns signal_id."""
+    if hasattr(signal, "to_dict"):
+        d = signal.to_dict()
+    else:
+        d = dict(signal or {})
+    import uuid, time
+    signal_id = str(uuid.uuid4())
+    now = time.time()
+    ts = d.get("timestamp", now)
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        ts = now
+    con = connect(db_path)
+    try:
+        con.execute(
+            """INSERT INTO strategy_signals
+               (signal_id, strategy_id, version, asset, mint, pool, direction,
+                timestamp, expires_at, confidence, reasons_json, reason_codes_json,
+                entry_levels_json, exit_levels_json, recommended_risk, snapshot_id,
+                metadata_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (signal_id, str(d.get("strategy_id")), int(d.get("version", 1) or 1),
+             d.get("asset"), d.get("mint"), d.get("pool"),
+             str(d.get("direction", "NO_SIGNAL")), ts,
+             None if d.get("expires_at") is None else float(d.get("expires_at")),
+             None if d.get("confidence") is None else float(d.get("confidence")),
+             json.dumps(d.get("reasons") or []),
+             json.dumps(d.get("reason_codes") or []),
+             json.dumps(d.get("entry_levels") or {}, default=str),
+             json.dumps(d.get("exit_levels") or {}, default=str),
+             None if d.get("recommended_risk") is None else float(d.get("recommended_risk")),
+             d.get("snapshot_id"),
+             json.dumps(d.get("metadata") or {}, default=str), now),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return signal_id
+
+
+def list_strategy_signals(db_path=DEFAULT_DB, strategy_id=None, limit=100):
+    con = connect(db_path)
+    try:
+        if strategy_id is None:
+            rows = con.execute(
+                "SELECT * FROM strategy_signals ORDER BY timestamp DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM strategy_signals WHERE strategy_id=? ORDER BY timestamp DESC LIMIT ?",
+                (str(strategy_id), int(limit)),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            for key in ("reasons_json", "reason_codes_json", "entry_levels_json",
+                        "exit_levels_json", "metadata_json"):
+                try:
+                    d[key] = json.loads(d.get(key) or ("[]" if key.endswith("reasons_json") or key.endswith("reason_codes_json") else "{}"))
+                except Exception:
+                    pass
+            out.append(d)
+        return out
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------------------
 # Stage 4: Strategy Performance by Regime (reporting only, delegates to module)
 # ---------------------------------------------------------------------------
 def _sp():

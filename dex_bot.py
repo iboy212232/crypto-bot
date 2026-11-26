@@ -77,7 +77,10 @@ DS_API_KEY = os.getenv("DEXSCREENER_API_KEY", "").strip()
 RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
 RUGCHECK_API_KEY = os.getenv("RUGCHECK_API_KEY", "").strip()
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
-PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
 
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
@@ -146,17 +149,28 @@ try:
     from ml.ml_base.features import features_from_pool
     from ml.ml_base.store import (
         label_outcome, record_decision, record_entry_audit, record_exit_audit,
-        record_rejection,
+        record_rejection, record_strategy_manifest, record_strategy_signal,
     )
     from ml.ml_base.market_regime import regime_snapshot_for_audit
+    from ml.ml_base.strategy_contract import (
+        load_default_manifests, get_manifest, manifest_version,
+        StrategySignal, SignalDirection,
+    )
 except ImportError as e:  # ML capture is optional; it never gates trading.
     pool_condition = features_from_pool = record_decision = None
     label_outcome = record_entry_audit = record_exit_audit = None
     record_rejection = None
+    record_strategy_manifest = record_strategy_signal = None
     regime_snapshot_for_audit = None
+    load_default_manifests = get_manifest = manifest_version = None
+    StrategySignal = SignalDirection = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
+    try:
+        load_default_manifests(register=True)
+    except Exception:
+        pass
 
 try:
     from ml.ml_base.rejection_observer import (
@@ -1023,19 +1037,74 @@ class Engine:
         return min(mult, MAX_RISK_MULT)
 
     def _adaptive_allowed_arms(self):
-        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie)."""
+        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie).
+
+        Status WAIT -> pusty zbiór (brak wejść). Ranking pusty -> WAIT (jeśli
+        PAPER_ADAPTIVE_WAIT), inaczej wszystkie ramiona.
+        """
         if not PAPER_ADAPTIVE_MODE:
             return set(ARMS)
         try:
             from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
             profile = get_active_adaptive_profile()
-            if profile and profile.get("ranking"):
-                allowed = set(profile["ranking"]) & set(ARMS)
-                if allowed:
-                    return allowed
+            if profile is not None:
+                status = str(profile.get("status", "")).upper()
+                if status == "WAIT" and PAPER_ADAPTIVE_WAIT:
+                    return set()
+                ranking = profile.get("ranking") or profile.get("recommended_ranking") or []
+                if ranking:
+                    allowed = set(ranking) & set(ARMS)
+                    # limit liczby aktywnych ramion
+                    max_arms = None
+                    if PAPER_ADAPTIVE_MAX_ARMS:
+                        try:
+                            max_arms = int(PAPER_ADAPTIVE_MAX_ARMS)
+                        except ValueError:
+                            max_arms = None
+                    meta = profile.get("evidence") or {}
+                    if max_arms is None and isinstance(meta, dict):
+                        ma = meta.get("max_strategies")
+                        if ma is not None:
+                            try:
+                                max_arms = int(ma)
+                            except (TypeError, ValueError):
+                                max_arms = None
+                    if max_arms is not None and max_arms > 0 and len(allowed) > max_arms:
+                        # zachowaj kolejność rankingu
+                        ordered = [a for a in ranking if a in allowed]
+                        allowed = set(ordered[:max_arms])
+                    if allowed:
+                        return allowed
+                    if PAPER_ADAPTIVE_WAIT:
+                        return set()
         except Exception as e:
             log.debug(f"adaptive profile unavailable: {e}")
         return set(ARMS)
+
+    def _adaptive_allocation_for_arm(self, arm):
+        """Zwraca mnożnik alokacji dla ramienia (1.0 jeśli brak profilu/alokacji)."""
+        if not (PAPER_ADAPTIVE_MODE and PAPER_ADAPTIVE_ALLOCATION):
+            return 1.0
+        try:
+            from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
+            profile = get_active_adaptive_profile()
+            if profile:
+                alloc = None
+                ev = profile.get("evidence") or {}
+                if isinstance(ev, dict):
+                    alloc = ev.get("allocation")
+                if not alloc:
+                    alloc = profile.get("allocation")
+                if isinstance(alloc, dict) and arm in alloc:
+                    # normalize: allocation is a weight 0..1; scale relative to equal share
+                    n = max(1, len(alloc))
+                    equal = 1.0 / n
+                    w = float(alloc[arm])
+                    if equal > 0:
+                        return max(0.1, min(3.0, w / equal))
+        except Exception as e:
+            log.debug(f"adaptive allocation unavailable: {e}")
+        return 1.0
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
@@ -1062,8 +1131,9 @@ class Engine:
                     self.done.add(key)
                     continue
             risk_mult = self._risk_mult(arm, c, p)
-            usd = min(TRADE_USD * risk_mult, MAX_POSITION_USD)
-            sol_target = min(TRADE_SOL * risk_mult, TRADE_SOL * MAX_RISK_MULT)
+            alloc_mult = self._adaptive_allocation_for_arm(arm)
+            usd = min(TRADE_USD * risk_mult * alloc_mult, MAX_POSITION_USD)
+            sol_target = min(TRADE_SOL * risk_mult * alloc_mult, TRADE_SOL * MAX_RISK_MULT)
             slip = BASE_SLIP + 2 * usd / p["liq"]
             if not (slip * 100 <= MAX_ENTRY_SLIPPAGE_PCT):
                 log.info(
@@ -1130,8 +1200,12 @@ class Engine:
             )
             if record_entry_audit and pool_condition:
                 try:
+                    _mv = manifest_version(pos["arm"]) if manifest_version else None
+                    _manifest = get_manifest(pos["arm"]) if get_manifest else None
                     record_entry_audit(pos["decision_id"], {
                         "strategy": pos["arm"],
+                        "strategy_version": _mv,
+                        "strategy_manifest_id": (_manifest.strategy_id if _manifest is not None else pos["arm"]),
                         "pool_condition": pool_condition(features),
                         "market_regime": (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
                                           if regime_snapshot_for_audit else None),
@@ -1142,6 +1216,34 @@ class Engine:
                         "liquidity_usd": features.get("liquidity_usd"),
                         "signal_features": features,
                     })
+                    if record_strategy_manifest and _manifest is not None:
+                        try:
+                            record_strategy_manifest(_manifest)
+                        except Exception:
+                            pass
+                    if record_strategy_signal and StrategySignal is not None:
+                        try:
+                            _sig = StrategySignal(
+                                strategy_id=pos["arm"],
+                                version=_mv if _mv is not None else 1,
+                                asset=pos["pool"],
+                                mint=pos["mint"],
+                                pool=pos["pool"],
+                                direction=SignalDirection.BUY,
+                                timestamp=self.now(),
+                                confidence=None,
+                                reasons=["entry_signal"],
+                                entry_levels={"price": pos.get("entry"), "ref": pos.get("ref")},
+                                exit_levels={"tp": ARMS[pos["arm"]].get("tp"),
+                                             "sl": ARMS[pos["arm"]].get("sl"),
+                                             "trail": ARMS[pos["arm"]].get("trail")},
+                                recommended_risk=pos.get("risk"),
+                                snapshot_id=None,
+                                metadata={"decision_id": pos.get("decision_id")},
+                            )
+                            record_strategy_signal(_sig)
+                        except Exception:
+                            pass
                 except Exception as e:
                     log.warning(f"paper entry autopsy not recorded for {pos.get('name')}: {e}")
             try:
@@ -1763,7 +1865,8 @@ def main():
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
-    next_scan = next_tick = next_report = next_live = next_copy = 0.0
+    ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
+    next_scan = next_tick = next_report = next_live = next_copy = next_adaptive = 0.0
     while True:
         try:
             t = time.time()
@@ -1782,6 +1885,18 @@ def main():
             if t >= next_report:
                 eng.report()
                 next_report = t + REPORT_SEC
+            if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
+                try:
+                    from ml.ml_base.adaptive_strategy import compute_adaptive_ranking
+                    from ml.ml_base.market_regime import classify_regime
+                    md = _fetch_sol_market_data()
+                    regime = classify_regime(md) if md else None
+                    mode = "PAPER_ADVISORY" if PAPER_ADAPTIVE_MODE else "OBSERVE_ONLY"
+                    rec = compute_adaptive_ranking(regime=regime, mode=mode)
+                    log.info(f"[adaptive] status={rec.get('status')} regime={rec.get('regime')} ranking={rec.get('recommended_ranking') or rec.get('ranking')}")
+                except Exception as e:
+                    log.debug(f"adaptive ranking update failed: {e}")
+                next_adaptive = t + ADAPTIVE_SEC
         except Exception:
             log.exception("Błąd w pętli")
         time.sleep(min(1.0, TICK_SEC))

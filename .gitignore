@@ -1,6 +1,7 @@
 # sekrety
 .env
-.env.bak*
+.env.*
+!.env.example
 *.json.key
 *keypair*.json
 id.json

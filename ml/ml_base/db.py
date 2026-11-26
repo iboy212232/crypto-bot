@@ -262,6 +262,15 @@ CREATE TABLE IF NOT EXISTS memory_outbox (
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS adaptive_switches (
+  switch_id TEXT PRIMARY KEY,
+  ts REAL NOT NULL,
+  from_ranking TEXT,
+  to_ranking TEXT,
+  reason TEXT,
+  created_at REAL NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_as_ts ON adaptive_switches(ts);
 CREATE TABLE IF NOT EXISTS adaptive_profiles (
   profile_id TEXT PRIMARY KEY,
   created_at REAL NOT NULL,
@@ -273,6 +282,39 @@ CREATE TABLE IF NOT EXISTS adaptive_profiles (
   rolled_back_at REAL,
   rollback_reason TEXT
 );
+CREATE TABLE IF NOT EXISTS strategy_manifests (
+  manifest_id TEXT PRIMARY KEY,
+  strategy_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  manifest_json TEXT NOT NULL,
+  created_at REAL NOT NULL DEFAULT (unixepoch()),
+  updated_at REAL NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_sm_strategy ON strategy_manifests(strategy_id);
+CREATE INDEX IF NOT EXISTS idx_sm_version ON strategy_manifests(strategy_id, version);
+CREATE TABLE IF NOT EXISTS strategy_signals (
+  signal_id TEXT PRIMARY KEY,
+  strategy_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  asset TEXT,
+  mint TEXT,
+  pool TEXT,
+  direction TEXT NOT NULL,
+  timestamp REAL NOT NULL,
+  expires_at REAL,
+  confidence REAL,
+  reasons_json TEXT,
+  reason_codes_json TEXT,
+  entry_levels_json TEXT,
+  exit_levels_json TEXT,
+  recommended_risk REAL,
+  snapshot_id TEXT,
+  metadata_json TEXT,
+  created_at REAL NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_ss_strategy ON strategy_signals(strategy_id);
+CREATE INDEX IF NOT EXISTS idx_ss_timestamp ON strategy_signals(timestamp);
 """
 
 _POSTGRES_SCHEMA = _SQLITE_SCHEMA.replace("unixepoch()", "EXTRACT(EPOCH FROM NOW())")
