@@ -682,8 +682,10 @@ def _wallets_list_payload() -> dict:
             "note": row.get("note"),
             "status": status,
             "last_poll_age_sec": last_poll_age,
+            "last_poll_age": last_poll_age,
             "baseline_age_sec": baseline_age,
             "holdings_count": len(holdings),
+            "holdings": len(holdings),
             "pnl_24h_usd": (latest.get("pnl_24h_usd") if isinstance(latest, dict) else None),
             "confidence": (latest.get("confidence") if isinstance(latest, dict) else None),
         })
@@ -791,8 +793,12 @@ def _copy_trading_payload() -> dict:
         return {"available": False}
 
 
-def _provider_health_payload(rpc_health: dict) -> dict:
+def _provider_health_payload(rpc_health: dict = None) -> dict:
     """Provider health panel (C4): RPC, market data, wallet data."""
+    if rpc_health is None:
+        rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
+            "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
+        }
     out = {"rpc": rpc_health, "market_data": {}, "wallet_data": {}}
     try:
         if _HAVE_ONCHAIN and onchain_summary is not None:
@@ -2234,6 +2240,26 @@ function render(s) {
       action: 'remove', address: button.dataset.address
     });
   });
+
+  // --- copy trading (paper) ---
+  const copy = s.copy_trading || {};
+  const copyRows = copy.signals || [];
+  if ($('copy_signals_rows')) {
+    $('copy_signals_rows').innerHTML = copyRows.length ? copyRows.map(sig => `<tr>
+      <td>${esc(sig.ts ? new Date(sig.ts * 1000).toLocaleTimeString() : '—')}</td>
+      <td class="mono">${esc((sig.address || '').slice(0, 8))}</td>
+      <td class="mono">${esc(sig.token || '—')}</td>
+      <td>${esc(sig.action || '—')}</td>
+      <td>${esc(sig.decision || 'advisory')}</td>
+      <td>${esc(sig.reason || sig.copy_result || '—')}</td>
+    </tr>`).join('') : empty(6, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
+  }
+  if ($('copy_consensus')) {
+    const c = copy.consensus || [];
+    $('copy_consensus').textContent = c.length
+      ? 'Konsensus: ' + c.map(x => `${x.token} (${x.count} portfeli)`).join(', ')
+      : 'Brak konsensusu';
+  }
 
   const w = s.wallet || {};
   const walletBox = $('wallet_card');

@@ -551,6 +551,7 @@ def normalize_wallet_intel(address: str, raws: list[dict],
 
     confidence = _confidence_from_sources(sources, missing_core)
     merged["confidence"] = confidence
+    merged["stale"] = (not sources) or confidence == CONFIDENCE_UNKNOWN
     merged["sources"] = sources
     merged["provider"] = provider or SOURCE_WALLET
     merged["timestamp"] = merged.get("timestamp") or time.time()

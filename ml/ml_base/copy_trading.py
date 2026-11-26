@@ -268,8 +268,11 @@ def detect_copy_signals(current: WalletIntel | dict,
                         watchlist: Optional[CopyWatchlist] = None,
                         baseline_ts: Optional[float] = None,
                         max_baseline_age_sec: Optional[float] = 300.0,
+                        max_age_sec: Optional[float] = None,
+                        max_age: Optional[float] = None,
                         now: Optional[float] = None,
                         db_path=DEFAULT_DB,
+                        **kwargs,
                         ) -> list[CopySignal]:
     """Detect copy signals by comparing two wallet snapshots.
 
@@ -281,6 +284,13 @@ def detect_copy_signals(current: WalletIntel | dict,
     Fail-closed: never raises, returns [] on bad input.
     """
     signals: list[CopySignal] = []
+    if max_age_sec is not None:
+        max_baseline_age_sec = max_age_sec
+    if max_age is not None:
+        max_baseline_age_sec = max_age
+    for key in ("max_baseline_age", "baseline_max_age", "max_baseline_age_sec"):
+        if key in kwargs and kwargs[key] is not None:
+            max_baseline_age_sec = kwargs[key]
     try:
         cur = current.to_dict() if isinstance(current, WalletIntel) \
             else dict(current or {})
@@ -609,14 +619,25 @@ class CopyTrader:
                      previous: Optional[WalletIntel | dict] = None,
                      baseline_ts: Optional[float] = None,
                      max_baseline_age_sec: Optional[float] = None,
+                     max_age_sec: Optional[float] = None,
+                     max_age: Optional[float] = None,
                      now: Optional[float] = None,
+                     **kwargs,
                      ) -> list[CopySignal]:
         """Run detection on one wallet snapshot pair; persist + optionally copy."""
+        if max_age_sec is not None:
+            max_baseline_age_sec = max_age_sec
+        if max_age is not None:
+            max_baseline_age_sec = max_age
+        for key in ("max_baseline_age", "baseline_max_age", "max_baseline_age_sec"):
+            if key in kwargs and kwargs[key] is not None:
+                max_baseline_age_sec = kwargs[key]
+        if max_baseline_age_sec is None:
+            max_baseline_age_sec = 300.0
         signals = detect_copy_signals(
             current, previous, watchlist=self.watchlist,
             baseline_ts=baseline_ts,
-            max_baseline_age_sec=(max_baseline_age_sec if max_baseline_age_sec is not None
-                                  else 300.0),
+            max_baseline_age_sec=max_baseline_age_sec,
             now=now, db_path=self.db_path)
         with self._lock:
             for sig in signals:
