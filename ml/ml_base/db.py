@@ -139,6 +139,13 @@ CREATE TABLE IF NOT EXISTS shadow_predictions (
   decision_id TEXT PRIMARY KEY,
   candidate_id TEXT NOT NULL,
   estimated_return_pct REAL NOT NULL,
+  model_id TEXT,
+  model_version TEXT,
+  schema_version INTEGER,
+  regime TEXT,
+  uncertainty REAL,
+  probability_positive REAL,
+  prediction_timestamp REAL,
   FOREIGN KEY(decision_id) REFERENCES decisions(decision_id)
 );
 CREATE TABLE IF NOT EXISTS learning_state (

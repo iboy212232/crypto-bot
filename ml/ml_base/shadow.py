@@ -46,15 +46,20 @@ def readiness(db_path=DEFAULT_DB):
 
 
 def on_paper_decision(decision_id: str, features: dict, db_path=DEFAULT_DB,
-                      model_dir=None):
+                      model_dir=None, regime=None):
     """Record a candidate estimate without granting it trading authority."""
     candidate = latest_candidate(model_dir or DEFAULT_MODEL_DIR)
     if candidate is None:
         return None
     path, candidate_id = candidate
-    result = predict_candidate(path, features)
+    result = predict_candidate(path, features, regime=regime)
     record_shadow_prediction(
-        decision_id, candidate_id, result["estimated_net_return_pct"], db_path
+        decision_id, candidate_id, result["estimated_net_return_pct"], db_path,
+        model_id=result.get("model_id"), model_version=result.get("model_version"),
+        schema_version=result.get("schema_version"), regime=result.get("regime"),
+        uncertainty=result.get("uncertainty"),
+        probability_positive=result.get("probability_positive"),
+        prediction_timestamp=result.get("prediction_timestamp"),
     )
     return result
 

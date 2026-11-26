@@ -1248,7 +1248,12 @@ class Engine:
                     log.warning(f"paper entry autopsy not recorded for {pos.get('name')}: {e}")
             try:
                 from ml.ml_base.shadow import on_paper_decision
-                on_paper_decision(pos["decision_id"], features)
+                _regime_snap = (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
+                                if regime_snapshot_for_audit else None)
+                _regime_label = None
+                if _regime_snap is not None:
+                    _regime_label = getattr(_regime_snap, "regime", None) or str(_regime_snap)
+                on_paper_decision(pos["decision_id"], features, regime=_regime_label)
             except Exception as e:
                 log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
