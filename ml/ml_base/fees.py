@@ -12,6 +12,22 @@ Persistence (additive): ``fee_analyses`` table in the ML SQLite database.
 All logic testable offline with fixtures.
 """
 
+# Spis treści (główne elementy):
+# - FeeAnalysis
+# - _risk_from_bps
+# - analyze_fees
+# - is_fee_acceptable
+# - fetch_fee_analysis
+# - safe_fee_analysis
+# - _ensure_fee_table
+# - record_fee_analysis
+# - get_fee_analysis
+# - latest_fee_analysis
+# - fee_summary
+# - _decode_row
+
+
+
 import json
 import time
 import uuid

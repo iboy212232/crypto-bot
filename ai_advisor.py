@@ -13,6 +13,22 @@ Zmienne środowiskowe:
   AI_FAIL_MODE       open (brak werdyktu = wpuszczamy) | closed (blokujemy)
   AI_MAX_INPUT_CHARS maks. znaków wejścia (przycinanie kontekstu, domyślnie 6000)
 """
+
+# Spis treści (główne elementy):
+# - enabled
+# - _get_executor
+# - _prune
+# - _post
+# - ask
+# - _parse
+# - _context
+# - _veto_call
+# - schedule
+# - allow
+# - confidence
+# - review_async
+
+
 import os, json, time, logging, threading
 from concurrent.futures import ThreadPoolExecutor
 

@@ -27,10 +27,8 @@ cryptobot/
 │   └── setup.py            # kreator .env (tryb, RPC, portfel)
 ├── docs/
 │   ├── ANALYTICS.md        # Stages 9–14, ML, on-chain
-│   ├── STAGE_7_REPORT.md
-│   ├── STAGE_8_REPORT.md
-│   ├── reports/            # raporty etapów i audytu
-│   └── superpowers/        # plany i specyfikacje wdrożeń
+│   ├── reports/            # aktualne raporty audytu i etapów
+│   └── archive/            # historyczne plany/specyfikacje/raporty
 ├── .env.example            # wszystkie zmienne środowiskowe
 ├── docker-compose.yml      # bot + PostgreSQL + panel
 ├── casaos-compose.yml      # wariant CasaOS
@@ -84,7 +82,7 @@ Kolejność pętli głównej:
 
 1. `scan()` — nowe pule trafiają do `self.watch`,
 2. `tick()` — odświeżenie danych, filtry, zarządzanie papierem, wejścia,
-3. `live_tick()` — szybkie wyjścia z prawdziwych pozycji,
+3. `live_tick()` — szybkie wyjścia z prawdziwych pozycji (także po halcie),
 4. `report()` — raport co `REPORT_SEC`,
 5. obserwator odrzuceń — pasywnie sprawdza odrzucone tokeny w tle.
 
@@ -104,6 +102,9 @@ Kolejność pętli głównej:
 - `_risk_mult()` — dynamiczny mnożnik ryzyka,
 - `_entries()` — otwieranie pozycji,
 - `_manage()` / `_manage_live()` — wyjścia,
+- `_live_risk_ok()` — bramka nowych realnych wejść (limity LIVE),
+- `_enforce_limits()` / `_hard_limit_breached()` — kill switch LIVE,
+- `_arm_stats()` — wspólne statystyki ramienia dla `champion()` i `report()`,
 - `reconcile()` — uzgadnianie stanu z rzeczywistym portfelem po restarcie.
 
 ### `memory.py`

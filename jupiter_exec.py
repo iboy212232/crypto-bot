@@ -20,6 +20,13 @@ Zmienne środowiskowe:
 
 Używaj OSOBNEGO portfela z małą kwotą. Klucza nie wpisuj w kod.
 """
+
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i zmienne środowiskowe
+# 2. Klasa Jupiter: wyceny, swap, potwierdzenia
+# 3. Odczyt sald i RPC (sol_balance, token_balance, slot)
+# 4. Jito bundles (opcjonalne)
 import os, json, base64, time, random, stat, logging
 import requests
 

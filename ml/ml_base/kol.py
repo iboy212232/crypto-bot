@@ -12,6 +12,22 @@ Persistence (additive): ``kol_signals`` table in the ML SQLite database.
 All logic testable offline with fixtures.
 """
 
+# Spis treści (główne elementy):
+# - KOLSignal
+# - _watch_labels
+# - detect_kol_signals
+# - _consensus_level
+# - kol_consensus
+# - _ensure_kol_table
+# - record_kol_signal
+# - get_kol_signal
+# - list_kol_signals
+# - kol_summary
+# - KOLTracker
+# - _to_float
+
+
+
 import json
 import sqlite3
 import time

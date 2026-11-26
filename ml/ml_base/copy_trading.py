@@ -9,6 +9,22 @@ Persistence (additive): copy_watchlist + copy_signals tables in the ML SQLite.
 All logic testable offline with fixtures.
 """
 
+# Spis treści (główne elementy):
+# - CopySignal
+# - _ensure_copy_tables
+# - CopyWatchlist
+# - detect_copy_signals
+# - _ui_amount
+# - record_copy_signal
+# - get_copy_signal
+# - list_copy_signals
+# - mark_copied
+# - copy_summary
+# - _to_float
+# - CopyTrader
+
+
+
 import json
 import sqlite3
 import threading
@@ -115,12 +131,20 @@ def _ensure_copy_tables(con):
         token TEXT,
         action TEXT NOT NULL,
         amount_usd REAL,
+        token_amount REAL,
         source_tx TEXT,
+        slot TEXT,
+        observed_price REAL,
         confidence TEXT NOT NULL DEFAULT 'low',
         label TEXT,
         ts REAL NOT NULL DEFAULT (unixepoch()),
         copied INTEGER NOT NULL DEFAULT 0,
         copy_result TEXT,
+        decision TEXT,
+        reason TEXT,
+        paper_trade_id TEXT,
+        baseline_status TEXT,
+        dedup_key TEXT,
         raw_json TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_copy_signals_address
@@ -130,6 +154,29 @@ def _ensure_copy_tables(con):
     CREATE INDEX IF NOT EXISTS idx_copy_signals_copied
         ON {COPY_SIGNALS_TABLE}(copied);
     """)
+    # Additive migration for databases created before new Phase C columns existed.
+    try:
+        cols = {r[1] for r in con.execute(
+            f"PRAGMA table_info({COPY_SIGNALS_TABLE})").fetchall()}
+        additions = {
+            "token_amount": "REAL",
+            "slot": "TEXT",
+            "observed_price": "REAL",
+            "decision": "TEXT",
+            "reason": "TEXT",
+            "paper_trade_id": "TEXT",
+            "baseline_status": "TEXT",
+            "dedup_key": "TEXT",
+        }
+        for col, typ in additions.items():
+            if col not in cols:
+                con.execute(f"ALTER TABLE {COPY_SIGNALS_TABLE} ADD COLUMN {col} {typ}")
+                con.commit()
+        # index for dedup
+        con.execute(f"CREATE INDEX IF NOT EXISTS idx_copy_signals_dedup ON {COPY_SIGNALS_TABLE}(dedup_key)")
+        con.commit()
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +265,14 @@ class CopyWatchlist:
 
 def detect_copy_signals(current: WalletIntel | dict,
                         previous: Optional[WalletIntel | dict] = None,
-                        watchlist: Optional[CopyWatchlist] = None
+                        watchlist: Optional[CopyWatchlist] = None,
+                        baseline_ts: Optional[float] = None,
+                        max_baseline_age_sec: Optional[float] = 300.0,
+                        max_age_sec: Optional[float] = None,
+                        max_age: Optional[float] = None,
+                        now: Optional[float] = None,
+                        db_path=DEFAULT_DB,
+                        **kwargs,
                         ) -> list[CopySignal]:
     """Detect copy signals by comparing two wallet snapshots.
 
@@ -230,6 +284,13 @@ def detect_copy_signals(current: WalletIntel | dict,
     Fail-closed: never raises, returns [] on bad input.
     """
     signals: list[CopySignal] = []
+    if max_age_sec is not None:
+        max_baseline_age_sec = max_age_sec
+    if max_age is not None:
+        max_baseline_age_sec = max_age
+    for key in ("max_baseline_age", "baseline_max_age", "max_baseline_age_sec"):
+        if key in kwargs and kwargs[key] is not None:
+            max_baseline_age_sec = kwargs[key]
     try:
         cur = current.to_dict() if isinstance(current, WalletIntel) \
             else dict(current or {})
@@ -248,13 +309,38 @@ def detect_copy_signals(current: WalletIntel | dict,
         if address not in watched:
             return []
 
+    # First observation: establish a baseline, never emit buy/sell signals.
+    if previous is None:
+        return []
+
     prev = {}
-    if previous is not None:
-        try:
-            prev = previous.to_dict() if isinstance(previous, WalletIntel) \
-                else dict(previous)
-        except Exception:  # pragma: no cover - defensive
-            prev = {}
+    try:
+        prev = previous.to_dict() if isinstance(previous, WalletIntel) \
+            else dict(previous or {})
+    except Exception:  # pragma: no cover - defensive
+        prev = {}
+
+    # Resolve baseline timestamp.
+    if baseline_ts is None and isinstance(prev, dict):
+        baseline_ts = prev.get("baseline_ts")
+    if baseline_ts is None and isinstance(prev, dict):
+        baseline_ts = prev.get("timestamp", prev.get("ts"))
+    if baseline_ts is None:
+        baseline_ts = time.time()
+
+    # Stale baseline -> no signals.
+    try:
+        nnow = time.time() if now is None else float(now)
+        if max_baseline_age_sec is not None:
+            if (nnow - float(baseline_ts)) > float(max_baseline_age_sec):
+                return []
+    except (TypeError, ValueError):
+        pass
+
+    # A missing holdings list means the provider did not return usable data.
+    # Never infer buys/sells/transfers from an unavailable snapshot.
+    if not isinstance(cur.get("holdings"), list) or not isinstance(prev.get("holdings"), list):
+        return []
 
     cur_holdings = cur.get("holdings") or []
     prev_holdings = prev.get("holdings") or []
@@ -271,7 +357,7 @@ def detect_copy_signals(current: WalletIntel | dict,
         amount = _ui_amount(h)
         signals.append(CopySignal(
             address=address, token=str(mint), action=ACTION_BUY,
-            amount_usd=amount, source_tx=None,
+            amount_usd=None, token_amount=amount, source_tx=None,
             confidence="low",
             label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
             raw={k: cur.get(k) for k in ("balance_native", "balance_usd")},
@@ -287,25 +373,29 @@ def detect_copy_signals(current: WalletIntel | dict,
         amount = _ui_amount(h)
         signals.append(CopySignal(
             address=address, token=str(mint), action=ACTION_SELL,
-            amount_usd=amount, source_tx=None,
+            amount_usd=None, token_amount=amount, source_tx=None,
             confidence="low",
             label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
             raw={k: cur.get(k) for k in ("balance_native", "balance_usd")},
         ))
 
     # Transaction count increase -> activity (transfer / trade).
-    try:
-        cur_tx = int(cur.get("tx_count_24h") or 0)
-        prev_tx = int(prev.get("tx_count_24h") or 0)
-    except (TypeError, ValueError):
-        cur_tx = prev_tx = 0
-    if cur_tx > prev_tx:
-        signals.append(CopySignal(
-            address=address, token=None, action=ACTION_TRANSFER,
-            amount_usd=None, source_tx=None, confidence="low",
-            label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
-            tx_delta=cur_tx - prev_tx,
-        ))
+    # Only emit when both snapshots actually report activity data.
+    cur_tx_raw = cur.get("tx_count_24h", None)
+    prev_tx_raw = prev.get("tx_count_24h", None)
+    if cur_tx_raw is not None and prev_tx_raw is not None:
+        try:
+            cur_tx = int(cur_tx_raw)
+            prev_tx = int(prev_tx_raw)
+        except (TypeError, ValueError):
+            cur_tx = prev_tx = 0
+        if cur_tx > prev_tx:
+            signals.append(CopySignal(
+                address=address, token=None, action=ACTION_TRANSFER,
+                amount_usd=None, source_tx=None, confidence="low",
+                label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
+                tx_delta=cur_tx - prev_tx,
+            ))
 
     return signals
 
@@ -339,26 +429,51 @@ def record_copy_signal(signal: CopySignal | dict,
         raise ValueError("address is required")
     now = time.time()
     sid = data.get("signal_id") or str(uuid.uuid4())
+    dedup_key = data.get("dedup_key")
+    if not dedup_key:
+        dedup_key = "{}|{}|{}|{}".format(
+            str(address), data.get("token"), data.get("action"),
+            data.get("source_tx") or data.get("slot") or data.get("token_amount"))
     con = connect(db_path)
     try:
         _ensure_copy_tables(con)
+        # De-duplicate by dedup_key (Phase C1).
+        try:
+            existing = con.execute(
+                f"SELECT signal_id FROM {COPY_SIGNALS_TABLE} WHERE dedup_key=?",
+                (dedup_key,),
+            ).fetchone()
+            if existing is not None:
+                return str(existing[0] if not isinstance(existing, dict) else existing.get("signal_id"))
+        except Exception:
+            pass
         con.execute(
             f"""INSERT INTO {COPY_SIGNALS_TABLE}
-               (signal_id, address, token, action, amount_usd, source_tx,
-                confidence, label, ts, copied, copy_result, raw_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (signal_id, address, token, action, amount_usd, token_amount,
+                source_tx, slot, observed_price, confidence, label, ts, copied,
+                copy_result, decision, reason, paper_trade_id, baseline_status,
+                dedup_key, raw_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 sid,
                 str(address),
                 data.get("token"),
                 data.get("action"),
                 _to_float(data.get("amount_usd")),
+                _to_float(data.get("token_amount")),
                 data.get("source_tx"),
+                data.get("slot"),
+                _to_float(data.get("observed_price")),
                 str(data.get("confidence", "low")),
                 data.get("label"),
                 float(data.get("ts") or now),
                 1 if data.get("copied") else 0,
                 data.get("copy_result"),
+                data.get("decision"),
+                data.get("reason"),
+                data.get("paper_trade_id"),
+                data.get("baseline_status"),
+                dedup_key,
                 None if data.get("raw") is None else json.dumps(data["raw"], default=str),
             ),
         )
@@ -501,10 +616,29 @@ class CopyTrader:
         self._lock = threading.Lock()
 
     def check_wallet(self, current: WalletIntel | dict,
-                     previous: Optional[WalletIntel | dict] = None
+                     previous: Optional[WalletIntel | dict] = None,
+                     baseline_ts: Optional[float] = None,
+                     max_baseline_age_sec: Optional[float] = None,
+                     max_age_sec: Optional[float] = None,
+                     max_age: Optional[float] = None,
+                     now: Optional[float] = None,
+                     **kwargs,
                      ) -> list[CopySignal]:
         """Run detection on one wallet snapshot pair; persist + optionally copy."""
-        signals = detect_copy_signals(current, previous, watchlist=self.watchlist)
+        if max_age_sec is not None:
+            max_baseline_age_sec = max_age_sec
+        if max_age is not None:
+            max_baseline_age_sec = max_age
+        for key in ("max_baseline_age", "baseline_max_age", "max_baseline_age_sec"):
+            if key in kwargs and kwargs[key] is not None:
+                max_baseline_age_sec = kwargs[key]
+        if max_baseline_age_sec is None:
+            max_baseline_age_sec = 300.0
+        signals = detect_copy_signals(
+            current, previous, watchlist=self.watchlist,
+            baseline_ts=baseline_ts,
+            max_baseline_age_sec=max_baseline_age_sec,
+            now=now, db_path=self.db_path)
         with self._lock:
             for sig in signals:
                 try:
@@ -543,6 +677,67 @@ class CopyTrader:
         return copy_summary(db_path=self.db_path)
 
 
+# ---------------------------------------------------------------------------
+# KOL / wallet consensus (Phase C4)
+# ---------------------------------------------------------------------------
+
+
+def consensus_signals(window_sec: float = 300.0, min_wallets: int = 2,
+                     db_path=DEFAULT_DB, now: Optional[float] = None,
+                     action: str = ACTION_BUY) -> list[dict]:
+    """Compute consensus from persisted copy signals.
+
+    Returns one entry per token that at least ``min_wallets`` distinct tracked
+    wallets signalled within ``window_sec``. Computed only from persisted
+    signals (no fabrication).
+    """
+    try:
+        signals = list_copy_signals(limit=100000, db_path=db_path)
+    except Exception:
+        return []
+    nnow = time.time() if now is None else float(now)
+    cutoff = nnow - float(window_sec)
+    by_token: dict[str, set[str]] = {}
+    first_ts: dict[str, float] = {}
+    last_ts: dict[str, float] = {}
+    for sig in signals or []:
+        try:
+            ts = float(sig.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ts < cutoff:
+            continue
+        if action and sig.get("action") != action:
+            continue
+        token = sig.get("token")
+        if not token:
+            continue
+        addr = sig.get("address")
+        if not addr:
+            continue
+        by_token.setdefault(str(token), set()).add(str(addr))
+        first_ts[str(token)] = min(first_ts.get(str(token), ts), ts)
+        last_ts[str(token)] = max(last_ts.get(str(token), ts), ts)
+    out = []
+    for token, wallets in by_token.items():
+        if len(wallets) < int(min_wallets):
+            continue
+        out.append({
+            "token": token,
+            "wallets": sorted(wallets),
+            "count": len(wallets),
+            "window_sec": float(window_sec),
+            "first_ts": first_ts.get(token),
+            "last_ts": last_ts.get(token),
+        })
+    out.sort(key=lambda x: (-x["count"], -(x["last_ts"] or 0)))
+    return out
+
+
+kol_consensus = consensus_signals
+wallet_consensus = consensus_signals
+
+
 __all__ = [
     "COPY_VERSION",
     "COPY_WATCHLIST_TABLE",
@@ -567,4 +762,7 @@ __all__ = [
     "mark_copied",
     "copy_summary",
     "CopyTrader",
+    "consensus_signals",
+    "kol_consensus",
+    "wallet_consensus",
 ]

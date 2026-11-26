@@ -11,11 +11,21 @@ zatrzymać bota jako proces potomny (przycisk Start/Stop).
 Świadomie NIE ma tu bazy, frameworka ani API do handlu: bot pozostaje
 jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
 """
+
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i ścieżki plików
+# 2. Wczytywanie danych (stan, transakcje, pamięć, logi)
+# 3. Obsługa procesu bota (Start/Stop)
+# 4. Serwer HTTP i endpointy
+# 5. Renderowanie widoków (HTML)
 import os
 import sys
 import csv
 import json
+import math
 import time
+import re
 import shlex
 import signal
 import subprocess
@@ -23,6 +33,9 @@ import threading
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, unquote
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 
 try:
     from dotenv import load_dotenv
@@ -35,6 +48,16 @@ if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy
     sys.path.insert(0, ROOT)
 ENV_FILE = os.path.join(ROOT, ".env")
 
+try:
+    from rpc_manager import RpcManager as _RpcManager
+except Exception:  # pragma: no cover - optional
+    _RpcManager = None
+
+try:
+    RPC_MANAGER = _RpcManager.from_env() if _RpcManager is not None else None
+except Exception:  # pragma: no cover - optional
+    RPC_MANAGER = None
+
 def _load_setup_module():
     """Wspólny zapis .env z kreatorem CLI - bez kopiowania logiki."""
     import importlib.util
@@ -46,7 +69,220 @@ def _load_setup_module():
 SETUP = _load_setup_module()
 HOST = os.getenv("GUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("GUI_PORT", "8765"))
+GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
+
+# --- OHLCV (Phase B1, read-only) -------------------------------------------
+_OHLCV_CACHE = {}          # pool -> {"ts": float, "candles": list}
+_OHLCV_POOL_BY_MINT = {}    # mint -> {"ts": float, "pool": str}
+_OHLCV_CALL_TIMES = []      # epoch seconds of upstream calls
+_OHLCV_BACKOFF_UNTIL = 0.0
+_OHLCV_LOCK = threading.Lock()
+OHLCV_CACHE_TTL = 45
+OHLCV_POOL_CACHE_TTL = 300
+OHLCV_RATE_LIMIT = 8
+OHLCV_RATE_WINDOW = 60
+OHLCV_BACKOFF_SECONDS = 60
+
+
+def _valid_base58(value):
+    return bool(value) and bool(re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(value).strip()))
+
+
+def _ohlcv_rate_ok():
+    global _OHLCV_BACKOFF_UNTIL
+    now = time.time()
+    with _OHLCV_LOCK:
+        if now < _OHLCV_BACKOFF_UNTIL:
+            return False, "rate limited (backoff)"
+        _OHLCV_CALL_TIMES[:] = [t for t in _OHLCV_CALL_TIMES if now - t < OHLCV_RATE_WINDOW]
+        if len(_OHLCV_CALL_TIMES) >= OHLCV_RATE_LIMIT:
+            return False, "rate limited"
+        _OHLCV_CALL_TIMES.append(now)
+        return True, None
+
+
+def _ohlcv_set_backoff(seconds=OHLCV_BACKOFF_SECONDS):
+    global _OHLCV_BACKOFF_UNTIL
+    with _OHLCV_LOCK:
+        _OHLCV_BACKOFF_UNTIL = max(_OHLCV_BACKOFF_UNTIL, time.time() + seconds)
+
+
+def _geckoterminal_get(path):
+    url = "https://api.geckoterminal.com/api/v2" + path
+    req = Request(url, headers={"Accept": "application/json", "User-Agent": "cryptobot-gui"})
+    try:
+        with urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                return resp.getcode(), json.loads(raw), None
+            except (ValueError, json.JSONDecodeError):
+                return resp.getcode(), None, "invalid JSON"
+    except HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        if e.code == 429:
+            _ohlcv_set_backoff()
+        return e.code, None, f"HTTP {e.code}"
+    except (URLError, TimeoutError, OSError) as e:
+        return None, None, str(e) or "network error"
+
+
+def _extract_pool_address(data):
+    candidates = []
+    if isinstance(data, dict):
+        if isinstance(data.get("data"), list):
+            candidates.extend(data["data"])
+        elif isinstance(data.get("data"), dict):
+            candidates.append(data["data"])
+        if isinstance(data.get("pools"), list):
+            candidates.extend(data["pools"])
+        if "address" in data or "pool_address" in data:
+            candidates.append(data)
+    elif isinstance(data, list):
+        candidates.extend(data)
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+        attrs = attrs or {}
+        for key in ("address", "pool_address"):
+            value = attrs.get(key)
+            if value is None:
+                value = item.get(key)
+            if _valid_base58(value):
+                return str(value).strip()
+        ident = item.get("id")
+        if isinstance(ident, str) and "_" in ident:
+            part = ident.split("_", 1)[-1]
+            if _valid_base58(part):
+                return part
+        rel = item.get("relationships") if isinstance(item.get("relationships"), dict) else {}
+        for rel_name in ("pool", "base_token"):
+            rel_data = (rel.get(rel_name) or {}).get("data") if isinstance(rel, dict) else None
+            if isinstance(rel_data, dict):
+                rid = rel_data.get("id")
+                if isinstance(rid, str) and "_" in rid:
+                    part = rid.split("_", 1)[-1]
+                    if _valid_base58(part) and rel_name == "pool":
+                        return part
+    return None
+
+
+def _resolve_pool_from_mint(mint):
+    mint = mint.strip()
+    if not _valid_base58(mint):
+        return None, "invalid mint"
+    now = time.time()
+    with _OHLCV_LOCK:
+        cached = _OHLCV_POOL_BY_MINT.get(mint)
+        if cached and now - cached["ts"] < OHLCV_POOL_CACHE_TTL:
+            return cached["pool"], None
+    ok, err = _ohlcv_rate_ok()
+    if not ok:
+        return None, err
+    status, data, err = _geckoterminal_get(f"/networks/solana/tokens/{mint}/pools?page=1")
+    if err or status != 200 or not isinstance(data, dict):
+        # Try a direct token lookup as a fallback for environments where the
+        # pools listing is unavailable.
+        status2, data2, err2 = _geckoterminal_get(f"/networks/solana/tokens/{mint}")
+        if (not err2 and status2 == 200 and isinstance(data2, dict)):
+            data, status, err = data2, status2, err2
+        else:
+            return None, err or err2 or "pool resolution failed"
+    pool = _extract_pool_address(data)
+    if not pool:
+        return None, "pool not found"
+    with _OHLCV_LOCK:
+        _OHLCV_POOL_BY_MINT[mint] = {"ts": time.time(), "pool": pool}
+    return pool, None
+
+
+def fetch_ohlcv(mint="", pool=""):
+    """Read-only GeckoTerminal minute candles for a pool.
+
+    Returns ``{"candles": [...], "stale": bool, "error": str|None}``.  On
+    failure it never synthesises zero candles; a stale cached series is
+    returned when available.
+    """
+    mint = (mint or "").strip()
+    pool = (pool or "").strip()
+    if not mint and not pool:
+        return {"candles": [], "stale": False, "error": "missing mint or pool"}
+    if mint and not _valid_base58(mint):
+        return {"candles": [], "stale": False, "error": "invalid mint"}
+    if pool and not _valid_base58(pool):
+        return {"candles": [], "stale": False, "error": "invalid pool"}
+
+    if not pool:
+        pool, err = _resolve_pool_from_mint(mint)
+        if not pool:
+            return {"candles": [], "stale": False, "error": err or "pool not found"}
+
+    now = time.time()
+    with _OHLCV_LOCK:
+        cached = _OHLCV_CACHE.get(pool)
+        if cached and now - cached["ts"] < OHLCV_CACHE_TTL:
+            return {"candles": list(cached["candles"]), "stale": False, "error": None}
+
+    ok, err = _ohlcv_rate_ok()
+    if not ok:
+        if cached:
+            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        return {"candles": [], "stale": False, "error": err}
+
+    status, data, err = _geckoterminal_get(
+        f"/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1&limit=100"
+    )
+    if err or status != 200 or not isinstance(data, dict):
+        if cached:
+            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        return {"candles": [], "stale": False, "error": err or f"HTTP {status}"}
+
+    raw_list = (((data.get("data") or {}).get("attributes") or {}).get("ohlcv_list"))
+    if not isinstance(raw_list, list):
+        if cached:
+            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        return {"candles": [], "stale": False, "error": "no candles"}
+
+    parsed = []
+    seen_ts = set()
+    for row in raw_list:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            continue
+        try:
+            ts = int(row[0])
+            op = float(row[1]); hi = float(row[2]); lo = float(row[3]); cl = float(row[4])
+            vol = float(row[5]) if len(row) > 5 and row[5] is not None else 0.0
+        except (TypeError, ValueError):
+            continue
+        if not all(isinstance(x, float) and math.isfinite(x) for x in (op, hi, lo, cl, vol)):
+            continue
+        if ts in seen_ts:
+            continue
+        seen_ts.add(ts)
+        parsed.append([ts, op, hi, lo, cl, vol])
+    if not parsed:
+        if cached:
+            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        return {"candles": [], "stale": False, "error": "no candles"}
+
+    parsed.sort(key=lambda c: c[0])
+    with _OHLCV_LOCK:
+        _OHLCV_CACHE[pool] = {"ts": time.time(), "candles": parsed}
+    return {"candles": parsed, "stale": False, "error": None}
+
+
+def get_ohlcv(*args, **kwargs):
+    return fetch_ohlcv(*args, **kwargs)
+
+
+ohlcv = fetch_ohlcv
+
+# Backwards-friendly aliases used by tests / future UI code.
+fetch_position_ohlcv = fetch_ohlcv
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
 TRADES_FILE = os.getenv("DEX_TRADES_FILE", "dex_trades.csv")
@@ -58,12 +294,29 @@ WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
 # wykonują transakcji. Import chroniony: panel działa też bez pakietu ml.
 try:  # pragma: no cover - zależne od ml/
     from ml.ml_base.onchain import onchain_summary, latest_onchain_snapshot
-    from ml.ml_base.wallet import wallet_summary, latest_wallet_snapshot
+    from ml.ml_base.wallet import (wallet_summary, latest_wallet_snapshot,
+                                   latest_wallet_baseline, wallet_baseline_age,
+                                   is_baseline_fresh)
     _HAVE_ONCHAIN = True
 except Exception:  # pragma: no cover - ml niedostępne
     onchain_summary = latest_onchain_snapshot = None
     wallet_summary = latest_wallet_snapshot = None
+    latest_wallet_baseline = wallet_baseline_age = is_baseline_fresh = None
     _HAVE_ONCHAIN = False
+
+try:  # pragma: no cover - zależne od ml/
+    from ml.ml_base.market_regime import latest_regime_snapshot, regime_summary
+    from ml.ml_base.adaptive_strategy import get_latest_recommendation, is_kill_switch_active
+    from ml.ml_base.store import list_strategy_manifests, rejections_summary, regime_coverage
+    from ml.ml_base.model_registry import get_champion, list_models
+    from ml.ml_base.parameter_optimizer import get_active_config
+    _HAVE_STRATEGY_INTEL = True
+except Exception:  # pragma: no cover - ml niedostępne
+    latest_regime_snapshot = regime_summary = None
+    get_latest_recommendation = is_kill_switch_active = None
+    list_strategy_manifests = rejections_summary = regime_coverage = None
+    get_champion = list_models = get_active_config = None
+    _HAVE_STRATEGY_INTEL = False
 
 try:
     from ml.ml_base.copy_trading import (
@@ -81,6 +334,33 @@ try:
 except Exception:  # pragma: no cover - panel nadal działa bez pamięci
     memory = None
     _HAVE_MEMORY = False
+
+try:
+    from ml.ml_base import scan_events as _scan_events_mod
+    from ml.ml_base.scan_events import scanner_summary as _scanner_summary
+    _HAVE_SCAN_EVENTS = True
+except Exception:  # pragma: no cover - panel działa też bez ML
+    _scan_events_mod = None
+    _scanner_summary = None
+    _HAVE_SCAN_EVENTS = False
+
+try:  # pragma: no cover - zależne od ml/
+    from ml.ml_base.market_regime import latest_regime_snapshot, regime_summary
+    from ml.ml_base.adaptive_strategy import get_latest_recommendation, is_kill_switch_active
+    from ml.ml_base.store import list_strategy_manifests, rejections_summary, regime_coverage
+    from ml.ml_base.model_registry import get_champion, list_models
+    from ml.ml_base.parameter_optimizer import get_active_config
+    _HAVE_STRATEGY_INTEL = True
+except Exception:  # pragma: no cover - ml niedostępne
+    latest_regime_snapshot = regime_summary = None
+    get_latest_recommendation = is_kill_switch_active = None
+    list_strategy_manifests = rejections_summary = regime_coverage = None
+    get_champion = list_models = get_active_config = None
+    _HAVE_STRATEGY_INTEL = False
+
+scan_events = _scan_events_mod
+scanner_summary = _scanner_summary
+query_scan_events = getattr(scan_events, "query_scan_events", None) if scan_events is not None else None
 
 
 def config_get(key, default=""):
@@ -195,6 +475,8 @@ def snapshot():
             age_min=round((now - num(p.get("t0"))) / 60, 1) if p.get("t0") else None,
             real=bool(p.get("real")),
             sol_in=p.get("sol_in"),
+            mint=p.get("mint"),
+            pool=p.get("pool") or key.split("|", 1)[0],
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
 
@@ -284,6 +566,21 @@ def snapshot():
     wallet = _wallet_payload()
     watched_wallets = _watchlist_payload()
     copy_trading = _copy_trading_payload()
+    rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
+        "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
+    }
+
+    provider_health = _provider_health_payload(rpc_health)
+
+    if _HAVE_SCAN_EVENTS and scanner_summary is not None:
+        try:
+            scanner = scanner_summary()
+        except Exception:
+            scanner = {"available": False, "reason": "scanner data unavailable", "stale": True}
+    else:
+        scanner = {"available": False, "reason": "scanner module unavailable", "stale": True}
+
+    strategy_intelligence = _strategy_intelligence_payload() if _HAVE_STRATEGY_INTEL else {"available": False}
 
     return dict(
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
@@ -296,7 +593,8 @@ def snapshot():
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
         wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
-        copy_trading=copy_trading,
+        copy_trading=copy_trading, rpc_health=rpc_health, provider_health=provider_health,
+        scanner=scanner, strategy_intelligence=strategy_intelligence,
     )
 
 
@@ -325,6 +623,110 @@ def _json_list(value) -> list:
         return result if isinstance(result, list) else []
     except (TypeError, ValueError):
         return []
+
+
+def _valid_solana_address(address: str) -> bool:
+    address = str(address or "").strip()
+    alphabet = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+    return 32 <= len(address) <= 44 and set(address) <= alphabet
+
+
+def _wallets_list_payload() -> dict:
+    """List tracked wallets (C2) with status, last poll age, holdings count."""
+    if not _HAVE_WATCHLIST:
+        return {"available": False, "wallets": []}
+    try:
+        rows = CopyWatchlist().get_entries()
+    except Exception:
+        return {"available": False, "wallets": []}
+    out = []
+    now = time.time()
+    for row in rows or []:
+        addr = row.get("address")
+        latest = None
+        try:
+            latest = latest_wallet_snapshot(addr) if _HAVE_ONCHAIN else None
+        except Exception:
+            latest = None
+        holdings = []
+        if isinstance(latest, dict):
+            holdings = _json_list(latest.get("holdings_json"))
+        baseline_age = None
+        try:
+            if wallet_baseline_age is not None:
+                baseline_age = wallet_baseline_age(addr, now=now)
+        except Exception:
+            baseline_age = None
+        if isinstance(latest, dict) and latest.get("ts") is not None:
+            try:
+                last_poll_age = max(0.0, now - float(latest.get("ts")))
+            except (TypeError, ValueError):
+                last_poll_age = None
+        else:
+            last_poll_age = None
+        # status
+        if not isinstance(latest, dict):
+            status = "no_baseline"
+        elif baseline_age is not None and not is_baseline_fresh(addr, max_age_sec=300.0, now=now):
+            status = "stale"
+        else:
+            status = "baselined"
+        # error if snapshot confidence unknown and no holdings? keep simple
+        if isinstance(latest, dict) and latest.get("confidence") == "unknown" and not holdings:
+            status = "error"
+        out.append({
+            "address": addr,
+            "label": row.get("label"),
+            "enabled": bool(row.get("enabled")),
+            "added_at": row.get("added_at"),
+            "note": row.get("note"),
+            "status": status,
+            "last_poll_age_sec": last_poll_age,
+            "last_poll_age": last_poll_age,
+            "baseline_age_sec": baseline_age,
+            "holdings_count": len(holdings),
+            "holdings": len(holdings),
+            "pnl_24h_usd": (latest.get("pnl_24h_usd") if isinstance(latest, dict) else None),
+            "confidence": (latest.get("confidence") if isinstance(latest, dict) else None),
+        })
+    return {"available": True, "wallets": out, "count": len(out)}
+
+
+def _wallet_detail_payload(address: str) -> dict:
+    if not _valid_solana_address(address):
+        return {"available": False, "msg": "nieprawidłowy adres"}
+    latest = None
+    try:
+        if _HAVE_ONCHAIN:
+            latest = latest_wallet_snapshot(address)
+    except Exception:
+        latest = None
+    holdings = []
+    if isinstance(latest, dict):
+        holdings = _json_list(latest.get("holdings_json"))
+    activity = []
+    # Recent activity from persisted snapshots (best effort).
+    try:
+        if _HAVE_ONCHAIN:
+            from ml.ml_base.wallet import latest_wallet_snapshot as _lws
+    except Exception:
+        pass
+    pnl = None
+    if isinstance(latest, dict):
+        pnl = latest.get("pnl_24h_usd")
+    return {
+        "available": True,
+        "address": address,
+        "status": "baselined" if isinstance(latest, dict) else "no_baseline",
+        "holdings": holdings,
+        "recent_activity": activity,
+        "pnl_24h_usd": pnl,
+        "pnl_7d_usd": (latest.get("pnl_7d_usd") if isinstance(latest, dict) else None),
+        "win_rate": (latest.get("win_rate") if isinstance(latest, dict) else None),
+        "confidence": (latest.get("confidence") if isinstance(latest, dict) else None),
+        "last_ts": (latest.get("ts") if isinstance(latest, dict) else None),
+        "baseline_age_sec": (wallet_baseline_age(address) if wallet_baseline_age is not None else None),
+    }
 
 
 def _wallet_payload() -> dict:
@@ -369,18 +771,490 @@ def _copy_trading_payload() -> dict:
     try:
         # Reuse CopyWatchlist which is already imported for the dashboard.
         # Access the underlying CopyTrading module directly for summary.
-        from ml.ml_base.copy_trading import copy_summary, list_copy_signals
+        from ml.ml_base.copy_trading import (copy_summary, list_copy_signals,
+                                            consensus_signals)
         summ = copy_summary() or {}
         signals = list_copy_signals(limit=50) or []
         watched = CopyWatchlist().get_entries()
+        consensus = []
+        try:
+            consensus = consensus_signals(window_sec=300.0, min_wallets=2)
+        except Exception:
+            consensus = []
         return {
             "available": True,
             "summary": summ,
             "signals": signals,
             "watched": watched,
+            "consensus": consensus,
+            "paper": True,
         }
     except Exception:  # pragma: no cover - must not break the panel
         return {"available": False}
+
+
+_MARKET_DATA_HEALTH = {
+    "geckoterminal": {"provider": "geckoterminal", "status": "UNKNOWN", "last_success": None,
+                      "last_error": None, "consecutive_failures": 0, "stale": True},
+    "dexscreener": {"provider": "dexscreener", "status": "UNKNOWN", "last_success": None,
+                    "last_error": None, "consecutive_failures": 0, "stale": True},
+}
+
+
+def _record_market_data_health(provider, ok, status_code=None, error=None, latency_ms=None):
+    p = str(provider or "").lower()
+    if p not in _MARKET_DATA_HEALTH:
+        _MARKET_DATA_HEALTH[p] = {"provider": p, "status": "UNKNOWN", "last_success": None,
+                                   "last_error": None, "consecutive_failures": 0, "stale": True}
+    h = _MARKET_DATA_HEALTH[p]
+    now = time.time()
+    if ok:
+        h["status"] = "OK"
+        h["last_success"] = now
+        h["last_error"] = None
+        h["consecutive_failures"] = 0
+        h["stale"] = False
+    else:
+        h["consecutive_failures"] = int(h.get("consecutive_failures") or 0) + 1
+        h["last_error"] = str(error or "")[:160] or (f"HTTP {status_code}" if status_code else "unknown")
+        if status_code == 429:
+            h["status"] = "RATE_LIMITED"
+        elif status_code and int(status_code) >= 500:
+            h["status"] = "DEGRADED"
+        elif error and "dns" in str(error).lower():
+            h["status"] = "DNS_FAILURE"
+        else:
+            h["status"] = "DOWN" if h["consecutive_failures"] >= 2 else "DEGRADED"
+        h["stale"] = True
+    if latency_ms is not None:
+        h["last_latency_ms"] = latency_ms
+    return dict(h)
+
+
+def _provider_health_payload(rpc_health: dict = None) -> dict:
+    """Provider health panel (C4/D1): RPC, market data, wallet data."""
+    if rpc_health is None:
+        rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
+            "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
+        }
+    out = {"rpc": rpc_health, "market_data": {}, "wallet_data": {}}
+    # Market data sources (per capability, never RPC substitutes).
+    market_sources = {name: dict(info) for name, info in _MARKET_DATA_HEALTH.items()}
+    out["market_data_sources"] = market_sources
+    out["capabilities"] = {
+        "solana_rpc": {
+            "status": "OK" if (rpc_health.get("providers") and any(p.get("status") == "healthy" for p in rpc_health.get("providers", []))) else ("DOWN" if rpc_health.get("providers") else "UNKNOWN"),
+            "active": rpc_health.get("active"),
+            "failover_count": rpc_health.get("failover_count", 0),
+        },
+        "geckoterminal": market_sources.get("geckoterminal", {"status": "UNKNOWN"}),
+        "dexscreener": market_sources.get("dexscreener", {"status": "UNKNOWN"}),
+    }
+    try:
+        if _HAVE_ONCHAIN and onchain_summary is not None:
+            summ = onchain_summary() or {}
+            out["market_data"] = {
+                "available": True,
+                "last_success": summ.get("last_success"),
+                "last_error": summ.get("last_error"),
+                "stale": bool(summ.get("stale", False)),
+            }
+        else:
+            out["market_data"] = {"available": False, "stale": True}
+    except Exception:
+        out["market_data"] = {"available": False, "stale": True}
+    try:
+        if _HAVE_ONCHAIN and WALLET_ADDRESS:
+            latest = latest_wallet_snapshot(WALLET_ADDRESS)
+            if isinstance(latest, dict) and latest.get("ts") is not None:
+                age = max(0.0, time.time() - float(latest.get("ts")))
+                out["wallet_data"] = {
+                    "available": True,
+                    "last_success": latest.get("ts"),
+                    "last_poll_age_sec": age,
+                    "stale": age > 300.0,
+                }
+            else:
+                out["wallet_data"] = {"available": False, "stale": True}
+        else:
+            out["wallet_data"] = {"available": False, "stale": True}
+    except Exception:
+        out["wallet_data"] = {"available": False, "stale": True}
+    return out
+    try:
+        if _HAVE_ONCHAIN and onchain_summary is not None:
+            summ = onchain_summary() or {}
+            out["market_data"] = {
+                "available": True,
+                "last_success": summ.get("last_success"),
+                "last_error": summ.get("last_error"),
+                "stale": bool(summ.get("stale", False)),
+            }
+        else:
+            out["market_data"] = {"available": False, "stale": True}
+    except Exception:
+        out["market_data"] = {"available": False, "stale": True}
+    try:
+        if _HAVE_ONCHAIN and WALLET_ADDRESS:
+            latest = latest_wallet_snapshot(WALLET_ADDRESS)
+            if isinstance(latest, dict) and latest.get("ts") is not None:
+                age = max(0.0, time.time() - float(latest.get("ts")))
+                out["wallet_data"] = {
+                    "available": True,
+                    "last_success": latest.get("ts"),
+                    "last_poll_age_sec": age,
+                    "stale": age > 300.0,
+                }
+            else:
+                out["wallet_data"] = {"available": False, "stale": True}
+        else:
+            out["wallet_data"] = {"available": False, "stale": True}
+    except Exception:
+        out["wallet_data"] = {"available": False, "stale": True}
+    return out
+
+
+def _scanner_events_for_mint(mint: str) -> list:
+    if not mint or not _HAVE_SCAN_EVENTS or query_scan_events is None:
+        return []
+    try:
+        events = query_scan_events(limit=200, stage="all", q=str(mint), before=None)
+    except Exception:
+        return []
+    out = []
+    for ev in events or []:
+        if str(ev.get("mint") or "") == str(mint) or str(ev.get("pool") or "") == str(mint):
+            out.append(ev)
+    return out[:200]
+
+
+def _copy_signals_for_token(token_or_mint: str) -> list:
+    try:
+        from ml.ml_base.copy_trading import list_copy_signals
+    except Exception:
+        return []
+    try:
+        sigs = list_copy_signals(limit=1000, db_path=DEFAULT_DB if False else None)
+    except Exception:
+        try:
+            sigs = list_copy_signals(limit=1000)
+        except Exception:
+            return []
+    out = []
+    for sig in sigs or []:
+        if str(sig.get("token") or "") in (str(token_or_mint),) or str(sig.get("pool") or "") == str(token_or_mint):
+            out.append(sig)
+    return out
+
+
+def _token_detail_payload(mint=None, pool=None, **kwargs):
+    if mint is None:
+        mint = kwargs.get("mint") or kwargs.get("address") or kwargs.get("token")
+    if pool is None:
+        pool = kwargs.get("pool")
+    mint = str(mint or "").strip()
+    if not _valid_base58(mint):
+        return {"ok": False, "msg": "nieprawidłowy mint (base58, 32–44 znaki)", "available": False}
+    pool = str(pool or "").strip() or None
+
+    state = read_json(STATE_FILE, {}) or {}
+    positions = []
+    for key, pos in (state.get("pos") or {}).items():
+        if str(pos.get("mint") or "") == mint:
+            positions.append({"id": key, **pos})
+    if not pool and positions:
+        pool = positions[0].get("pool")
+    if not pool:
+        evs = _scanner_events_for_mint(mint)
+        for ev in evs:
+            if ev.get("pool"):
+                pool = ev.get("pool")
+                break
+
+    events = _scanner_events_for_mint(mint)
+    latest_event = events[0] if events else None
+    security = "UNKNOWN"
+    for ev in events:
+        if ev.get("security"):
+            security = ev.get("security")
+            break
+    market_data = None
+    if latest_event:
+        market_data = {
+            "source": latest_event.get("source") or latest_event.get("_source"),
+            "price": latest_event.get("price"),
+            "liq_usd": latest_event.get("liq_usd"),
+            "vol_5m": latest_event.get("vol_5m"),
+            "txns": latest_event.get("txns"),
+            "age_min": latest_event.get("age_min"),
+            "ts": latest_event.get("ts"),
+        }
+    if market_data and market_data.get("ts"):
+        try:
+            market_data["age_sec"] = round(time.time() - float(market_data["ts"]))
+        except (TypeError, ValueError):
+            market_data["age_sec"] = None
+
+    copy_signals = _copy_signals_for_token(mint)
+    try:
+        from ml.ml_base.copy_trading import consensus_signals
+        consensus = [c for c in (consensus_signals() or []) if str(c.get("token")) == mint]
+    except Exception:
+        consensus = []
+
+    chart = None
+    if pool:
+        try:
+            chart = fetch_ohlcv(mint=mint, pool=pool)
+        except Exception:
+            chart = {"candles": [], "stale": True, "error": "chart unavailable"}
+
+    return {
+        "available": True,
+        "identity": {
+            "mint": mint,
+            "pool": pool,
+            "name": (positions[0].get("name") if positions else (latest_event.get("symbol") if latest_event else None)),
+        },
+        "market_data": market_data or {"available": False, "stale": True},
+        "security": security,
+        "security_status": security,
+        "positions": positions,
+        "scanner_timeline": events,
+        "tracked_wallet_activity": copy_signals,
+        "consensus": consensus,
+        "chart": chart,
+    }
+
+
+def _position_detail_payload(position_id=None, **kwargs):
+    if position_id is None:
+        position_id = kwargs.get("id") or kwargs.get("position_id") or kwargs.get("position")
+    position_id = str(position_id or "").strip()
+    if not position_id:
+        return {"ok": False, "msg": "brak id pozycji", "available": False}
+    state = read_json(STATE_FILE, {}) or {}
+    pos = (state.get("pos") or {}).get(position_id)
+    if not isinstance(pos, dict):
+        # Try pool|arm reconstruction from query params.
+        pool = kwargs.get("pool")
+        arm = kwargs.get("arm")
+        if pool and arm:
+            position_id = f"{pool}|{arm}"
+            pos = (state.get("pos") or {}).get(position_id)
+    if not isinstance(pos, dict):
+        return {"ok": False, "msg": "nie znaleziono pozycji", "available": False, "id": position_id}
+
+    mint = pos.get("mint")
+    pool = pos.get("pool")
+    trades = []
+    try:
+        for r in read_csv(TRADES_FILE):
+            if str(r.get("mint") or "") == str(mint or "") and str(r.get("arm") or "") == str(pos.get("arm") or ""):
+                trades.append(r)
+    except Exception:
+        trades = []
+    chart = None
+    if mint and pool:
+        try:
+            chart = fetch_ohlcv(mint=mint, pool=pool)
+        except Exception:
+            chart = {"candles": [], "stale": True, "error": "chart unavailable"}
+
+    entry_marker = None
+    if pos.get("entry") is not None:
+        entry_marker = {"price": pos.get("entry"), "ts": pos.get("entry_ts") or pos.get("ts")}
+    exit_markers = []
+    for tr in trades:
+        exit_markers.append({"price": tr.get("exit") or tr.get("price"), "ts": tr.get("ts"), "reason": tr.get("reason")})
+
+    return {
+        "available": True,
+        "id": position_id,
+        "position": pos,
+        "identity": {"mint": mint, "pool": pool, "arm": pos.get("arm"), "name": pos.get("name")},
+        "chart": chart,
+        "entry_marker": entry_marker,
+        "exit_markers": exit_markers,
+        "execution_history": trades,
+        "valuation_history": [],
+        "risk_checks": pos.get("risk") or {},
+        "provider_gaps": [],
+        "fees": None,
+        "slippage": None,
+        "fees_status": "unknown",
+        "slippage_status": "unknown",
+    }
+
+
+def _trade_history_payload(filters=None, **kwargs):
+    if isinstance(filters, dict):
+        kwargs = {**filters, **kwargs}
+    limit = int(kwargs.get("limit", 100) or 100)
+    limit = max(1, min(limit, 200))
+    offset = int(kwargs.get("offset", 0) or 0)
+    if offset < 0:
+        offset = 0
+    date_from = kwargs.get("date_from") or kwargs.get("from") or kwargs.get("start")
+    date_to = kwargs.get("date_to") or kwargs.get("to") or kwargs.get("end")
+    token = kwargs.get("token") or kwargs.get("mint")
+    strategy = kwargs.get("strategy") or kwargs.get("arm")
+    outcome = kwargs.get("outcome")
+    mode = (kwargs.get("mode") or "paper").lower()
+
+    def _ts(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
+    rows = read_csv(source_file)
+    out = []
+    for idx, r in enumerate(rows):
+        if not r.get("arm"):
+            continue
+        ts = _ts(r.get("ts"))
+        if date_from is not None:
+            dft = _ts(date_from)
+            if dft is not None and (ts is None or ts < dft):
+                continue
+        if date_to is not None:
+            dto = _ts(date_to)
+            if dto is not None and (ts is None or ts > dto):
+                continue
+        if token and str(r.get("mint") or "") != str(token) and str(r.get("name") or "") != str(token):
+            continue
+        if strategy and str(r.get("arm") or "") != str(strategy):
+            continue
+        if outcome == "win" and not (float(r.get("pnl_pct") or 0) > 0):
+            continue
+        if outcome == "loss" and not (float(r.get("pnl_pct") or 0) <= 0):
+            continue
+        out.append({
+            "trade_id": idx + 1,
+            "position_id": f"{r.get('pool')}|{r.get('arm')}" if r.get("pool") else None,
+            "entry_time": None,
+            "exit_time": r.get("ts"),
+            "entry_price": None,
+            "exit_price": None,
+            "quantity": None,
+            "fees": None,
+            "realized_pnl": r.get("pnl_usd"),
+            "realized_pnl_pct": r.get("pnl_pct"),
+            "reason": r.get("reason"),
+            "arm": r.get("arm"),
+            "mint": r.get("mint"),
+            "name": r.get("name"),
+            "hold_min": r.get("hold_min"),
+            "fees_status": "unknown",
+            "slippage_status": "unknown",
+            "raw": r,
+        })
+
+    total = len(out)
+    page = out[offset:offset + limit]
+    pnls = [float(r.get("pnl_usd") or 0) for r in out]
+    total_pnl = sum(pnls)
+    wins = sum(1 for r in out if float(r.get("pnl_pct") or 0) > 0)
+    return {
+        "available": True,
+        "mode": mode,
+        "filters": {
+            "date_from": date_from, "date_to": date_to, "token": token,
+            "strategy": strategy, "outcome": outcome,
+        },
+        "pagination": {"limit": limit, "offset": offset, "total": total, "capped": total > 200},
+        "trades": page,
+        "totals": {
+            "count": total,
+            "realized_pnl": round(total_pnl, 6),
+            "win_rate": round(100 * wins / total, 1) if total else None,
+        },
+    }
+
+
+def _strategy_intelligence_payload() -> dict:
+    """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
+    if not _HAVE_STRATEGY_INTEL:
+        return {"available": False}
+    out = {"available": True}
+    try:
+        if regime_summary is not None:
+            out["regime_summary"] = regime_summary()
+        if latest_regime_snapshot is not None:
+            out["latest_regime"] = latest_regime_snapshot()
+    except Exception:
+        pass
+    try:
+        if get_latest_recommendation is not None:
+            rec = get_latest_recommendation()
+            if rec is not None:
+                out["latest_recommendation"] = {
+                    "status": rec.get("status"),
+                    "regime": rec.get("regime"),
+                    "mode": rec.get("mode"),
+                    "ranking": rec.get("recommended_ranking") or rec.get("ranking"),
+                    "baseline_ranking": rec.get("baseline_ranking"),
+                    "rationale": rec.get("rationale"),
+                    "allocation": rec.get("allocation"),
+                    "input_stats": rec.get("input_stats"),
+                    "cooldown_active": rec.get("cooldown_active"),
+                    "kill_switch": rec.get("kill_switch"),
+                    "timestamp": rec.get("timestamp"),
+                }
+    except Exception:
+        pass
+    try:
+        if is_kill_switch_active is not None:
+            out["kill_switch"] = bool(is_kill_switch_active())
+    except Exception:
+        pass
+    try:
+        if list_strategy_manifests is not None:
+            manifests = list_strategy_manifests()
+            out["manifests"] = [
+                {"strategy_id": m.get("strategy_id"), "version": m.get("version"),
+                 "status": m.get("status")} for m in manifests
+            ]
+    except Exception:
+        pass
+    try:
+        if rejections_summary is not None:
+            out["rejections"] = rejections_summary()
+    except Exception:
+        pass
+    try:
+        if regime_coverage is not None:
+            out["regime_coverage"] = regime_coverage()
+    except Exception:
+        pass
+    # Champion model + active configs (E2c/E2b)
+    try:
+        if get_champion is not None:
+            champ = get_champion()
+            if champ is not None:
+                out["champion_model"] = {
+                    "model_id": champ.get("model_id"),
+                    "version": champ.get("version"),
+                    "family": champ.get("family"),
+                    "promoted_at": champ.get("promoted_at"),
+                }
+    except Exception:
+        pass
+    try:
+        if get_active_config is not None and list_strategy_manifests is not None:
+            configs = {}
+            for m in (list_strategy_manifests() or []):
+                sid = m.get("strategy_id")
+                cfg = get_active_config(sid)
+                if cfg is not None:
+                    configs[sid] = cfg.get("params")
+            if configs:
+                out["active_configs"] = configs
+    except Exception:
+        pass
+    return out
 
 
 def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
@@ -689,7 +1563,15 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
 
+    def _auth_ok(self):
+        if not GUI_AUTH_TOKEN:
+            return True
+        return self.headers.get("Authorization", "").strip() == "Bearer " + GUI_AUTH_TOKEN
+
     def do_GET(self):
+        if not self._auth_ok():
+            self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+            return
         route = self.path.split("?")[0]
         if route in ("/", "/index.html"):
             # Pierwszy render od razu z danymi - bez mignięcia pustych kart.
@@ -697,12 +1579,95 @@ class Handler(BaseHTTPRequestHandler):
             page = (HTML.replace("__REFRESH__", str(REFRESH_MS))
                         .replace("__INITIAL_DATA__", initial))
             self._send(page, "text/html; charset=utf-8")
+        elif route == "/api/ohlcv":
+            qs = parse_qs(urlparse(self.path).query)
+            mint = (qs.get("mint") or [""])[0]
+            pool = (qs.get("pool") or [""])[0]
+            self._json(fetch_ohlcv(mint=mint, pool=pool))
+        elif route == "/api/scanner":
+            qs = parse_qs(urlparse(self.path).query)
+            limit_raw = (qs.get("limit") or ["50"])[0]
+            try:
+                limit = int(limit_raw)
+            except (TypeError, ValueError):
+                self._json({"ok": False, "msg": "nieprawidłowy limit"}, 400)
+                return
+            if limit < 1 or limit > 200:
+                limit = max(1, min(limit, 200))
+            stage = (qs.get("stage") or ["all"])[0]
+            if stage not in ("all", "discovered", "evaluated", "rejected", "shortlisted", "entered"):
+                self._json({"ok": False, "msg": "nieprawidłowy stage"}, 400)
+                return
+            q = (qs.get("q") or [""])[0]
+            if len(q) > 200:
+                q = q[:200]
+            before_raw = (qs.get("before") or [None])[0]
+            before = None
+            if before_raw not in (None, ""):
+                try:
+                    before = float(before_raw)
+                except (TypeError, ValueError):
+                    self._json({"ok": False, "msg": "nieprawidłowy before"}, 400)
+                    return
+            if not _HAVE_SCAN_EVENTS or query_scan_events is None:
+                self._json([])
+                return
+            try:
+                events = query_scan_events(limit=limit, stage=stage, q=q, before=before)
+            except Exception:
+                self._json([])
+                return
+            self._json(events)
         elif route == "/api/state":
             self._json(snapshot())
+        elif route == "/api/wallets":
+            self._json(_wallets_list_payload())
+        elif route.startswith("/api/wallets/"):
+            addr = route[len("/api/wallets/"):]
+            addr = unquote(addr).strip()
+            if not _valid_solana_address(addr):
+                self._json({"ok": False, "msg": "nieprawidłowy adres Solana (base58, 32–44 znaki)"}, 400)
+                return
+            self._json(_wallet_detail_payload(addr))
+        elif route in ("/api/token",) or route.startswith("/api/token/"):
+            qs = parse_qs(urlparse(self.path).query)
+            mint = None
+            pool = (qs.get("pool") or [None])[0]
+            if route.startswith("/api/token/"):
+                mint = unquote(route[len("/api/token/"):]).strip()
+            if not mint:
+                mint = (qs.get("mint") or qs.get("address") or qs.get("token") or [""])[0]
+            self._json(_token_detail_payload(mint=mint, pool=pool))
+        elif route in ("/api/position", "/api/positions") or route.startswith("/api/position/") or route.startswith("/api/positions/"):
+            qs = parse_qs(urlparse(self.path).query)
+            pid = None
+            if route.startswith("/api/position/") or route.startswith("/api/positions/"):
+                pid = unquote(route.split("/", 3)[-1]).strip()
+            if not pid:
+                pid = (qs.get("id") or qs.get("position_id") or qs.get("position") or [""])[0]
+            pool = (qs.get("pool") or [None])[0]
+            arm = (qs.get("arm") or [None])[0]
+            self._json(_position_detail_payload(position_id=pid, pool=pool, arm=arm))
+        elif route in ("/api/trades", "/api/trade-history", "/api/trade_history"):
+            qs = parse_qs(urlparse(self.path).query)
+            filters = {
+                "limit": (qs.get("limit") or ["100"])[0],
+                "offset": (qs.get("offset") or ["0"])[0],
+                "date_from": (qs.get("date_from") or qs.get("from") or [None])[0],
+                "date_to": (qs.get("date_to") or qs.get("to") or [None])[0],
+                "token": (qs.get("token") or qs.get("mint") or [None])[0],
+                "strategy": (qs.get("strategy") or qs.get("arm") or [None])[0],
+                "outcome": (qs.get("outcome") or [None])[0],
+                "mode": (qs.get("mode") or ["paper"])[0],
+            }
+            self._json(_trade_history_payload(filters))
         else:
             self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
 
     def do_POST(self):
+        if not self._auth_ok():
+            self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+            return
         # Custom header = prosty CSRF guard: obca strona nie wyśle go bez preflightu,
         # a my nie odpowiadamy na OPTIONS/CORS.
         if self.headers.get("X-GUI") != "1":
@@ -789,41 +1754,51 @@ HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>cryptobot</title>
 <style>
-:root{--bg:#0b0e14;--panel:#121722;--line:#1f2937;--txt:#d7dee8;--dim:#7d8aa0;
-      --pos:#3ddc84;--neg:#ff5c6c;--accent:#5b8cff}
+:root{--bg:#0b0d12;--panel:#11141b;--line:#1d2230;--txt:#e6e9ef;--dim:#8b93a5;
+      --pos:#4ade80;--neg:#f87171;--accent:#5b8cff;--active:#1a2340;--active-txt:#93b4ff;
+      --sidebar:#0e1118;--topbar:#0e1118;--card:#11141b}
+:root{color-scheme:dark}
 *{box-sizing:border-box}
 [hidden]{display:none !important}
 body{margin:0;background:var(--bg);color:var(--txt);
-     font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;
-       padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;
-       background:rgba(11,14,20,.94);backdrop-filter:blur(6px);z-index:2}
-h1{font-size:16px;margin:0;letter-spacing:.3px}
-h2{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);margin:0 0 8px}
-main{padding:18px 20px 40px;max-width:1400px;margin:0 auto}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.card .k{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
-.card .v{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
-.card .s{font-size:11px;color:var(--dim)}
-section{background:var(--panel);border:1px solid var(--line);border-radius:12px;
-        padding:12px 14px;margin-bottom:16px;overflow:auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:16px}
-.grid section{margin:0}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
-th{text-align:left;color:var(--dim);font-weight:500;font-size:10px;text-transform:uppercase;
-   letter-spacing:.06em;padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-td{padding:5px 8px;border-bottom:1px solid rgba(31,41,55,.55);white-space:nowrap}
+     font:12px/1.4 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+     display:grid;grid-template-columns:56px 1fr;grid-template-rows:44px 1fr;min-height:100vh}
+.sidebar{grid-column:1;grid-row:1 / -1;position:sticky;top:0;height:100vh;background:var(--sidebar);border-right:1px solid var(--line);
+         display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;z-index:4}
+.sidebar button{width:40px;height:40px;border:1px solid transparent;border-radius:8px;background:transparent;
+                color:var(--dim);font-size:11px;font-weight:700;cursor:pointer;display:flex;align-items:center;
+                justify-content:center}
+.sidebar button:hover{color:var(--txt);border-color:var(--line)}
+.sidebar button.active{color:var(--active-txt);background:var(--active);border-color:var(--accent)}
+.sidebar .spacer{flex:1}
+header{grid-column:2;display:flex;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;gap:12px;align-items:center;justify-content:space-between;
+       padding:10px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;
+       background:var(--topbar);backdrop-filter:blur(6px);z-index:3;height:44px;box-sizing:border-box}
+h1{font-size:14px;margin:0;letter-spacing:.3px}
+h2{font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);margin:0 0 8px}
+main{grid-column:2;padding:12px;max-width:none;margin:0;min-width:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+.card .k{font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
+.card .v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.card .s{font-size:10px;color:var(--dim)}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;
+        padding:0;margin:0;overflow:hidden;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12px}
+th{text-align:left;color:var(--dim);font-weight:500;font-size:9px;text-transform:uppercase;
+   letter-spacing:.06em;padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap;position:sticky;top:0;background:var(--card)}
+td{padding:4px 8px;border-bottom:1px solid rgba(29,34,48,.55);white-space:nowrap;height:30px}
 tr:last-child td{border-bottom:0}
 .num{text-align:right}
 .pos{color:var(--pos)}.neg{color:var(--neg)}.dim{color:var(--dim)}
-.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;
        border:1px solid var(--line);background:#0f1420}
 .badge.live{color:var(--neg);border-color:#5c2330}
 .badge.quote{color:#ffc857;border-color:#54441c}
 .badge.off{color:var(--pos);border-color:#1e4a33}
 button{background:#1a2233;color:var(--txt);border:1px solid var(--line);border-radius:8px;
-       padding:6px 14px;font:inherit;cursor:pointer}
+       padding:6px 12px;font:inherit;cursor:pointer;font-size:12px}
 button:hover:not(:disabled){border-color:var(--accent)}
 button:disabled{opacity:.4;cursor:not-allowed}
 button.danger:hover:not(:disabled){border-color:var(--neg);color:var(--neg)}
@@ -834,7 +1809,7 @@ button.sort-btn:focus-visible{outline:1px solid var(--accent);outline-offset:2px
 label.chk{font-size:12px;color:var(--dim);display:inline-flex;gap:5px;align-items:center}
 #msg{font-size:12px;color:var(--dim);min-width:110px}
 pre#logs{margin:0;max-height:260px;overflow:auto;color:#aab6c8;
-         font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+         font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
          white-space:pre-wrap;word-break:break-word}
 .empty{color:var(--dim);font-size:12px;padding:8px 2px}
 button.primary{background:#1d2f57;border-color:#31508f}
@@ -866,9 +1841,67 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
 #s_summary{font-size:13px;line-height:1.6;color:var(--txt);background:#0f1420;border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px}
 #s_summary .k{color:var(--dim)}
 #s_summary .v{color:var(--accent);font-weight:600}
+.sidebar .nav-label{display:none}
+.view{display:none}
+.view.active{display:block}
+#global_search{background:#11141b;border:1px solid #232938;color:#e6e9ef;border-radius:8px;padding:6px 8px;width:180px}
+#global_search:focus{outline:2px solid var(--accent);outline-offset:2px;border-color:var(--accent)}
+@media (max-width:900px){
+  body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  header,main{grid-column:1}
+  header{height:auto;min-height:44px}
+  .span2{grid-column:auto}
+  .sidebar{position:fixed;top:auto;bottom:0;left:0;right:0;height:52px;flex-direction:row;
+           border-right:0;border-top:1px solid var(--line);padding:0 6px;justify-content:space-around}
+  .sidebar .spacer{display:none}
+  main{padding-bottom:64px}
+  .grid{grid-template-columns:1fr}
+  .cards{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+  table{font-size:11px}
+}
+
+/* ---- terminal panels (UI 2.0) ---- */
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+.board .span2{grid-column:span 2}
+section>h2{margin:0;padding:10px 12px;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0;
+           color:#aab2c5;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+section>.pad{padding:10px 12px}
+.sc{overflow:auto;max-height:380px}
+.sc.short{max-height:300px}
+.sc table th{position:sticky;top:0;background:var(--card);z-index:1}
+th,td{padding-left:10px;padding-right:10px}
+.sidebar svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.sidebar button{width:44px;height:44px}
+.sidebar button:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.b{display:inline-block;padding:1px 8px;border-radius:999px;font-size:10px;font-weight:600}
+.b.g{background:#12301f;color:#4ade80}.b.r{background:#3a1717;color:#fca5a5}
+.b.y{background:#3a2f12;color:#fcd34d}.b.x{background:#1c2130;color:#aab2c5}.b.p{background:#1a2340;color:#93b4ff}
+textarea{background:#0b0f17;border:1px solid var(--line);border-radius:7px;color:var(--txt);padding:7px 9px;font:inherit;width:100%;resize:vertical}
+textarea:focus{outline:none;border-color:var(--accent)}
+.field input[type=search],#global_search{background:#11141b;border:1px solid #232938;color:var(--txt);border-radius:8px;padding:6px 10px;width:220px}
+.soon{padding:28px 16px;text-align:center;color:var(--dim)}
+.soon strong{display:block;color:var(--txt);font-size:13px;margin-bottom:6px}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.pill{padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--dim);cursor:pointer;font-size:11px}
+.pill.active{background:var(--active);color:var(--active-txt);border-color:var(--accent)}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#232938;border-radius:6px}
+@media (max-width:1100px){.board{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.board .span2{grid-column:span 2}}
+@media (max-width:900px){.board{grid-template-columns:minmax(0,1fr)}.board .span2{grid-column:auto}
+  #global_search{width:140px}}
 </style>
 </head>
 <body>
+<aside class="sidebar" aria-label="Nawigacja">
+  <button class="nav active" data-view="ov" aria-label="Overview" title="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></button>
+  <button class="nav" data-view="sc" aria-label="Scanner" title="Scanner"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6-6"/></svg></button>
+  <button class="nav" data-view="wl" aria-label="Wallets" title="Wallets"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h5"/></svg></button>
+  <button class="nav" data-view="cp" aria-label="Copy Trading" title="Copy Trading"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 012-2h10"/></svg></button>
+  <button class="nav" data-view="sr" aria-label="Security / On-chain" title="Security / On-chain"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg></button>
+  <button class="nav" data-view="lg" aria-label="Logs" title="Logs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+  <div class="spacer"></div>
+  <button class="nav" data-view="st" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+</aside>
 <header>
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <h1>cryptobot</h1>
@@ -878,6 +1911,7 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
     <span id="age" class="dim"></span>
   </div>
   <div style="display:flex;align-items:center;gap:8px">
+    <input id="global_search" type="search" placeholder="Szukaj tokena, minta, portfela…" aria-label="Szukaj">
     <span id="msg"></span>
     <button id="config">Konfiguracja</button>
     <button id="start">Start</button>
@@ -1013,7 +2047,7 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
     <div id="s_msg"></div>
   </div>
 </div>
-<main>
+<main class="view active" id="view-ov">
   <div class="cards">
     <div class="card"><div class="k">Tryb</div><div class="v" id="c_mode">—</div><div class="s" id="c_mode_s"></div></div>
     <div class="card"><div class="k">Otwarte pozycje</div><div class="v" id="c_open">—</div><div class="s" id="c_open_s"></div></div>
@@ -1022,21 +2056,29 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
     <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
     <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki (Stage 9)</div></div>
+    <div class="card"><div class="k">Skaner</div><div class="v" id="c_scan">—</div><div class="s" id="c_scan_s">przepustowość</div></div>
   </div>
 
-  <section>
+  <div class="board">
+  <section class="span2">
     <h2>Otwarte pozycje</h2>
-    <table>
+    <div class="sc short"><table>
       <thead><tr><th>Ramię</th><th>Token</th><th class="num">Wejście</th>
       <th class="num">Ostatnia</th><th class="num">PnL</th><th class="num">Wiek</th><th>Typ</th></tr></thead>
       <tbody id="positions"></tbody>
-    </table>
+    </table></div>
   </section>
-
-  <div class="grid">
-    <section>
+  <section>
+    <h2>Pamięć – aktywne lekcje</h2>
+    <div class="sc short"><table>
+      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
+      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
+      <tbody id="memory"></tbody>
+    </table></div>
+  </section>
+  <section class="span2">
       <h2>Ostatnie transakcje (papier)</h2>
-      <table>
+      <div class="sc"><table>
         <thead><tr>
           <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
           <th><button class="sort-btn" data-sort-table="paper" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
@@ -1047,11 +2089,11 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
           <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="hold_min">Czas <span class="sort-mark">↕</span></button></th>
         </tr></thead>
         <tbody id="paper"></tbody>
-      </table>
+      </table></div>
     </section>
-    <section>
+  <section>
       <h2>Ostatnie transakcje (LIVE)</h2>
-      <table>
+      <div class="sc"><table>
         <thead><tr>
           <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
           <th><button class="sort-btn" data-sort-table="live" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
@@ -1062,21 +2104,49 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
           <th><button class="sort-btn" data-sort-table="live" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
         </tr></thead>
         <tbody id="live"></tbody>
-      </table>
+      </table></div>
     </section>
   </div>
-
-  <section>
-    <h2>Pamięć – aktywne lekcje</h2>
-    <table>
-      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
-      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
-      <tbody id="memory"></tbody>
-    </table>
+  <section class="span2" id="position_chart_card" style="margin-top:12px">
+    <h2>Wykres pozycji (PAPER)</h2>
+    <div class="pad">
+      <div id="position_chart_status" class="hint">Kliknij wiersz w Otwarte pozycje.</div>
+      <svg id="position_chart" viewBox="0 0 800 220" preserveAspectRatio="none"
+           style="width:100%;height:220px;background:#0b0d12;border:1px solid var(--line);border-radius:8px"></svg>
+    </div>
   </section>
-
+</main>
+<main class="view" id="view-sc">
+  <div class="cards">
+    <div class="card"><div class="k">Skaner</div><div class="v" id="sc_total">—</div><div class="s" id="sc_total_s">zdarzenia</div></div>
+  </div>
   <section>
+    <h2>Skaner — kandydaci i powody odrzucenia</h2>
+    <div class="pad">
+      <div class="actions">
+        <button class="pill active" data-stage="all">Wszystkie</button>
+        <button class="pill" data-stage="rejected">Odrzucone</button>
+        <button class="pill" data-stage="shortlisted">Shortlist</button>
+        <button class="pill" data-stage="entered">Wejścia</button>
+        <input id="sc_q" type="text" placeholder="szukaj symbol/mint/pool" style="min-width:220px">
+        <button id="sc_reload" class="primary">Odśwież</button>
+        <button id="sc_more">Załaduj więcej</button>
+        <span id="sc_status" class="hint"></span>
+      </div>
+      <div class="sc"><table>
+        <thead><tr>
+          <th>Token</th><th class="num">Wiek</th><th class="num">Płynność</th><th class="num">Vol 5m</th>
+          <th class="num">Txns</th><th>Bezpieczeństwo</th><th>Status</th><th>Powód</th><th>Ramie</th>
+        </tr></thead>
+        <tbody id="scanner_rows"></tbody>
+      </table></div>
+    </div>
+  </section>
+</main>
+<main class="view" id="view-wl">
+  <div class="board"><div class="span2"><section>
     <h2>Portfel — śledzone adresy (Stage 10)</h2>
+    <div class="pad">
     <div class="field">
       <label for="watch_addresses">Dodaj portfele do obserwowania (po jednym adresie w wierszu; można też wkleić listę rozdzieloną przecinkami)</label>
       <textarea id="watch_addresses" rows="3" placeholder="Adresy publiczne Solana — nigdy nie wklejaj kluczy prywatnych"></textarea>
@@ -1091,37 +2161,62 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
       <span id="watch_msg" class="hint"></span>
     </div>
     <div class="hint">Import dodaje adresy do lokalnej listy obserwowanych. To nie pobiera ich automatycznie i nie kopiuje transakcji.</div>
-    <table>
+    <div class="sc"><table>
       <thead><tr><th>Adres</th><th>Etykieta</th><th>Status</th><th></th></tr></thead>
       <tbody id="watchlist_rows"></tbody>
-    </table>
+    </table></div>
     <div id="wallet_card" class="hint">brak skonfigurowanego adresu (ustaw WALLET_ADDRESS w .env)</div>
-    <table id="wallet_table">
+    <div class="sc"><table id="wallet_table">
       <thead><tr><th>Pole</th><th class="num">Wartość</th></tr></thead>
       <tbody id="wallet_rows"></tbody>
-    </table>
-    <table id="wallet_holdings">
+    </table></div>
+    <div class="sc"><table id="wallet_holdings">
       <thead><tr><th>Mint</th><th class="num">Ilość</th><th class="num">UI</th></tr></thead>
       <tbody id="wallet_holdings_rows"></tbody>
-    </table>
-  </section>
-
+    </table></div>
+  </div>
+  </section></div></div>
+</main>
+<main class="view" id="view-cp">
   <section>
+    <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
+    <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
+    <div class="sc"><table id="copy_signals_table">
+      <thead><tr><th>Czas</th><th>Portfel</th><th>Token</th><th>Akcja</th><th>Decyzja</th><th>Powód</th></tr></thead>
+      <tbody id="copy_signals_rows"></tbody>
+    </table></div>
+    <div id="copy_consensus" class="hint"></div>
+  </section>
+</main>
+<main class="view" id="view-sr">
+  <div class="board"><div class="span2"><section>
     <h2>Wywiad łańcuchowy (Stage 9)</h2>
+    <div class="pad">
     <div id="onchain_card" class="hint">brak danych</div>
-    <table id="onchain_table">
+    <div class="sc"><table id="onchain_table">
       <thead><tr><th>Metryka</th><th class="num">Wartość</th></tr></thead>
       <tbody id="onchain_rows"></tbody>
-    </table>
-  </section>
+    </table></div>
+  </div>
+  </section></div></div>
 
-  <section>
+  <div class="board"><div class="span2"><section>
+    <h2>Inteligencja strategii (Etap C)</h2>
+    <div id="si_card" class="hint">brak danych</div>
+    <pre id="strategy_intelligence" style="max-height:260px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word"></pre>
+  </section></div></div>
+</main>
+<main class="view" id="view-lg">
+  <div class="board"><div class="span2"><section>
     <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
-    <pre id="logs"></pre>
-  </section>
-
-  <section>
+    <pre id="logs" class="pad"></pre>
+  </section></div></div>
+</main>
+<main class="view" id="view-st">
+  <div class="actions"><button id="open_setup" class="primary">Otwórz konfigurację</button></div>
+  <div class="board"><div class="span2"><section>
     <h2>AI pomocnik</h2>
+    <div class="pad">
     <div class="field">
       <label for="ai_system">Instrukcja systemowa (opcjonalna)</label>
       <textarea id="ai_system" rows="3" placeholder="np. Jesteś analitykiem kryptowalut. Odpowiadaj po polsku, zwięźle i konkretnie."></textarea>
@@ -1136,7 +2231,8 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
     </div>
     <div id="ai_answer" class="hint"></div>
     <div class="hint">AI odpowiada z Twojego własnego endpointu (ustaw AI_ADVISOR_URL, klucz i model w Konfiguracji). AI tylko doradza, nigdy nie dotyka portfela ani transakcji.</div>
-  </section>
+  </div>
+  </section></div></div>
 </main>
 <script>window.__INITIAL__ = __INITIAL_DATA__;</script>
 <script>
@@ -1146,10 +2242,15 @@ const nstr = (x, d) => Number(x).toLocaleString(undefined, {minimumFractionDigit
 const price = (x) => !x ? '—' : (x >= 1 ? nstr(x, 4) : Number(x).toPrecision(4));
 const cls = (x) => x > 0 ? 'pos' : x < 0 ? 'neg' : '';
 const pct = (x) => x === null || x === undefined ? '—' : (x > 0 ? '+' : '') + Number(x).toFixed(2) + '%';
+const reasonBadge = (r) => { const t = String(r ?? ''); const k = t === 'target' ? 'g' : t === 'stop' ? 'r' : 'x'; return `<span class="b ${k}">${esc(t)}</span>`; };
 const empty = (cols, txt) => `<tr><td colspan="${cols}" class="empty">${txt}</td></tr>`;
 
 let lastLog = null;
 let lastState = null;
+let scannerStage = 'all';
+let scannerQ = '';
+let scannerBefore = null;
+let scannerEvents = [];
 let setupAuto = false;
 const tradeSort = {
   paper: {key: 'ts', direction: -1},
@@ -1423,8 +2524,37 @@ function render(s) {
     ? `migawki · wysokie zaufanie ${onchain.high_confidence_count ?? 0}`
     : 'moduł niedostępny';
 
-  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr>
-    <td>${esc(p.arm)}</td>
+  const si = s.strategy_intelligence || {};
+  const siBox = $('si_card');
+  const siPre = $('strategy_intelligence');
+  if (siBox) {
+    if (!si.available) {
+      siBox.textContent = 'moduł inteligencji strategii niedostępny';
+      siBox.className = 'hint neg';
+      if (siPre) siPre.textContent = '';
+    } else {
+      siBox.textContent = 'reżim: ' + (si.latest_regime && si.latest_regime.regime ? si.latest_regime.regime : 'brak') +
+        ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
+        ' · manifesty: ' + (si.manifests ? si.manifests.length : 0);
+      siBox.className = 'hint pos';
+      if (siPre) siPre.textContent = JSON.stringify(si, null, 2);
+    }
+  }
+  const scanner = s.scanner || {};
+  const sc = scanner.counters || {};
+  $('c_scan').textContent = scanner.available
+    ? `${sc.pools_fetched ?? 0}/${sc.evaluated ?? 0}/${sc.rejected ?? 0}/${sc.shortlisted ?? 0}/${sc.entered ?? 0}`
+    : '—';
+  $('c_scan_s').textContent = scanner.available
+    ? `ostatni ${scanner.last_scan_age ?? '?'}s · ${scanner.stale ? 'STALE' : 'ok'}`
+    : (scanner.reason || 'moduł niedostępny');
+  if ($('sc_total')) {
+    $('sc_total').textContent = scanner.available ? (scanner.events_total ?? 0) : '—';
+    $('sc_total_s').textContent = scanner.available ? 'zdarzenia' : (scanner.reason || 'brak danych');
+  }
+
+  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr class="pos-row" data-mint="${esc(p.mint || '')}" data-pool="${esc(p.pool || '')}" data-entry="${p.entry ?? ''}" data-last="${p.last ?? ''}" data-name="${esc(p.name || '')}" style="cursor:pointer">
+    <td><span class="b p">${esc(p.arm)}</span></td>
     <td>${esc(p.name)}</td>
     <td class="num">${price(p.entry)}</td>
     <td class="num">${price(p.last)}</td>
@@ -1432,27 +2562,30 @@ function render(s) {
     <td class="num">${p.age_min === null ? '—' : p.age_min.toFixed(0) + ' min'}</td>
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
+  document.querySelectorAll('#positions .pos-row').forEach(row => {
+    row.onclick = () => loadPositionChart(row);
+  });
 
   const paperTrades = sortedTrades(s.paper.trades, 'paper');
   setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
-    <td>${esc(t.arm)}</td>
+    <td><span class="b p">${esc(t.arm)}</span></td>
     <td>${esc(t.name)}</td>
     <td class="num ${cls(t.pnl_pct)}">${pct(t.pnl_pct)}</td>
     <td class="num ${cls(t.pnl_usd)}">${t.pnl_usd >= 0 ? '+' : ''}${nstr(t.pnl_usd, 2)}$</td>
-    <td>${esc(t.reason)}</td>
+    <td>${reasonBadge(t.reason)}</td>
     <td class="num">${t.hold_min.toFixed(0)} min</td>
   </tr>`).join('') : empty(7, 'brak zamkniętych transakcji'));
 
   const liveTrades = sortedTrades(s.live.trades, 'live');
   setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
-    <td>${esc(t.arm)}</td>
+    <td><span class="b p">${esc(t.arm)}</span></td>
     <td>${esc(t.name)}</td>
     <td class="num">${t.sol_in.toFixed(4)}</td>
     <td class="num">${t.sol_out.toFixed(4)}</td>
     <td class="num ${cls(t.pnl_sol)}">${t.pnl_sol >= 0 ? '+' : ''}${t.pnl_sol.toFixed(4)}</td>
-    <td>${esc(t.reason)}</td>
+    <td>${reasonBadge(t.reason)}</td>
   </tr>`).join('') : empty(7, 'brak transakcji LIVE'));
 
   setHTML('memory', s.memory.length ? s.memory.map(m => `<tr>
@@ -1480,6 +2613,26 @@ function render(s) {
       action: 'remove', address: button.dataset.address
     });
   });
+
+  // --- copy trading (paper) ---
+  const copy = s.copy_trading || {};
+  const copyRows = copy.signals || [];
+  if ($('copy_signals_rows')) {
+    $('copy_signals_rows').innerHTML = copyRows.length ? copyRows.map(sig => `<tr>
+      <td>${esc(sig.ts ? new Date(sig.ts * 1000).toLocaleTimeString() : '—')}</td>
+      <td class="mono">${esc((sig.address || '').slice(0, 8))}</td>
+      <td class="mono">${esc(sig.token || '—')}</td>
+      <td>${esc(sig.action || '—')}</td>
+      <td>${esc(sig.decision || 'advisory')}</td>
+      <td>${esc(sig.reason || sig.copy_result || '—')}</td>
+    </tr>`).join('') : empty(6, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
+  }
+  if ($('copy_consensus')) {
+    const c = copy.consensus || [];
+    $('copy_consensus').textContent = c.length
+      ? 'Konsensus: ' + c.map(x => `${x.token} (${x.count} portfeli)`).join(', ')
+      : 'Brak konsensusu';
+  }
 
   const w = s.wallet || {};
   const walletBox = $('wallet_card');
@@ -1535,6 +2688,8 @@ function render(s) {
     ];
     onchainRows.innerHTML = orows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join('');
   }
+
+  // strategy intelligence rendered above
 
   const logs = s.logs.join("\n");
   if (logs !== lastLog) {
@@ -1646,6 +2801,229 @@ async function askAI() {
 document.querySelectorAll('.sort-btn').forEach(button => {
   button.onclick = () => chooseTradeSort(button.dataset.sortTable, button.dataset.sortKey);
 });
+const globalSearch = $('global_search');
+if (globalSearch) {
+  globalSearch.addEventListener('input', () => {
+    const q = globalSearch.value.trim().toLowerCase();
+    document.querySelectorAll('tbody tr').forEach(row => {
+      row.style.display = (!q || row.textContent.toLowerCase().includes(q)) ? '' : 'none';
+    });
+  });
+}
+
+document.querySelectorAll('#view-sc .pill').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#view-sc .pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    scannerStage = btn.dataset.stage || 'all';
+    loadScanner(true);
+  };
+});
+const scReload = $('sc_reload');
+if (scReload) scReload.onclick = () => loadScanner(true);
+const scMore = $('sc_more');
+if (scMore) scMore.onclick = () => loadScanner(false);
+const scQ = $('sc_q');
+if (scQ) scQ.addEventListener('change', () => { scannerQ = scQ.value.trim(); loadScanner(true); });
+
+
+async function loadPositionChart(row) {
+  const mint = row.dataset.mint || '';
+  const pool = row.dataset.pool || '';
+  const entry = Number(row.dataset.entry || 0);
+  const last = Number(row.dataset.last || 0);
+  const name = row.dataset.name || '';
+  const status = $('position_chart_status');
+  const svg = $('position_chart');
+  if (!svg) return;
+  status.textContent = `Ładowanie wykresu: ${name}…`;
+  status.className = 'hint';
+  svg.innerHTML = '';
+  const params = new URLSearchParams();
+  if (mint) params.set('mint', mint);
+  if (pool) params.set('pool', pool);
+  try {
+    const r = await fetch('/api/ohlcv?' + params.toString(), {cache: 'no-store'});
+    const j = await r.json();
+    if (!j || j.error) {
+      status.textContent = `Wykres niedostępny: ${j && j.error ? j.error : 'błąd'}`;
+      status.className = 'hint neg';
+      svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
+      return;
+    }
+    const candles = j.candles || [];
+    if (!candles.length) {
+      status.textContent = 'Wykres niedostępny: brak świec.';
+      status.className = 'hint neg';
+      svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
+      return;
+    }
+    renderPositionChart(svg, candles, entry, last, name);
+    status.textContent = `${name} · ${candles.length} świec${j.stale ? ' (stale)' : ''}`;
+    status.className = 'hint ' + (j.stale ? 'dim' : 'pos');
+  } catch (e) {
+    status.textContent = 'Wykres niedostępny: brak połączenia.';
+    status.className = 'hint neg';
+    svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
+  }
+}
+
+function renderPositionChart(svg, candles, entry, last, name) {
+  const w = Math.max(320, svg.clientWidth || 800);
+  const h = 220;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.innerHTML = '';
+  const margin = {left: 8, right: 8, top: 12, bottom: 18};
+  const plotW = w - margin.left - margin.right;
+  const plotH = h - margin.top - margin.bottom;
+  const times = candles.map(c => c[0]);
+  const tMin = times[0];
+  const tMax = times[times.length - 1];
+  const lows = candles.map(c => c[3]);
+  const highs = candles.map(c => c[2]);
+  let minP = Math.min(...lows);
+  let maxP = Math.max(...highs);
+  if (entry > 0) { minP = Math.min(minP, entry); maxP = Math.max(maxP, entry); }
+  if (last > 0) { minP = Math.min(minP, last); maxP = Math.max(maxP, last); }
+  const pad = (maxP - minP) * 0.08 || Math.max(Math.abs(maxP) * 0.01, 1e-12);
+  minP -= pad; maxP += pad;
+  const xFor = (t) => tMax === tMin ? margin.left + plotW / 2 : margin.left + (t - tMin) / (tMax - tMin) * plotW;
+  const yFor = (p) => margin.top + (maxP - p) / (maxP - minP) * plotH;
+  if (entry > 0) {
+    const y = yFor(entry);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', margin.left); line.setAttribute('x2', w - margin.right);
+    line.setAttribute('y1', y); line.setAttribute('y2', y);
+    line.setAttribute('stroke', '#5b8cff'); line.setAttribute('stroke-dasharray', '4 4');
+    svg.appendChild(line);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', margin.left + 2); t.setAttribute('y', y - 3);
+    t.setAttribute('fill', '#93b4ff'); t.setAttribute('font-size', '10');
+    t.textContent = 'entry ' + entry.toPrecision(4);
+    svg.appendChild(t);
+  }
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const t = c[0], o = c[1], h = c[2], l = c[3], cl = c[4];
+    const x = xFor(t);
+    const nextT = i + 1 < candles.length ? candles[i + 1][0] : t + 60;
+    const halfW = Math.max(1, Math.min(6, (xFor(nextT) - x) * 0.35));
+    const wick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    wick.setAttribute('x1', x); wick.setAttribute('x2', x);
+    wick.setAttribute('y1', yFor(h)); wick.setAttribute('y2', yFor(l));
+    wick.setAttribute('stroke', cl >= o ? '#4ade80' : '#f87171');
+    svg.appendChild(wick);
+    const body = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    const top = yFor(Math.max(o, cl));
+    const bottom = yFor(Math.min(o, cl));
+    body.setAttribute('x', x - halfW);
+    body.setAttribute('y', top);
+    body.setAttribute('width', halfW * 2);
+    body.setAttribute('height', Math.max(1, bottom - top));
+    body.setAttribute('fill', cl >= o ? '#4ade80' : '#f87171');
+    body.setAttribute('opacity', '0.85');
+    svg.appendChild(body);
+  }
+  if (last > 0) {
+    const lastCandle = candles[candles.length - 1];
+    const x = xFor(lastCandle[0]);
+    const y = yFor(last);
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', 4);
+    circle.setAttribute('fill', '#e6e9ef');
+    svg.appendChild(circle);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', x + 6); t.setAttribute('y', y + 4);
+    t.setAttribute('fill', '#e6e9ef'); t.setAttribute('font-size', '10');
+    t.textContent = 'last ' + last.toPrecision(4);
+    svg.appendChild(t);
+  }
+}
+
+function securityBadge(sec) {
+  const s = (sec || 'UNKNOWN').toUpperCase();
+  if (s === 'PASS') return '<span class="b pos">PASS</span>';
+  if (s === 'FAIL') return '<span class="b neg">FAIL</span>';
+  return '<span class="b warn">UNKNOWN</span>';
+}
+function stageBadge(stage) {
+  const s = (stage || '').toLowerCase();
+  if (s === 'shortlisted') return '<span class="b pos">SHORTLISTED</span>';
+  if (s === 'rejected') return '<span class="b neg">REJECTED</span>';
+  if (s === 'entered') return '<span class="b p">ENTERED</span>';
+  if (s === 'evaluated') return '<span class="b dim">EVALUATED</span>';
+  if (s === 'discovered') return '<span class="b dim">DISCOVERED</span>';
+  return `<span class="b dim">${esc(s.toUpperCase())}</span>`;
+}
+function nstr2(x, d=2) { return x == null ? '—' : Number(x).toFixed(d); }
+
+async function loadScanner(reset=false) {
+  const status = $('sc_status');
+  if (reset) { scannerEvents = []; scannerBefore = null; }
+  if (status) { status.textContent = 'ładuję…'; status.className = 'hint'; }
+  const params = new URLSearchParams();
+  params.set('limit', '50');
+  params.set('stage', scannerStage || 'all');
+  if (scannerQ) params.set('q', scannerQ);
+  if (scannerBefore != null) params.set('before', String(scannerBefore));
+  try {
+    const r = await fetch('/api/scanner?' + params.toString(), {cache: 'no-store'});
+    if (!r.ok) throw new Error('http ' + r.status);
+    const data = await r.json();
+    const rows = Array.isArray(data) ? data : (data.events || []);
+    if (reset) scannerEvents = rows; else scannerEvents = scannerEvents.concat(rows);
+    if (rows.length) scannerBefore = rows[rows.length-1].ts;
+    renderScannerTable();
+    if (status) {
+      status.textContent = rows.length ? `${scannerEvents.length} zdarzeń` : (scannerEvents.length ? 'brak kolejnych' : 'Brak zdarzeń skanera');
+      status.className = scannerEvents.length ? 'hint dim' : 'hint';
+    }
+  } catch (e) {
+    if (status) { status.textContent = 'Dane skanera niedostępne'; status.className = 'hint neg'; }
+    const tbody = $('scanner_rows');
+    if (tbody && !scannerEvents.length) {
+      tbody.innerHTML = `<tr><td colspan="9" class="hint neg">Scanner data unavailable</td></tr>`;
+    }
+  }
+}
+
+function renderScannerTable() {
+  const tbody = $('scanner_rows');
+  if (!tbody) return;
+  if (!scannerEvents.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="hint">No scanner events yet</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = scannerEvents.map(e => `<tr>
+    <td>${esc(e.symbol || (e.mint || '').slice(0,8))}</td>
+    <td class="num">${e.age_min == null ? '—' : Number(e.age_min).toFixed(0) + ' min'}</td>
+    <td class="num">${e.liq_usd == null ? '—' : nstr(e.liq_usd, 0)}</td>
+    <td class="num">${e.vol_5m == null ? '—' : nstr(e.vol_5m, 0)}</td>
+    <td class="num">${e.txns == null ? '—' : e.txns}</td>
+    <td>${securityBadge(e.security)}</td>
+    <td>${stageBadge(e.stage)}</td>
+    <td>${esc(e.reason || '')}</td>
+    <td>${esc(e.arm || '')}</td>
+  </tr>`).join('');
+}
+
+function showView(name) {
+  const target = $('view-' + name) ? name : 'ov';
+  document.querySelectorAll('main.view').forEach(m => m.classList.toggle('active', m.id === 'view-' + target));
+  document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
+    const on = b.dataset.view === target;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  try { history.replaceState(null, '', '#' + target); } catch (e) {}
+  window.scrollTo(0, 0);
+  if (target === 'sc') loadScanner(true);
+}
+document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
+  b.addEventListener('click', () => showView(b.dataset.view));
+});
+if ($('open_setup')) $('open_setup').addEventListener('click', () => openSetup());
+showView(location.hash.replace('#', '') || 'ov');
 
 setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
 if (window.__INITIAL__) render(window.__INITIAL__);

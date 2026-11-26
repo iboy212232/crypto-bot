@@ -163,6 +163,7 @@ state["live_net"] = 0.0
 state["live_peak"] = 0.0
 state["day_loss"] = 0.0
 state["halted"] = False
+state["halt_reasons"] = []
 state["day"] = dt.date.today().isoformat()
 
 with open(path, "w", encoding="utf-8") as fh:
@@ -185,6 +186,7 @@ state["live_net"] = 0.0
 state["live_peak"] = 0.0
 state["day_loss"] = 0.0
 state["halted"] = False
+state["halt_reasons"] = []
 state["day"] = dt.date.today().isoformat()
 
 with open(path, "w", encoding="utf-8") as fh:

@@ -7,6 +7,17 @@ Działa tylko gdy ustawisz GMGN_API_KEY. Bez klucza bot używa GeckoTerminal.
 Dokumentacja: https://github.com/GMGNAI/gmgn-skills
 Host API: https://openapi.gmgn.ai
 """
+
+# Spis treści (główne elementy):
+# - available
+# - _auth_params
+# - _headers
+# - trenches
+# - token_security
+# - _num
+# - safety
+
+
 import os, time, uuid, json, logging, math
 
 import requests

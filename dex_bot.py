@@ -24,6 +24,19 @@ wyznacza model papierowy (TICK_SEC), więc bot nie jest snajperem.
 Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
 Uruchom:  python dex_bot.py
 """
+
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i progi (env, ARMS)
+# 2. Źródła danych (GeckoTerminal, DexScreener, RugCheck, GMGN)
+# 3. Engine - stan i persystencja (_load, _save)
+# 4. Engine - skan i tick (scan, tick, done_pools)
+# 5. Engine - wejścia (_entries, entry_signal, cheap_ok)
+# 6. Engine - wyjścia papierowe (_manage, _close_position)
+# 7. Engine - prawdziwe transakcje LIVE (_live_buy, _live_sell, _manage_live, live_tick)
+# 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
+# 9. Engine - champion, report, statystyki (_arm_stats)
+# 10. Kopiowanie sygnałów (copy_tick)
 import os, json, csv, time, logging, statistics, random, threading
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +68,13 @@ try:
 except Exception:  # pamięć jest opcjonalna, jej brak nie może wywalić bota
     memory = None
 
+try:  # scanner events są opcjonalne i nigdy nie mogą zatrzymać skanu
+    from ml.ml_base import scan_events as scan_events
+    _HAVE_SCAN_EVENTS = True
+except Exception:
+    scan_events = None
+    _HAVE_SCAN_EVENTS = False
+
 # ---------- Konfiguracja ----------
 GT = "https://api.geckoterminal.com/api/v2"
 # DexScreener (darmowe, bez klucza) - zrodlo zapasowe dla wycen i discovery gdy GeckoTerminal padnie (429/awaria).
@@ -62,9 +82,17 @@ DS = "https://api.dexscreener.com/latest/dex/pairs/solana"
 DS_BOOSTS = "https://api.dexscreener.com/token-boosts/latest/v1"
 DS_API_KEY = os.getenv("DEXSCREENER_API_KEY", "").strip()
 RPC = os.getenv("SOLANA_RPC", "https://api.mainnet-beta.solana.com")
+try:
+    from rpc_manager import RpcManager as _RpcManager
+    RPC_MANAGER = _RpcManager.from_env()
+except Exception:  # pragma: no cover - manager is optional
+    RPC_MANAGER = None
 RUGCHECK_API_KEY = os.getenv("RUGCHECK_API_KEY", "").strip()
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
-PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
 
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
@@ -109,6 +137,10 @@ MAX_POOL_EXPOSURE_SOL = float(
     os.getenv("MAX_POOL_EXPOSURE_SOL", str(TRADE_SOL * MAX_RISK_MULT))
 )
 LIVE_MAX_OPEN = int(os.getenv("LIVE_MAX_OPEN", "2"))
+MAX_GLOBAL_EXPOSURE_SOL = float(os.getenv(
+    "MAX_GLOBAL_EXPOSURE_SOL",
+    str(MAX_POOL_EXPOSURE_SOL * max(1, LIVE_MAX_OPEN)),
+))
 MAX_LIVE_LOSS_SOL = float(os.getenv("MAX_LIVE_LOSS_SOL", "0.15"))  # kill switch: strata netto
 MAX_DAILY_LOSS_SOL = float(os.getenv("MAX_DAILY_LOSS_SOL", "0.10"))  # strata dzienna - halt + wyjście
 MAX_POS_LOSS_SOL = float(os.getenv("MAX_POS_LOSS_SOL", "0.05"))     # strata na jedną pozycję - wymuszone wyjście
@@ -133,17 +165,28 @@ try:
     from ml.ml_base.features import features_from_pool
     from ml.ml_base.store import (
         label_outcome, record_decision, record_entry_audit, record_exit_audit,
-        record_rejection,
+        record_rejection, record_strategy_manifest, record_strategy_signal,
     )
     from ml.ml_base.market_regime import regime_snapshot_for_audit
+    from ml.ml_base.strategy_contract import (
+        load_default_manifests, get_manifest, manifest_version,
+        StrategySignal, SignalDirection,
+    )
 except ImportError as e:  # ML capture is optional; it never gates trading.
     pool_condition = features_from_pool = record_decision = None
     label_outcome = record_entry_audit = record_exit_audit = None
     record_rejection = None
+    record_strategy_manifest = record_strategy_signal = None
     regime_snapshot_for_audit = None
+    load_default_manifests = get_manifest = manifest_version = None
+    StrategySignal = SignalDirection = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
+    try:
+        load_default_manifests(register=True)
+    except Exception:
+        pass
 
 try:
     from ml.ml_base.rejection_observer import (
@@ -156,6 +199,7 @@ except ImportError:
 # COPY_TICK_SEC      - co ile sekund sprawdzać obserwowane portfele pod kątem sygnałów kopiowania
 # COPY_CONFIDENCE_MIN - próg pewności sygnału dla auto-copy (low/medium/high, domyślnie low)
 COPY_TICK_SEC = float(os.getenv("COPY_TICK_SEC", "60"))
+COPY_WALLET_BATCH_SIZE = int(os.getenv("COPY_WALLET_BATCH_SIZE", "10"))
 COPY_CONFIDENCE_MIN = os.getenv("COPY_CONFIDENCE_MIN", "low").strip().lower()
 if COPY_CONFIDENCE_MIN not in ("unknown", "low", "medium", "high"):
     COPY_CONFIDENCE_MIN = "low"
@@ -169,7 +213,8 @@ try:  # kopiowanie jest opcjonalne, jego brak nie może wywalić bota
         LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
     )
     from ml.ml_base.wallet import WalletTracker
-except Exception:  # copy trading niedostępne - bot działa bez niego
+except Exception as e:  # copy trading niedostępne - bot działa bez niego
+    log.warning(f"copy trading disabled: {e}")
     CopyTrader = CopyWatchlist = WalletTracker = None
     LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -191,7 +236,9 @@ def entry_signal(c, p):
     - flow: przewaga kupujących nad sprzedającymi.
     """
     buys, sells = p["buys"], max(p["sells"], 1)
-    gmgn_style = p.get("sells", 0) == 0 and p.get("pc_h1", 0) == 0
+    # Source identity must be explicit. Missing metrics from another provider
+    # must not accidentally relax entry rules.
+    gmgn_style = str(p.get("_source", "")).lower().startswith("gmgn")
     if c["kind"] == "momentum":
         h1_ok = True if gmgn_style else p["pc_h1"] >= c["h1"]
         sells_ok = True if gmgn_style else buys > sells
@@ -201,10 +248,15 @@ def entry_signal(c, p):
             return False
         return p["pc_h1"] >= c["h1"] and -20 < p["pc_m5"] <= c["m5"] and buys >= 0.7 * sells
     if c["kind"] == "flow":
+        if p.get("buyers") is None and not gmgn_style:
+            return False
         buyers_min = 5 if gmgn_style else c["buyers"]
         ratio_min = 1.2 if gmgn_style else c["ratio"]
         ratio = buys / sells if p.get("sells", 0) > 0 else buys
-        return p["buyers"] >= buyers_min and ratio >= ratio_min and p["pc_m5"] > 0
+        buyers = p.get("buyers")
+        if buyers is None:
+            buyers = 0
+        return buyers >= buyers_min and ratio >= ratio_min and p["pc_m5"] > 0
     return False
 
 # ---------- Źródła danych ----------
@@ -239,30 +291,42 @@ def _retry_after(resp, attempt):
     return min(30.0, max(1.0, 0.5 * 2 ** attempt + random.random() * 0.5))
 
 
+def _endpoint_label(url):
+    try:
+        from rpc_manager import redact_url
+        return redact_url(url)
+    except Exception:
+        return "configured endpoint"
+
+
 def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False):
     """Pobiera JSON z retry/backoff; po wyczerpaniu prób zwraca None.
 
     Bot jest odporny na chwilowe błędy API: `None` oznacza "brak danych",
     a nie wyjątek, który zatrzymałby pętlę.
     """
+    label = _endpoint_label(url)
+    last_status = None
     for i in range(tries):
         try:
             r = requests.get(url, params=params, headers=headers, timeout=timeout)
+            last_status = r.status_code
             if (r.status_code == 429 or 500 <= r.status_code < 600) and i + 1 < tries:
                 wait = _retry_after(r, i)
-                log.debug(f"GET {url}: {r.status_code}, czekam {wait:.1f}s")
+                log.debug(f"GET {label}: {r.status_code}, czekam {wait:.1f}s")
                 time.sleep(wait)
                 continue
             r.raise_for_status()
             return r.json()
         except Exception as e:
-            log.debug(f"GET {url}: {e}")
+            log.debug(f"GET {label}: {e}")
             if i + 1 < tries:
                 time.sleep(min(10.0, 0.5 * 2 ** i + random.random() * 0.5))
+    status_note = f" (ostatni status: {last_status})" if last_status is not None else ""
     if silent:
-        log.debug("GET %s: nie udalo sie pobrac JSON po %d probach" % (url, tries))
+        log.debug("GET %s: nie udalo sie pobrac JSON po %d probach%s" % (label, tries, status_note))
     else:
-        log.warning("GET %s: nie udalo sie pobrac JSON po %d probach" % (url, tries))
+        log.warning("GET %s: nie udalo sie pobrac JSON po %d probach%s" % (label, tries, status_note))
     return None
 
 def parse_pool(it):
@@ -301,6 +365,10 @@ def parse_ds_pair(it):
         age = 1e9
     buys = int(m5.get("buys") or 0)
     sells = int(m5.get("sells") or 0)
+    buyers_raw = m5.get("buyers")
+    sellers_raw = m5.get("sellers")
+    buyers = int(buyers_raw) if buyers_raw is not None else None
+    sellers = int(sellers_raw) if sellers_raw is not None else None
     return dict(
         pool=it.get("pairAddress"),
         mint=base.get("address"),
@@ -312,8 +380,10 @@ def parse_ds_pair(it):
         pc_h1=_to_float(pc.get("h1")),
         buys=buys,
         sells=sells,
-        buyers=int(m5.get("buyers") or buys),
-        sellers=int(m5.get("sellers") or sells),
+        buy_tx_count=buys,
+        sell_tx_count=sells,
+        buyers=buyers,
+        sellers=sellers,
         _source="dexscreener", _flow_window="m5",
     )
 
@@ -490,12 +560,23 @@ class LiveSource:
         out = {}
         for i in range(0, len(mints), 100):
             chunk = mints[i:i + 100]
-            try:
-                r = self.s.post(RPC, timeout=SAFE_RPC_TIMEOUT, json={
-                    "jsonrpc": "2.0", "id": 1, "method": "getMultipleAccounts",
-                    "params": [chunk, {"encoding": "jsonParsed"}]}).json()
-            except Exception as e:
-                out.update({m: (False, f"RPC: {e}", True) for m in chunk})
+            r = None
+            if RPC_MANAGER is not None:
+                r = RPC_MANAGER.post("getMultipleAccounts",
+                                     [chunk, {"encoding": "jsonParsed"}],
+                                     timeout=SAFE_RPC_TIMEOUT)
+            else:
+                try:
+                    r = self.s.post(RPC, timeout=SAFE_RPC_TIMEOUT, json={
+                        "jsonrpc": "2.0", "id": 1, "method": "getMultipleAccounts",
+                        "params": [chunk, {"encoding": "jsonParsed"}]}).json()
+                except Exception as e:
+                    r = None
+                    out.update({m: (False, f"RPC: {e}", True) for m in chunk})
+                    continue
+            if r is None:
+                if not any(m in out for m in chunk):
+                    out.update({m: (False, "RPC: brak odpowiedzi (wszyscy providerzy niedostępni)", True) for m in chunk})
                 continue
             if not isinstance(r, dict):
                 out.update({m: (False, "RPC: nieoczekiwana odpowiedź", True) for m in chunk})
@@ -573,11 +654,17 @@ class LiveSource:
             if c and c[2] > time.time():
                 ok2, why2 = c[0], c[1]
             else:
+                gmgn_ttl = SAFE_TTL_SEC
                 try:
                     ok2, why2 = gmgn.safety(m)
                 except Exception as e:
                     ok2, why2 = False, f"GMGN niedostępny: {e}"
-                self._gsec[m] = (ok2, why2, time.time() + SAFE_TTL_SEC)
+                    gmgn_ttl = 60.0
+                low = str(why2).lower()
+                if (not ok2 and ("niedostęp" in low or "brak danych" in low
+                                 or "timeout" in low or "rpc" in low)):
+                    gmgn_ttl = min(gmgn_ttl, 60.0)
+                self._gsec[m] = (ok2, why2, time.time() + gmgn_ttl)
             if not ok2:
                 ok, why = False, why2
         return ok, why, ttl
@@ -599,12 +686,13 @@ def cheap_ok(p):
     GeckoTerminal: brak selli w 5 min = honeypot (MIN_SELLS_M5). GMGN daje tylko
     24h (lub 0), więc dla źródeł bez danych 5-min pomijamy ten filtr.
     """
-    gmgn_style = (p.get("_source") == "gmgn")
+    gmgn_style = str(p.get("_source", "")).lower().startswith("gmgn")
     if gmgn_style:
         sells_ok = (p["sells"] == 0) or (p["sells"] >= MIN_SELLS_M5)
     else:
         sells_ok = p["sells"] >= MIN_SELLS_M5
-    buyers_ok = (p["buyers"] == 0) or (p["buyers"] >= MIN_BUYERS_M5)
+    buyers = p.get("buyers")
+    buyers_ok = buyers is None or buyers == 0 or buyers >= MIN_BUYERS_M5
     return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
             and sells_ok and buyers_ok and p["price"] > 0)
 
@@ -643,15 +731,15 @@ def _cheap_rejection_reason(p):
     if not (MIN_AGE_MIN <= age <= MAX_AGE_H * 60):
         return "OTHER", f"wiek {age} poza zakresem [{MIN_AGE_MIN}, {MAX_AGE_H * 60}]"
     sells = p.get("sells", 0)
-    gmgn_style = (p.get("_source") == "gmgn")
+    gmgn_style = str(p.get("_source", "")).lower().startswith("gmgn")
     if gmgn_style:
         sells_ok = (sells == 0) or (sells >= MIN_SELLS_M5)
     else:
         sells_ok = sells >= MIN_SELLS_M5
     if not sells_ok:
         return "OTHER", f"za mało selli m5: {sells} < {MIN_SELLS_M5}"
-    buyers = p.get("buyers", 0)
-    if not ((buyers == 0) or (buyers >= MIN_BUYERS_M5)):
+    buyers = p.get("buyers")
+    if buyers is not None and not ((buyers == 0) or (buyers >= MIN_BUYERS_M5)):
         return "OTHER", f"za mało buyerów m5: {buyers} < {MIN_BUYERS_M5}"
     if not (p.get("price", 0) > 0):
         return "MISSING_DATA", "brak ceny tokena"
@@ -735,13 +823,18 @@ class Engine:
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
         self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
         self.live_peak = 0.0
+        self._scan_events_buffer = None
+        self._scan_event_error_logged = False
         self.day = dt.date.today()
         self.day_loss = 0.0
         self.halted = False
+        self.recovery_required = False
+        self.halt_reasons = set()
         self._sol_cache = None
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_prev = {}
         self._copy_last_fx = 0.0
+        self._copy_wallet_offset = 0
         if persist:
             self._load()
 
@@ -751,10 +844,17 @@ class Engine:
         try:
             with open(STATE_FILE, encoding="utf-8") as fh:
                 s = json.load(fh)
+            if not isinstance(s, dict) or "pos" not in s or "done" not in s:
+                raise ValueError("brak wymaganych pól stanu")
             self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
             self.live_peak = float(s.get("live_peak", self.live_peak))
             self.day_loss = float(s.get("day_loss", self.day_loss))
             self.halted = bool(s.get("halted", self.halted))
+            self.halt_reasons = set(s.get("halt_reasons") or [])
+            self.recovery_required = bool(s.get("recovery_required", False))
+            if self.halted and not self.halt_reasons:
+                # Starszy stan nie zapisywał powodu haltu. Zachowujemy blokadę.
+                self.halt_reasons.add("unknown")
             saved_day = s.get("day")
             if saved_day:
                 try:
@@ -767,18 +867,23 @@ class Engine:
             if day_changed:
                 self.day = dt.date.today()
                 self.day_loss = 0.0
+                # Tylko dzienny halt wygasa z końcem dnia. Netto i drawdown
+                # pozostają zatrzaśnięte do świadomego resetu.
+                self.halt_reasons.discard("daily")
             self.live_peak = max(self.live_peak, self.live_net, 0.0)
-            if day_changed:
-                # Dzienny halt wygasa z końcem dnia, ale limity netto i drawdown
-                # nadal obowiązują i muszą zostać odtworzone z zapisanego stanu.
-                self.halted = self._hard_limit_breached()
+            self.halt_reasons |= self._current_hard_limit_reasons()
+            self.halted = bool(self.halt_reasons)
             for k, v in list(self.pos.items()):
                 # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
                 # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
                 # a brak danych nie truje pamięci (brak wyceny = brak zapisu).
                 self.watch[v["pool"]] = {"p": {"pool": v["pool"]}, "safe": (True, "restored")}
-        except Exception:
-            pass
+        except FileNotFoundError:
+            self.recovery_required = False
+        except Exception as e:
+            log.error(f"state load failed: {e}; recovery required")
+            self.recovery_required = True
+            self.halted = True
         try:
             with open(TRADES_FILE, newline="", encoding="utf-8") as fh:
                 for r in csv.DictReader(fh):
@@ -795,10 +900,24 @@ class Engine:
         if len(done) > 5000:                        # stan nie może rosnąć bez końca
             done = done[-5000:]
             self.done = set(done)
-        with open(STATE_FILE, "w", encoding="utf-8") as fh:
-            json.dump({"pos": self.pos, "done": done, "live_net": self.live_net,
-                       "live_peak": self.live_peak, "day_loss": self.day_loss,
-                       "halted": self.halted, "day": self.day.isoformat()}, fh)
+        payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
+                   "live_peak": self.live_peak, "day_loss": self.day_loss,
+                   "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
+                   "day": self.day.isoformat(),
+                   "recovery_required": self.recovery_required}
+        tmp = STATE_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, STATE_FILE)
+        except Exception as e:
+            log.error(f"state save failed: {e}")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
     def _write_trade(self, row):
         self.trades.append(row)
@@ -823,14 +942,18 @@ class Engine:
     def scan(self, src):
         """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
         done = self.done_pools()
-        for p in src.new_pools():
-            if p["pool"] and p["pool"] not in self.watch and p["pool"] not in done:
+        pools = src.new_pools() or []
+        events = []
+        for p in pools:
+            if p.get("pool") and p["pool"] not in self.watch and p["pool"] not in done:
                 self.watch[p["pool"]] = {"p": p, "safe": None}
+                events.append(self._scan_event_from_pool(p, "discovered", "UNKNOWN", None))
         if len(self.watch) > MAX_WATCH:             # zostaw te z pozycjami i największą płynnością
             keep = {v["pool"] for v in self.pos.values()}
             rest = sorted((k for k in self.watch if k not in keep), key=lambda k: -self.watch[k]["p"].get("liq", 0))
             for k in rest[MAX_WATCH - len(keep):]:
                 del self.watch[k]
+        self._flush_scan_events(events)
 
     def done_pools(self):
         """Return pools already rejected or finished, so scanning can skip them."""
@@ -847,21 +970,35 @@ class Engine:
         """Jeden cykl: odśwież dane, zarządzaj pozycjami, sprawdź filtry i wejścia."""
         if not self.watch:
             return
+        start = self.now()
+        events = []
+        self._scan_events_buffer = events
         snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
         if not snaps:
-            # Brak snapshotów (np. chwilowy błąd/rate limit GeckoTerminal): nie
-            # udajemy, że pule zniknęły - inaczej zamykalibyśmy pozycje błędnie.
             log.debug("Brak snapshotów z multi; pomijam tick")
+            self._record_scan_cycle_safe({
+                "ts": start,
+                "duration": self.now() - start,
+                "pools_fetched": 0,
+                "unique_tokens": 0,
+                "evaluated": 0,
+                "rejected": 0,
+                "shortlisted": 0,
+                "entered": 0,
+                "provider_used": None,
+                "error": "no snapshots",
+            })
+            self._flush_scan_events(events)
+            self._scan_events_buffer = None
             return
         pend = [w["p"].get("mint") for w in self.watch.values()
                 if w.get("safe") is None and w["p"].get("mint") and cheap_ok(w["p"])]
-        if pend:                                    # jeden batch RPC zamiast N w pętli
+        if pend:
             src.prefetch(pend)
+        pos_before_keys = set(self.pos)
         for pool, w in list(self.watch.items()):
             p = snaps.get(pool)
             if not p:
-                # pula zniknęła z GeckoTerminal: papierową pozycję zamykamy po czasie,
-                # prawdziwą dalej obsługuje live_tick (wyceny Jupitera).
                 for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
                     pos = self.pos[key]
                     if pos.get("real"):
@@ -893,6 +1030,7 @@ class Engine:
                                       "sells": p.get("sells"), "buyers": p.get("buyers"),
                                       "price": p.get("price")},
                         )
+                        events.append(self._scan_event_from_pool(p, "rejected", "UNKNOWN", f"{code}: {text}"))
                 else:
                     w["safe"] = src.safe(p["mint"])
                     log.info(f"{p['name']}: bezpieczeństwo -> {w['safe']}")
@@ -906,9 +1044,13 @@ class Engine:
                             provider=_rejection_provider_for(w["safe"][1]),
                             metadata={"pool": pool},
                         )
+                        events.append(self._scan_event_from_pool(
+                            p, "rejected", "FAIL",
+                            f"{_rejection_code_for(w['safe'][1])}: {w['safe'][1]}"))
                         self.done.add("REJ|" + pool)
                         del self.watch[pool]
                         continue
+                    events.append(self._scan_event_from_pool(p, "evaluated", "PASS", None))
                     if X_VERIFY_REQUIRED:
                         social_ok, social_why = (
                             x_verify.verify_token(p["mint"]) if x_verify else
@@ -924,13 +1066,17 @@ class Engine:
                                 reason_text=social_why, provider="x",
                                 metadata={"pool": pool},
                             )
+                            events.append(self._scan_event_from_pool(
+                                p, "rejected", "PASS",
+                                f"{'PROVIDER_UNAVAILABLE' if 'API niedostępne' in social_why or 'brak X_BEARER_TOKEN' in social_why else 'MISSING_DATA'}: {social_why}"))
                             self.done.add("REJ|" + pool)
                             del self.watch[pool]
                             continue
                     if ai_advisor:
-                        ai_advisor.schedule(p)          # doradca liczy werdykt w tle
+                        ai_advisor.schedule(p)
             if (w.get("safe") and w["safe"][0] and cheap_ok(p)
                     and (memory is None or memory.db_available())):
+                events.append(self._scan_event_from_pool(p, "shortlisted", "PASS", None))
                 self._entries(pool, p)
             elif w.get("safe") and w["safe"][0] and cheap_ok(p):
                 log.warning("shared DB unavailable; new paper entries paused")
@@ -940,6 +1086,106 @@ class Engine:
         except Exception:
             pass
         self._save()
+
+        new_keys = [k for k in self.pos if k not in pos_before_keys]
+        for key in new_keys:
+            pos = self.pos[key]
+            p = snaps.get(pos.get("pool"))
+            if p is not None:
+                ev = self._scan_event_from_pool(p, "entered", "PASS", None)
+                ev["arm"] = pos.get("arm") or key.rsplit("|", 1)[-1]
+                events.append(ev)
+
+        evaluated_count = sum(1 for e in events if e.get("stage") == "evaluated")
+        rejected_count = sum(1 for e in events if e.get("stage") == "rejected")
+        shortlisted_count = sum(1 for e in events if e.get("stage") == "shortlisted")
+        entered_count = len(new_keys)
+        sources = [p.get("_source") for p in snaps.values() if p.get("_source")]
+        provider_used = max(set(sources), key=sources.count) if sources else None
+        self._record_scan_cycle_safe({
+            "ts": start,
+            "duration": self.now() - start,
+            "pools_fetched": len(snaps),
+            "unique_tokens": len({p.get("mint") for p in snaps.values() if p.get("mint")}),
+            "evaluated": evaluated_count,
+            "rejected": rejected_count,
+            "shortlisted": shortlisted_count,
+            "entered": entered_count,
+            "provider_used": provider_used,
+            "error": None,
+        })
+        self._flush_scan_events(events)
+        try:
+            if scan_events is not None:
+                scan_events.prune_scan_events()
+        except Exception:
+            if not self._scan_event_error_logged:
+                log.warning("scanner events prune failed")
+                self._scan_event_error_logged = True
+        self._scan_events_buffer = None
+
+    def _scan_event_from_pool(self, p, stage, security, reason):
+        buys = p.get("buys", 0) or 0
+        sells = p.get("sells", 0) or 0
+        txns = p.get("txns")
+        if txns is None:
+            txns = buys + sells
+        return {
+            "ts": self.now(),
+            "mint": p.get("mint"),
+            "pool": p.get("pool"),
+            "symbol": p.get("name"),
+            "stage": stage,
+            "reason": reason,
+            "security": security,
+            "age_min": p.get("age"),
+            "liq_usd": p.get("liq"),
+            "vol_5m": p.get("vol_5m", p.get("volume")),
+            "txns": txns,
+            "price": p.get("price"),
+            "arm": None,
+        }
+
+    def _flush_scan_events(self, events):
+        if not events:
+            return
+        if scan_events is None:
+            return
+        try:
+            scan_events.record_scan_events(events)
+        except Exception as e:
+            if not self._scan_event_error_logged:
+                log.warning(f"scanner events not recorded: {e}")
+                self._scan_event_error_logged = True
+
+    def _record_scan_cycle_safe(self, cycle):
+        if scan_events is None:
+            return
+        try:
+            scan_events.record_scan_cycle(cycle)
+        except Exception as e:
+            if not self._scan_event_error_logged:
+                log.warning(f"scanner cycle not recorded: {e}")
+                self._scan_event_error_logged = True
+
+    def _record_scan_event_safe(self, event):
+        if scan_events is None:
+            return
+        try:
+            scan_events.record_scan_event(**event)
+        except Exception as e:
+            if not self._scan_event_error_logged:
+                log.warning(f"scanner event not recorded: {e}")
+                self._scan_event_error_logged = True
+
+    def _record_buffered_scan_event(self, p, stage, security, reason, arm=None):
+        ev = self._scan_event_from_pool(p, stage, security, reason)
+        ev["arm"] = arm
+        buf = getattr(self, "_scan_events_buffer", None)
+        if buf is None:
+            self._record_scan_event_safe(ev)
+        else:
+            buf.append(ev)
 
     def _risk_mult(self, arm, c, p):
         """Mnożnik wielkości pozycji: więcej ryzyka tylko przy zbiegu dobrych sygnałów."""
@@ -970,13 +1216,15 @@ class Engine:
                 mult += 0.5
             elif ratio >= c["ratio"] * 1.5:
                 mult += 0.25
-            if p["buyers"] >= c["buyers"] * 2:
+            buyers = 0 if p.get("buyers") is None else p.get("buyers", 0)
+            if buyers >= c["buyers"] * 2:
                 mult += 0.25
         # presja kupna
         ratio = p["buys"] / max(p["sells"], 1)
         if ratio >= 3:
             mult += 0.25
-        if p["buyers"] >= 50:
+        buyers = 0 if p.get("buyers") is None else p.get("buyers", 0)
+        if buyers >= 50:
             mult += 0.25
         # pamięć: dobry kubełek wzmacnia ryzyko
         if memory:
@@ -998,19 +1246,74 @@ class Engine:
         return min(mult, MAX_RISK_MULT)
 
     def _adaptive_allowed_arms(self):
-        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie)."""
+        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie).
+
+        Status WAIT -> pusty zbiór (brak wejść). Ranking pusty -> WAIT (jeśli
+        PAPER_ADAPTIVE_WAIT), inaczej wszystkie ramiona.
+        """
         if not PAPER_ADAPTIVE_MODE:
             return set(ARMS)
         try:
             from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
             profile = get_active_adaptive_profile()
-            if profile and profile.get("ranking"):
-                allowed = set(profile["ranking"]) & set(ARMS)
-                if allowed:
-                    return allowed
+            if profile is not None:
+                status = str(profile.get("status", "")).upper()
+                if status == "WAIT" and PAPER_ADAPTIVE_WAIT:
+                    return set()
+                ranking = profile.get("ranking") or profile.get("recommended_ranking") or []
+                if ranking:
+                    allowed = set(ranking) & set(ARMS)
+                    # limit liczby aktywnych ramion
+                    max_arms = None
+                    if PAPER_ADAPTIVE_MAX_ARMS:
+                        try:
+                            max_arms = int(PAPER_ADAPTIVE_MAX_ARMS)
+                        except ValueError:
+                            max_arms = None
+                    meta = profile.get("evidence") or {}
+                    if max_arms is None and isinstance(meta, dict):
+                        ma = meta.get("max_strategies")
+                        if ma is not None:
+                            try:
+                                max_arms = int(ma)
+                            except (TypeError, ValueError):
+                                max_arms = None
+                    if max_arms is not None and max_arms > 0 and len(allowed) > max_arms:
+                        # zachowaj kolejność rankingu
+                        ordered = [a for a in ranking if a in allowed]
+                        allowed = set(ordered[:max_arms])
+                    if allowed:
+                        return allowed
+                    if PAPER_ADAPTIVE_WAIT:
+                        return set()
         except Exception as e:
             log.debug(f"adaptive profile unavailable: {e}")
         return set(ARMS)
+
+    def _adaptive_allocation_for_arm(self, arm):
+        """Zwraca mnożnik alokacji dla ramienia (1.0 jeśli brak profilu/alokacji)."""
+        if not (PAPER_ADAPTIVE_MODE and PAPER_ADAPTIVE_ALLOCATION):
+            return 1.0
+        try:
+            from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
+            profile = get_active_adaptive_profile()
+            if profile:
+                alloc = None
+                ev = profile.get("evidence") or {}
+                if isinstance(ev, dict):
+                    alloc = ev.get("allocation")
+                if not alloc:
+                    alloc = profile.get("allocation")
+                if isinstance(alloc, dict) and arm in alloc:
+                    # normalize: allocation is a weight 0..1; scale relative to equal share
+                    n = max(1, len(alloc))
+                    equal = 1.0 / n
+                    w = float(alloc[arm])
+                    if equal > 0:
+                        return max(0.1, min(3.0, w / equal))
+        except Exception as e:
+            log.debug(f"adaptive allocation unavailable: {e}")
+        return 1.0
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
@@ -1035,10 +1338,13 @@ class Engine:
                 if not mem_ok:
                     log.info(f"[{arm}] PAMIĘĆ blokuje {p['name']}: {mem_why}")
                     self.done.add(key)
+                    self._record_buffered_scan_event(p, "rejected", "PASS",
+                                                    f"MEMORY_BLOCK: {mem_why}", arm)
                     continue
             risk_mult = self._risk_mult(arm, c, p)
-            usd = min(TRADE_USD * risk_mult, MAX_POSITION_USD)
-            sol_target = min(TRADE_SOL * risk_mult, TRADE_SOL * MAX_RISK_MULT)
+            alloc_mult = self._adaptive_allocation_for_arm(arm)
+            usd = min(TRADE_USD * risk_mult * alloc_mult, MAX_POSITION_USD)
+            sol_target = min(TRADE_SOL * risk_mult * alloc_mult, TRADE_SOL * MAX_RISK_MULT)
             slip = BASE_SLIP + 2 * usd / p["liq"]
             if not (slip * 100 <= MAX_ENTRY_SLIPPAGE_PCT):
                 log.info(
@@ -1047,6 +1353,10 @@ class Engine:
                     f"(pozycja {usd:.2f}$, płynność {p['liq']:,.0f}$)"
                 )
                 self.done.add(key)
+                self._record_buffered_scan_event(
+                    p, "rejected", "PASS",
+                    f"SLIPPAGE_TOO_HIGH: modelowany poślizg {slip:.1%} > limit {MAX_ENTRY_SLIPPAGE_PCT:.1f}%",
+                    arm)
                 continue
             real = False
             if self.executor and LIVE_MODE != "off":
@@ -1076,6 +1386,19 @@ class Engine:
                             f"limit {MAX_POOL_EXPOSURE_SOL:.4f} SOL"
                         )
                         real = False
+                    if real:
+                        global_exposure_sol = sum(
+                            float(pos.get("sol_in", pos.get("sol_target", 0.0)))
+                            for pos in self.pos.values()
+                            if pos.get("real")
+                        )
+                        if not (global_exposure_sol + sol_target <= MAX_GLOBAL_EXPOSURE_SOL):
+                            log.info(
+                                f"[{arm}] BLOKADA live {p['name']}: globalna ekspozycja "
+                                f"{global_exposure_sol + sol_target:.4f} SOL > "
+                                f"limit {MAX_GLOBAL_EXPOSURE_SOL:.4f} SOL"
+                            )
+                            real = False
                 if real and ai_advisor and not ai_advisor.allow(p):
                     log.info(f"[AI] {p['name']}: weto doradcy, pomijam prawdziwe wejście [{arm}]")
                     real = False
@@ -1105,8 +1428,12 @@ class Engine:
             )
             if record_entry_audit and pool_condition:
                 try:
+                    _mv = manifest_version(pos["arm"]) if manifest_version else None
+                    _manifest = get_manifest(pos["arm"]) if get_manifest else None
                     record_entry_audit(pos["decision_id"], {
                         "strategy": pos["arm"],
+                        "strategy_version": _mv,
+                        "strategy_manifest_id": (_manifest.strategy_id if _manifest is not None else pos["arm"]),
                         "pool_condition": pool_condition(features),
                         "market_regime": (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
                                           if regime_snapshot_for_audit else None),
@@ -1117,11 +1444,44 @@ class Engine:
                         "liquidity_usd": features.get("liquidity_usd"),
                         "signal_features": features,
                     })
+                    if record_strategy_manifest and _manifest is not None:
+                        try:
+                            record_strategy_manifest(_manifest)
+                        except Exception:
+                            pass
+                    if record_strategy_signal and StrategySignal is not None:
+                        try:
+                            _sig = StrategySignal(
+                                strategy_id=pos["arm"],
+                                version=_mv if _mv is not None else 1,
+                                asset=pos["pool"],
+                                mint=pos["mint"],
+                                pool=pos["pool"],
+                                direction=SignalDirection.BUY,
+                                timestamp=self.now(),
+                                confidence=None,
+                                reasons=["entry_signal"],
+                                entry_levels={"price": pos.get("entry"), "ref": pos.get("ref")},
+                                exit_levels={"tp": ARMS[pos["arm"]].get("tp"),
+                                             "sl": ARMS[pos["arm"]].get("sl"),
+                                             "trail": ARMS[pos["arm"]].get("trail")},
+                                recommended_risk=pos.get("risk"),
+                                snapshot_id=None,
+                                metadata={"decision_id": pos.get("decision_id")},
+                            )
+                            record_strategy_signal(_sig)
+                        except Exception:
+                            pass
                 except Exception as e:
                     log.warning(f"paper entry autopsy not recorded for {pos.get('name')}: {e}")
             try:
                 from ml.ml_base.shadow import on_paper_decision
-                on_paper_decision(pos["decision_id"], features)
+                _regime_snap = (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
+                                if regime_snapshot_for_audit else None)
+                _regime_label = None
+                if _regime_snap is not None:
+                    _regime_label = getattr(_regime_snap, "regime", None) or str(_regime_snap)
+                on_paper_decision(pos["decision_id"], features, regime=_regime_label)
             except Exception as e:
                 log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
@@ -1239,7 +1599,8 @@ class Engine:
 
     def _live_risk_ok(self):
         """Return True when no hard live-loss limit blocks a new real entry."""
-        return not self.halted and not self._hard_limit_breached()
+        return (not self.recovery_required and not self.halted
+                and not self._hard_limit_breached())
 
     def _is_live_arm(self, arm):
         return (arm == LIVE_ARM) if LIVE_ARM else (arm == self.champion())
@@ -1290,7 +1651,7 @@ class Engine:
         try:
             res = ex.buy_sol(p["mint"], amount)
             pos.update(real=True, real_qty=int(res["out_amount"]),
-                       sol_in=res["in_amount"] / 1e9, sol_peak=0.0,
+                       sol_in=res["in_amount"] / 1e9, sol_value=res["in_amount"] / 1e9, sol_peak=0.0,
                        live_sig=res["sig"], live_router=res.get("router"),
                        live_fee_bps=res.get("fee_bps"),
                        live_entry_execution=self._execution_fields(res))
@@ -1309,7 +1670,7 @@ class Engine:
                 log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
                 return False
             if bal > before:                         # np. spóźnione potwierdzenie / timeout
-                pos.update(real=True, real_qty=bal - before, sol_in=amount, sol_peak=0.0,
+                pos.update(real=True, real_qty=bal - before, sol_in=amount, sol_value=amount, sol_peak=0.0,
                            live_sig=None, live_router=None, live_fee_bps=None)
                 self._record_execution("buy", pos, {}, "recovered_by_balance",
                                        error_type=type(e).__name__)
@@ -1344,15 +1705,15 @@ class Engine:
             got = res["out_amount"] / 1e9
             pnl = got - pos.get("sol_in", TRADE_SOL)
             pos["pnl_sol"] = pnl
-            self.live_net += pnl
-            if pnl < 0:
-                self.day_loss += -pnl
             row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
                        pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
                        router=res.get("router"), slippage_bps=slip)
             self._write_live(row)
             self._record_execution("sell", pos, res, "confirmed", reason=reason)
+            self.live_net += pnl
+            if pnl < 0:
+                self.day_loss += -pnl
             log.warning(f"[LIVE] SPRZEDAŻ {pos['name']} ({reason}) {pnl:+.4f} SOL | "
                         f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
@@ -1451,6 +1812,9 @@ class Engine:
     def reconcile(self):
         """Po restarcie: dopasowuje stan do faktycznego salda portfela."""
         if LIVE_MODE != "live" or not self.executor:
+            if any(p.get("real") for p in self.pos.values()):
+                log.warning("[LIVE] otwarte prawdziwe pozycje, ale LIVE_MODE != \"live\" - "
+                            "nie są zarządzane ani zamykane. Ustaw LIVE_MODE=live, aby je zamknąć.")
             return
         for key, pos in list(self.pos.items()):
             if not pos.get("real"):
@@ -1488,6 +1852,7 @@ class Engine:
         try:
             q = ex.quote(pos["mint"], SOL_MINT, pos["real_qty"])
             value = q["out_amount"] / 1e9
+            pos["sol_value"] = value
         except Exception as e:
             log.warning(f"[LIVE] wycena {pos['name']}: {e}")
             return
@@ -1522,10 +1887,13 @@ class Engine:
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
         if LIVE_MODE != "live" or not self.executor:
             return
+        self._live_close_attempted = set()
         self._enforce_limits()
         # Halt blokuje tylko nowe wejścia. Otwarte realne pozycje muszą być
         # dalej pilnowane i zamykane (stop, trailing, limit czasu).
         for key in [k for k, v in self.pos.items() if v.get("real")]:
+            if key in self._live_close_attempted:
+                continue
             pos = self.pos.get(key)
             if pos:
                 self._manage_live(key, pos)
@@ -1536,44 +1904,56 @@ class Engine:
                     pass
                 self._save()
 
-    def _hard_limit_breached(self):
-        """Return True when any hard live-loss limit is currently exceeded."""
+    def _current_hard_limit_reasons(self):
+        """Zwraca powody aktualnie przekroczonych twardych limitów strat."""
+        reasons = set()
         if self.live_net <= -MAX_LIVE_LOSS_SOL:
-            return True
+            reasons.add("net")
         if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
-            return True
-        return (MAX_LIVE_DRAWDOWN_SOL > 0
-                and self.live_peak - self.live_net >= MAX_LIVE_DRAWDOWN_SOL)
+            reasons.add("daily")
+        if (MAX_LIVE_DRAWDOWN_SOL > 0
+                and self.live_peak - self.live_net >= MAX_LIVE_DRAWDOWN_SOL):
+            reasons.add("drawdown")
+        return reasons
+
+    def _hard_limit_breached(self):
+        """Zwraca True, gdy którykolwiek twardy limit strat jest aktualnie przekroczony."""
+        return bool(self._current_hard_limit_reasons())
 
     def _enforce_limits(self):
         """Twardy limit strat: dzienny, drawdown i netto. Ustawia halted i opcjonalnie zamyka wszystkie pozycje."""
+        if self.halted and not self.halt_reasons:
+            # Starszy stan lub ręczne ustawienie haltu bez powodu: nie zdejmujemy blokady.
+            self.halt_reasons.add("unknown")
         today = dt.date.today()
         if today != self.day:
             self.day = today
             self.day_loss = 0.0
-            # Dzienny limit zaczyna się od nowa; limity netto/drawdown są
-            # natychmiast sprawdzane ponownie poniżej.
-            self.halted = False
+            # Nowy dzień zeruje tylko limit dzienny. Halt netto/drawdown
+            # pozostaje zatrzaśnięty do świadomego resetu.
+            self.halt_reasons.discard("daily")
+            self.halted = bool(self.halt_reasons)
         self.live_peak = max(self.live_peak, self.live_net)
-        trip = False
-        if self.live_net <= -MAX_LIVE_LOSS_SOL:
-            self.halted = True
+        reasons = self._current_hard_limit_reasons()
+        if "net" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: strata netto {self.live_net:+.4f} SOL <= -{MAX_LIVE_LOSS_SOL} SOL")
-            trip = True
-        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
-            self.halted = True
+        if "daily" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: strata dzienna {self.day_loss:.4f} SOL >= {MAX_DAILY_LOSS_SOL} SOL")
-            trip = True
-        if MAX_LIVE_DRAWDOWN_SOL > 0 and (self.live_peak - self.live_net) >= MAX_LIVE_DRAWDOWN_SOL:
-            self.halted = True
+        if "drawdown" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - self.live_net:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
-            trip = True
-        if trip and HARD_LIMIT_CLOSE_ALL:
+        self.halt_reasons |= reasons
+        self.halted = bool(self.halt_reasons)
+        if reasons and HARD_LIMIT_CLOSE_ALL:
             self._close_all_live("hard-limit")
 
     def _close_all_live(self, reason):
         """Wymuszone wyjście ze wszystkich otwartych pozycji po trafieniu twardego limitu straty."""
+        attempted = getattr(self, "_live_close_attempted", None)
+        if attempted is None:
+            attempted = set()
+            self._live_close_attempted = attempted
         for key in [k for k, v in self.pos.items() if v.get("real")]:
+            attempted.add(key)
             pos = self.pos.get(key)
             if not pos:
                 continue
@@ -1624,18 +2004,67 @@ class Engine:
             return
         if not addresses:
             return
-        for addr in addresses:
+        # Bounded polling (Phase D2): do not hammer providers for large watchlists.
+        # Process a rotating slice each tick; the rest follows in later cycles.
+        bs = max(1, int(COPY_WALLET_BATCH_SIZE))
+        if len(addresses) > bs:
+            start = self._copy_wallet_offset % len(addresses)
+            rotated = addresses[start:] + addresses[:start]
+            batch = rotated[:bs]
+            self._copy_wallet_offset = (start + bs) % len(addresses)
+        else:
+            batch = addresses
+        for addr in batch:
             try:
                 current = tracker.fetch(addr)
             except Exception:
                 continue
-            prev_row = self._copy_prev.get(addr)
             if current is None:
                 continue
+            # Phase C1: load persisted baseline instead of in-memory only.
+            prev_row = None
+            baseline_ts = None
             try:
-                signals = self._copy_trader.check_wallet(current, prev_row)
+                from ml.ml_base.wallet import latest_wallet_snapshot
+                prow = latest_wallet_snapshot(addr)
+                if isinstance(prow, dict):
+                    age = None
+                    try:
+                        age = time.time() - float(prow.get("ts") or 0)
+                    except (TypeError, ValueError):
+                        age = None
+                    # Convert persisted row to a dict usable by detect_copy_signals.
+                    holdings = []
+                    try:
+                        import json as _json
+                        raw = prow.get("holdings_json")
+                        if isinstance(raw, str):
+                            holdings = _json.loads(raw)
+                        elif isinstance(raw, list):
+                            holdings = raw
+                    except Exception:
+                        holdings = []
+                    prev_row = {
+                        "address": addr,
+                        "holdings": holdings if isinstance(holdings, list) else [],
+                        "tx_count_24h": prow.get("tx_count_24h"),
+                        "timestamp": prow.get("ts"),
+                        "baseline_ts": prow.get("baseline_ts") or prow.get("ts"),
+                    }
+                    baseline_ts = prev_row.get("baseline_ts")
             except Exception:
-                continue
+                prev_row = self._copy_prev.get(addr)
+            # Stale baseline handling is inside detect_copy_signals.
+            try:
+                signals = self._copy_trader.check_wallet(
+                    current, prev_row, baseline_ts=baseline_ts)
+            except Exception:
+                signals = []
+            # Persist current snapshot as the new baseline (additive).
+            try:
+                tracker.record(current)
+            except Exception:
+                pass
             self._copy_prev[addr] = current
             if signals:
                 log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
@@ -1720,7 +2149,8 @@ def main():
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
-    next_scan = next_tick = next_report = next_live = next_copy = 0.0
+    ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
+    next_scan = next_tick = next_report = next_live = next_copy = next_adaptive = 0.0
     while True:
         try:
             t = time.time()
@@ -1739,6 +2169,18 @@ def main():
             if t >= next_report:
                 eng.report()
                 next_report = t + REPORT_SEC
+            if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
+                try:
+                    from ml.ml_base.adaptive_strategy import compute_adaptive_ranking
+                    from ml.ml_base.market_regime import classify_regime
+                    md = _fetch_sol_market_data()
+                    regime = classify_regime(md) if md else None
+                    mode = "PAPER_ADVISORY" if PAPER_ADAPTIVE_MODE else "OBSERVE_ONLY"
+                    rec = compute_adaptive_ranking(regime=regime, mode=mode)
+                    log.info(f"[adaptive] status={rec.get('status')} regime={rec.get('regime')} ranking={rec.get('recommended_ranking') or rec.get('ranking')}")
+                except Exception as e:
+                    log.debug(f"adaptive ranking update failed: {e}")
+                next_adaptive = t + ADAPTIVE_SEC
         except Exception:
             log.exception("Błąd w pętli")
         time.sleep(min(1.0, TICK_SEC))

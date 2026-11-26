@@ -1,5 +1,10 @@
 """Build an ML row only from values observed at the decision timestamp."""
 
+# Spis treści (główne elementy):
+# - features_from_pool
+
+
+
 
 def features_from_pool(strategy: str, pool: dict) -> dict:
     """Map a normalized pool to the versioned feature contract.

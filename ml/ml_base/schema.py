@@ -1,4 +1,9 @@
 """Decision-time feature schema. Values are captured before outcomes are known."""
+
+# Spis treści (główne elementy):
+# - validate_features
+
+
 import math
 
 FEATURE_COLUMNS = [

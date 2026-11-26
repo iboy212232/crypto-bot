@@ -12,6 +12,22 @@ Builds on Stage 9 resilience primitives (CircuitBreaker, RateLimiter,
 TTLCache, OnchainSource) imported from :mod:`ml.ml_base.onchain`.
 """
 
+# Spis treści (główne elementy):
+# - _RpcCaller
+# - WalletSource
+# - GMGNWalletSource
+# - RPCWalletSource
+# - WalletIntel
+# - _merge_holdings
+# - _confidence_from_sources
+# - normalize_wallet_intel
+# - _default_sources
+# - fetch_wallet_intel
+# - wallet_for_decision
+# - _ensure_wallet_table
+
+
+
 import json
 import sqlite3
 import threading
@@ -52,6 +68,7 @@ except ImportError:  # pragma: no cover - gmgn is optional
 WALLET_VERSION = 1
 
 WALLET_TABLE = "wallet_snapshots"
+WALLET_BASELINES_TABLE = "wallet_baselines"
 
 # Known data sources
 SOURCE_WALLET = "wallet"
@@ -289,34 +306,60 @@ class RPCWalletSource(WalletSource):
                 balance_native = balance_native / SOL_LAMPORTS
         holdings = []
         holding_count = 0
-        accounts_raw = self._post("getTokenAccountsByOwner", [
+        accounts_raw_legacy = self._post("getTokenAccountsByOwner", [
             address, {"programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"},
             {"encoding": "jsonParsed"},
         ])
-        if isinstance(accounts_raw, dict):
+        accounts_raw_t22 = self._post("getTokenAccountsByOwner", [
+            address, {"programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"},
+            {"encoding": "jsonParsed"},
+        ])
+        seen_accounts = set()
+        for accounts_raw in (accounts_raw_legacy, accounts_raw_t22):
+            if not isinstance(accounts_raw, dict):
+                continue
             value = accounts_raw.get("value") or []
-            if isinstance(value, list):
-                holding_count = len(value)
-                for acct in value:
-                    if not isinstance(acct, dict):
+            if not isinstance(value, list):
+                continue
+            for acct in value:
+                if not isinstance(acct, dict):
+                    continue
+                pubkey = acct.get("pubkey")
+                data = (acct.get("account") or {}).get("data") or {}
+                if isinstance(data, dict):
+                    parsed = data.get("parsed") or {}
+                    info = parsed.get("info") or {}
+                    token_amount = info.get("tokenAmount") or {}
+                    key = (pubkey, info.get("mint"), token_amount.get("amount"))
+                    if key in seen_accounts:
                         continue
-                    data = (acct.get("account") or {}).get("data") or {}
-                    if isinstance(data, dict):
-                        parsed = data.get("parsed") or {}
-                        info = parsed.get("info") or {}
-                        token_amount = info.get("tokenAmount") or {}
-                        holdings.append({
-                            "mint": info.get("mint"),
-                            "amount": token_amount.get("amount"),
-                            "ui_amount": token_amount.get("uiAmountString"),
-                            "decimals": token_amount.get("decimals"),
-                        })
-        # Recent signature count as a lightweight activity signal.
+                    seen_accounts.add(key)
+                    holdings.append({
+                        "mint": info.get("mint"),
+                        "amount": token_amount.get("amount"),
+                        "ui_amount": token_amount.get("uiAmountString"),
+                        "decimals": token_amount.get("decimals"),
+                        "program": parsed.get("type"),
+                    })
+        holding_count = len(holdings)
+        # Recent signature count filtered to the last 24 hours where blockTime is available.
         tx_count_24h = 0
         sigs_raw = self._post("getSignaturesForAddress", [address,
                                                           {"limit": 1000}])
+        now = time.time()
+        cutoff = now - 86400
         if isinstance(sigs_raw, list):
-            tx_count_24h = len(sigs_raw)
+            has_blocktime = any(isinstance(s, dict) and s.get("blockTime") is not None
+                               for s in sigs_raw)
+            if has_blocktime:
+                tx_count_24h = sum(
+                    1 for s in sigs_raw
+                    if isinstance(s, dict) and isinstance(s.get("blockTime"), (int, float))
+                    and s["blockTime"] >= cutoff
+                )
+            else:
+                tx_count_24h = len(sigs_raw)
+        accounts_raw = accounts_raw_legacy if isinstance(accounts_raw_legacy, dict) else {}
         return {
             "provider": self.name,
             "address": address,
@@ -325,6 +368,7 @@ class RPCWalletSource(WalletSource):
             "holding_count": holding_count,
             "holdings": holdings,
             "tx_count_24h": tx_count_24h,
+            "recent_signature_count": tx_count_24h,
             "labels": [],
             "pnl_24h_usd": None,
             "pnl_7d_usd": None,
@@ -332,8 +376,7 @@ class RPCWalletSource(WalletSource):
             "win_rate": None,
             "raw": {
                 "balance": balance_raw if isinstance(balance_raw, dict) else {},
-                "accounts": accounts_raw if isinstance(accounts_raw, dict)
-                else {},
+                "accounts": accounts_raw,
                 "signatures": sigs_raw if isinstance(sigs_raw, list) else [],
             },
         }
@@ -508,6 +551,7 @@ def normalize_wallet_intel(address: str, raws: list[dict],
 
     confidence = _confidence_from_sources(sources, missing_core)
     merged["confidence"] = confidence
+    merged["stale"] = (not sources) or confidence == CONFIDENCE_UNKNOWN
     merged["sources"] = sources
     merged["provider"] = provider or SOURCE_WALLET
     merged["timestamp"] = merged.get("timestamp") or time.time()
@@ -621,6 +665,32 @@ def _ensure_wallet_table(con):
     """)
 
 
+def _ensure_wallet_baseline_table(con):
+    con.executescript(f"""
+    CREATE TABLE IF NOT EXISTS {WALLET_BASELINES_TABLE} (
+        baseline_id TEXT PRIMARY KEY,
+        address TEXT NOT NULL,
+        chain TEXT NOT NULL DEFAULT 'solana',
+        baseline_ts REAL NOT NULL,
+        holdings_json TEXT,
+        source TEXT,
+        max_age_sec REAL,
+        created_at REAL NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS idx_wallet_baseline_address
+        ON {WALLET_BASELINES_TABLE}(address);
+    CREATE INDEX IF NOT EXISTS idx_wallet_baseline_ts
+        ON {WALLET_BASELINES_TABLE}(baseline_ts);
+    """)
+    # Additive migration: baseline_ts column on wallet_snapshots (if missing).
+    try:
+        cols = {r[1] for r in con.execute(
+            f"PRAGMA table_info({WALLET_TABLE})").fetchall()}
+        if "baseline_ts" not in cols:
+            con.execute(f"ALTER TABLE {WALLET_TABLE} ADD COLUMN baseline_ts REAL")
+            con.commit()
+    except Exception:
+        pass
 def record_wallet_snapshot(intel: WalletIntel | dict,
                            db_path=DEFAULT_DB) -> str:
     """Persist a WalletIntel snapshot.  Returns snapshot_id.
@@ -755,6 +825,115 @@ def wallet_summary(db_path=DEFAULT_DB, period: Optional[float] = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Per-wallet baseline helpers (Phase C1)
+# ---------------------------------------------------------------------------
+
+
+def record_wallet_baseline(address: str, holdings: Any = None,
+                          baseline_ts: Optional[float] = None,
+                          source: Optional[str] = None,
+                          chain: str = "solana",
+                          max_age_sec: Optional[float] = None,
+                          db_path=DEFAULT_DB) -> str:
+    """Persist a per-wallet baseline snapshot. Additive only."""
+    if not address or not str(address).strip():
+        raise ValueError("address is required")
+    now = time.time()
+    ts = float(baseline_ts) if baseline_ts is not None else now
+    bid = str(uuid.uuid4())
+    con = connect(db_path)
+    try:
+        _ensure_wallet_baseline_table(con)
+        con.execute(
+            f"""INSERT INTO {WALLET_BASELINES_TABLE}
+               (baseline_id, address, chain, baseline_ts, holdings_json, source,
+                max_age_sec, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                bid,
+                str(address),
+                str(chain),
+                ts,
+                None if holdings is None else json.dumps(list(holdings), default=str),
+                source,
+                _to_float(max_age_sec),
+                now,
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return bid
+
+
+save_wallet_baseline = record_wallet_baseline
+
+
+def latest_wallet_baseline(address: str, db_path=DEFAULT_DB) -> Optional[dict]:
+    """Return the most recent persisted baseline for *address* (or None)."""
+    if not address:
+        return None
+    con = connect(db_path)
+    try:
+        _ensure_wallet_baseline_table(con)
+        row = con.execute(
+            f"""SELECT * FROM {WALLET_BASELINES_TABLE}
+                WHERE address=? ORDER BY baseline_ts DESC, created_at DESC LIMIT 1""",
+            (str(address),),
+        ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        # decode holdings
+        try:
+            out["holdings"] = _json_list(out.get("holdings_json"))
+        except Exception:
+            out["holdings"] = []
+        return out
+    finally:
+        con.close()
+
+
+load_wallet_baseline = latest_wallet_baseline
+
+
+def wallet_baseline_age(address: str, now: Optional[float] = None,
+                       db_path=DEFAULT_DB) -> Optional[float]:
+    base = latest_wallet_baseline(address, db_path=db_path)
+    if not base or base.get("baseline_ts") is None:
+        return None
+    n = time.time() if now is None else float(now)
+    try:
+        return max(0.0, n - float(base["baseline_ts"]))
+    except (TypeError, ValueError):
+        return None
+
+
+def is_baseline_fresh(address: str, max_age_sec: float = 300.0,
+                     now: Optional[float] = None,
+                     db_path=DEFAULT_DB) -> bool:
+    age = wallet_baseline_age(address, now=now, db_path=db_path)
+    if age is None:
+        return False
+    try:
+        return age <= float(max_age_sec)
+    except (TypeError, ValueError):
+        return False
+
+
+def _json_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    if not value:
+        return []
+    try:
+        result = json.loads(value)
+        return result if isinstance(result, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+# ---------------------------------------------------------------------------
 # OOP-style wrapper
 # ---------------------------------------------------------------------------
 
@@ -830,4 +1009,11 @@ __all__ = [
     "WalletTracker",
     "WalletIntelTracker",
     "WalletTrackerAlias",
+    "WALLET_BASELINES_TABLE",
+    "record_wallet_baseline",
+    "save_wallet_baseline",
+    "latest_wallet_baseline",
+    "load_wallet_baseline",
+    "wallet_baseline_age",
+    "is_baseline_fresh",
 ]

@@ -7,6 +7,22 @@ freshness-tagged market-regime snapshot from data available at decision time
 
 Regimes: BULLISH, BEARISH, SIDEWAYS, HIGH_VOLATILITY, LOW_LIQUIDITY, UNKNOWN.
 """
+
+# Spis treści (główne elementy):
+# - _FlexVersion
+# - _to_float
+# - _get
+# - RegimeSnapshot
+# - _extract_features
+# - _classify_from_features
+# - classify_regime
+# - build_snapshot
+# - create_snapshot
+# - make_snapshot
+# - snapshot_regime
+# - market_regime_snapshot
+
+
 import json
 import math
 import sqlite3

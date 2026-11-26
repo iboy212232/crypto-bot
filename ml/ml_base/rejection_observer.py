@@ -9,6 +9,21 @@ outcomes for later filter-quality review.
 All scheduling is persisted in SQLite so it survives restarts.
 """
 
+# Spis treści (główne elementy):
+# - _ensure_table
+# - schedule_observations
+# - get_pending_observations
+# - classify_outcome
+# - record_observation
+# - expire_stale
+# - process_pending
+# - observer_summary
+# - schedule_from_rejections
+# - RejectionObserver
+# - schedule_from_rejection
+
+
+
 import json
 import sqlite3
 import time

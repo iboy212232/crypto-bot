@@ -7,6 +7,8 @@ Review of the live-money path in `dex_bot.py`. Paper scanning is mostly consiste
 
 ## 1. Loss limits do not survive a restart
 `day_loss`, `halted`, and `live_peak` existed only in memory. `_save` / `_load` now persist them (plus `day`).
+Limity netto i drawdown pozostają zatrzaśnięte po północy i restarcie aż do
+świadomego resetu (`halt_reasons`); dzienny halt wygasa z końcem dnia.
 
 ## 2. A live position with no tokens is never closed during a forced exit
 `_close_all_live` now treats a zero token balance like `_manage_live` (via `_live_missing`), booking the loss and freeing the slot. `_live_missing` also updates `day_loss` and writes `dex_live_trades.csv`. Ambiguous on-chain sells are reconciled via SOL balance delta in `_live_sell`.
@@ -19,3 +21,5 @@ Recovery path now stores `real_qty = bal - before`.
 
 ## Also
 Trailing stop can now fire: trailing condition is evaluated before the take-profit exit in both `_manage` and `_manage_live`.
+P&L w `_live_sell` jest naliczany dopiero po zapisie wiersza transakcji, co
+zapobiega podwójnemu naliczeniu przy błędzie zapisu.

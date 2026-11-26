@@ -35,9 +35,9 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         pool = "pool-lowliq"
         p = {
             "pool": pool, "mint": "mint-low", "name": "lowliq",
-            "price": 1.0, "liq": MIN_LIQ - 1, "age": 10,
-            "pc_m5": 1, "pc_h1": 1, "buys": 10, "sells": 5,
-            "buyers": 5, "sellers": 2, "_source": "geckoterminal",
+            "price": 1.0, "liq": MIN_LIQ - 1, "age": MIN_AGE_MIN,
+            "pc_m5": 1, "pc_h1": 1, "buys": 10, "sells": MIN_SELLS_M5,
+            "buyers": MIN_BUYERS_M5, "sellers": 2, "_source": "geckoterminal",
         }
         eng.watch[pool] = {"p": p, "safe": None}
         src = MagicMock()
@@ -46,6 +46,7 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         with (
             patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"),
             patch("dex_bot.schedule_from_rejection"),
+            patch.object(dex_bot, "memory", None),
         ):
             eng.tick(src)
         self.assertTrue(recorded)
@@ -57,9 +58,9 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         pool = "pool-unsafe"
         p = {
             "pool": pool, "mint": "mint-unsafe", "name": "unsafe",
-            "price": 1.0, "liq": MIN_LIQ + 1000, "age": 10,
-            "pc_m5": 1, "pc_h1": 1, "buys": 10, "sells": 5,
-            "buyers": 5, "sellers": 2, "_source": "geckoterminal",
+            "price": 1.0, "liq": MIN_LIQ + 1000, "age": MIN_AGE_MIN,
+            "pc_m5": 1, "pc_h1": 1, "buys": 10, "sells": MIN_SELLS_M5,
+            "buyers": MIN_BUYERS_M5, "sellers": 2, "_source": "geckoterminal",
         }
         eng.watch[pool] = {"p": p, "safe": None}
         src = MagicMock()
@@ -69,6 +70,7 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         with (
             patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"),
             patch("dex_bot.schedule_from_rejection"),
+            patch.object(dex_bot, "memory", None),
         ):
             eng.tick(src)
         self.assertTrue(recorded)
@@ -81,9 +83,9 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         pool = "pool-unsafe2"
         p = {
             "pool": pool, "mint": "mint-unsafe2", "name": "unsafe2",
-            "price": 1.0, "liq": MIN_LIQ + 1000, "age": 10,
-            "pc_m5": 1, "pc_h1": 1, "buys": 10, "sells": 5,
-            "buyers": 5, "sellers": 2, "_source": "geckoterminal",
+            "price": 1.0, "liq": MIN_LIQ + 1000, "age": MIN_AGE_MIN,
+            "pc_m5": 1, "pc_h1": 1, "buys": 10, "sells": MIN_SELLS_M5,
+            "buyers": MIN_BUYERS_M5, "sellers": 2, "_source": "geckoterminal",
         }
         eng.watch[pool] = {"p": p, "safe": None}
         src = MagicMock()
@@ -92,6 +94,7 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         with (
             patch("dex_bot.record_rejection", side_effect=RuntimeError("db down")),
             patch("dex_bot.schedule_from_rejection"),
+            patch.object(dex_bot, "memory", None),
         ):
             eng.tick(src)  # must not raise
         self.assertNotIn(pool, eng.watch)

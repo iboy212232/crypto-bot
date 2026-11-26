@@ -1,4 +1,9 @@
 """Append-only, best-effort telemetry for LIVE swap execution quality."""
+
+# Spis treści (główne elementy):
+# - record
+
+
 import json
 import logging
 import os

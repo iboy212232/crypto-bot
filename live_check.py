@@ -18,6 +18,21 @@ Uruchomienie:
 Bez --i-understand nic nie jest wysyłane. To jedyny moment, w którym ten
 skrypt dotyka środków.
 """
+
+# Spis treści (główne elementy):
+# - report
+# - caution
+# - section
+# - check_config
+# - check_wallet
+# - check_rpc
+# - check_jupiter
+# - check_roundtrip
+# - check_state
+# - check_trade
+# - main
+
+
 import os, sys, json, time, argparse
 
 try:

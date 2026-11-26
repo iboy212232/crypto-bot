@@ -26,7 +26,9 @@ class BotCaptureTests(unittest.TestCase):
         self.assertEqual(record.call_args.kwargs["ts"], 123.0)
         self.assertEqual(audit.call_args.args[0], "decision-0")
         self.assertEqual(audit.call_args.args[1]["pool_condition"], "uptrend")
-        shadow.assert_called_once_with("decision-0", features)
+        shadow.assert_called_once()
+        self.assertEqual(shadow.call_args.args[0], "decision-0")
+        self.assertEqual(shadow.call_args.args[1], features)
 
     def test_storage_failure_does_not_abort_entry_capture_call(self):
         engine = dex_bot.Engine(persist=False)

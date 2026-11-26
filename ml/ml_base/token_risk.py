@@ -12,6 +12,22 @@ Persistence (additive): ``token_risk_scores`` table in the ML SQLite database.
 All logic testable offline with fixtures.
 """
 
+# Spis treści (główne elementy):
+# - TokenRisk
+# - _risk_level
+# - analyze_token_risk
+# - is_risk_acceptable
+# - fetch_token_risk
+# - safe_token_risk
+# - _ensure_risk_table
+# - record_token_risk
+# - get_token_risk
+# - latest_token_risk
+# - risk_summary
+# - _decode_row
+
+
+
 import json
 import time
 import uuid

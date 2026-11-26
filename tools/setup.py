@@ -5,6 +5,21 @@ zapisuje `.env` z uprawnieniami 600. Nie wypisuje prywatnych kluczy.
 Uruchom:  python tools/setup.py
 Bez terminala (np. CI):  python tools/setup.py --defaults
 """
+
+# Spis treści (główne elementy):
+# - read_env
+# - ask
+# - choose
+# - valid_rpc
+# - wallet_pubkey
+# - set_key
+# - write_env
+# - mask
+# - interactive_setup
+# - defaults_setup
+# - main
+
+
 import argparse
 import getpass
 import json
@@ -215,6 +230,17 @@ def interactive_setup():
     else:
         rpc = PUBLIC_RPC
 
+    fallback_default = env.get("SOLANA_RPC_FALLBACKS", "")
+    fallback_raw = ask("SOLANA_RPC_FALLBACKS (przecinek, opcjonalne)", fallback_default)
+    fallbacks = []
+    for candidate in [x.strip() for x in fallback_raw.split(",") if x.strip()]:
+        ok, why = valid_rpc(candidate)
+        if ok or ask(f"  {candidate}: {why}. Użyć mimo to? (t/N)", "n").lower() == "t":
+            fallbacks.append(candidate)
+        else:
+            print(f"  pomijam: {candidate}")
+    fallback_value = ",".join(fallbacks)
+
     wallet_path = env.get("SOLANA_KEYPAIR_PATH", "")
     wallet_b58 = ""
     if mode == "live":
@@ -258,6 +284,7 @@ def interactive_setup():
         "LIVE_MODE": mode,
         "LIVE_CONFIRM": "YES" if mode == "live" else "",
         "SOLANA_RPC": rpc,
+        "SOLANA_RPC_FALLBACKS": fallback_value,
         **amount,
     }
     if jupiter:
@@ -273,6 +300,7 @@ def defaults_setup():
         "LIVE_MODE": "off",
         "LIVE_CONFIRM": "",
         "SOLANA_RPC": PUBLIC_RPC,
+        "SOLANA_RPC_FALLBACKS": "",
         "TRADE_USD": "10",
         "DEMO_START_USD": "1000",
     }, "off", "")
