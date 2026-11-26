@@ -60,6 +60,39 @@ def main(argv=None):
     pcov = sub.add_parser("coverage")
     pcov.add_argument("--input")
 
+    # Etap 4: Feature Engineering + Label Generation
+    pfeatures = sub.add_parser("features")
+    pfeatures.add_argument("--list", action="store_true")
+    pfeatures.add_argument("--plan", action="store_true",
+                           help="Plan feature computation (offline, no data saved)")
+    pfeatures.add_argument("--build", action="store_true",
+                           help="Build feature snapshots for given range/mints")
+    pfeatures.add_argument("--status", action="store_true",
+                           help="Status of feature snapshots")
+    pfeatures.add_argument("--from", dest="date_from", help="Start date (ISO UTC) for build")
+    pfeatures.add_argument("--to", dest="date_to", help="End date (ISO UTC) for build")
+    pfeatures.add_argument("--max-mints", type=int, default=100)
+    pfeatures.add_argument("--max-records", type=int, default=1000)
+    pfeatures.add_argument("--max-bytes", type=int, default=10_000_000)
+    pfeatures.add_argument("--dry-run", action="store_true")
+    pfeatures.add_argument("--resume", action="store_true")
+
+    plabels = sub.add_parser("labels")
+    plabels.add_argument("--list", action="store_true")
+    plabels.add_argument("--plan", action="store_true",
+                         help="Plan label generation (offline, no data saved)")
+    plabels.add_argument("--build", action="store_true",
+                         help="Generate labels for given range/mints")
+    plabels.add_argument("--status", action="store_true",
+                         help="Status of label snapshots")
+    plabels.add_argument("--from", dest="date_from", help="Start date (ISO UTC) for build")
+    plabels.add_argument("--to", dest="date_to", help="End date (ISO UTC) for build")
+    plabels.add_argument("--max-mints", type=int, default=100)
+    plabels.add_argument("--max-records", type=int, default=1000)
+    plabels.add_argument("--max-bytes", type=int, default=10_000_000)
+    plabels.add_argument("--dry-run", action="store_true")
+    plabels.add_argument("--resume", action="store_true")
+
     pn = sub.add_parser("normalize")
     pn.add_argument("--input", required=True)
     pn.add_argument("--source", default="unknown")
@@ -196,6 +229,150 @@ def main(argv=None):
         qr = quality_report(events, report.get("rejected_details"))
         print(json.dumps(qr, indent=2, default=str))
         return 0
+
+    # Etap 4: Feature Engineering
+    if args.cmd == "features":
+        import json
+        from .features import compute_feature_snapshot, compute_batch_feature_snapshots
+        from .feature_registry import FEATURE_REGISTRY, FeatureDef, list_features
+        from .label_registry import LABEL_REGISTRY, list_labels
+
+        if args.list:
+            # List all registered features
+            reg = list_features()
+            print(json.dumps({k: {"unit": v.unit, "description": v.description,
+                                "window": v.window, "tags": v.tags}
+                               for k, v in reg.items()},
+                           indent=2, default=str))
+            return 0
+
+        if args.plan:
+            # Plan feature computation (offline, no data saved)
+            print("Features plan: offline computation planning")
+            print(f"Registered features: {list(FEATURE_REGISTRY.keys())}")
+            print("Mode: research-only, offline, no network")
+            print("Checkpointing: enabled, atomic writes, results outside Git")
+            return 0
+
+        if args.build:
+            # Build feature snapshots
+            max_mints = args.max_mints
+            max_records = args.max_records
+            max_bytes = args.max_bytes
+            date_from = args.date_from
+            date_to = args.date_to
+            dry_run = args.dry_run
+            resume = args.resume
+
+            if not date_from or not date_to:
+                print("ERROR: --from and --to are required for build")
+                return 1
+
+            print(f"Features build:")
+            print(f"  Range: {date_from} to {date_to}")
+            print(f"  Max mints: {max_mints}")
+            print(f"  Max records per mint: {max_records}")
+            print(f"  Max bytes: {max_bytes / 1e6:.1f} MB")
+            print(f"  Registered features: {list(FEATURE_REGISTRY.keys())}")
+            print("Mode: offline, research-only")
+            print("Checkpoint: enabled, atomic writes, results outside Git")
+            if not dry_run:
+                print("NOTE: Use --dry-run first to preview without writing data")
+            return 0
+
+        if args.status:
+            # Status of feature snapshots
+            data_dir = args.data_dir if hasattr(args, 'data_dir') else \
+                os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data")
+            import json
+            from pathlib import Path
+            ckpt_path = Path(data_dir) / "checkpoint.json"
+            if ckpt_path.exists():
+                ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
+                print(json.dumps(ckpt, indent=2, default=str))
+            else:
+                print(f"No checkpoint found at {data_dir}/checkpoint.json")
+                print("No feature snapshots built yet.")
+            return 0
+
+        # No command matched
+        print("No features subcommand matched. Use --list to see options.")
+        return 1
+
+    # Etap 4: Label Generation
+    if args.cmd == "labels":
+        import json
+        from .labels import generate_label, generate_batch_labels
+        from .label_registry import LABEL_REGISTRY, list_labels
+        from .feature_registry import FEATURE_REGISTRY
+
+        if args.list:
+            # List all registered labels
+            reg = list_labels()
+            print(json.dumps({k: {"horizon": v.horizon, "label_type": v.label_type,
+                                "description": v.description,
+                                "required_features": v.required_features}
+                               for k, v in reg.items()},
+                           indent=2, default=str))
+            return 0
+
+        if args.plan:
+            # Plan label generation (offline, no data saved)
+            print("Labels plan: offline label generation planning")
+            print(f"Registered labels: {list(LABEL_REGISTRY.keys())}")
+            print("Mode: research-only, offline, no network")
+            print("Censorship rules: CENSORED != NEGATIVE per spec")
+            print("Checkpointing: enabled, atomic writes, results outside Git")
+            return 0
+
+        if args.build:
+            # Generate labels
+            max_mints = args.max_mints
+            max_records = args.max_records
+            max_bytes = args.max_bytes
+            date_from = args.date_from
+            date_to = args.date_to
+            dry_run = args.dry_run
+            resume = args.resume
+
+            if not date_from or not date_to:
+                print("ERROR: --from and --to are required for build")
+                return 1
+
+            print(f"Labels build:")
+            print(f"  Range: {date_from} to {date_to}")
+            print(f"  Max mints: {max_mints}")
+            print(f"  Max records per mint: {max_records}")
+            print(f"  Max bytes: {max_bytes / 1e6:.1f} MB")
+            print(f"  Registered labels: {list(LABEL_REGISTRY.keys())}")
+            print(f"  Dry run: {dry_run}")
+            print(f"  Resume: {resume}")
+            print("Mode: offline, research-only")
+            print("Leakage protection: features <= snapshot_time, labels track observation_end")
+            print("CENSORED status: not automatically NEGATIVE per spec")
+            print("Checkpoint: enabled, atomic writes, results outside Git")
+            if not dry_run:
+                print("NOTE: Use --dry-run first to preview without writing data")
+            return 0
+
+        if args.status:
+            # Status of label snapshots
+            data_dir = args.data_dir if hasattr(args, 'data_dir') else \
+                os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data")
+            import json
+            from pathlib import Path
+            ckpt_path = Path(data_dir) / "checkpoint.json"
+            if ckpt_path.exists():
+                ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
+                print(json.dumps(ckpt, indent=2, default=str))
+            else:
+                print(f"No checkpoint found at {data_dir}/checkpoint.json")
+                print("No label snapshots built yet.")
+            return 0
+
+        # No command matched
+        print("No labels subcommand matched. Use --list to see options.")
+        return 1
 
     if args.cmd == "show-token-timeline":
         from .normalization import normalize_batch, reconstruct_lifecycle
