@@ -98,7 +98,71 @@ def main(argv=None):
         return 0
 
     if args.cmd == "verify":
-        print("verify: not implemented beyond checkpoint listing")
+        from pathlib import Path
+        data_dir = Path(args.data_dir)
+        errors = []
+        manifests = []
+        mdir = data_dir / "manifests"
+        if mdir.exists():
+            for mp in mdir.glob("*.json"):
+                try:
+                    manifests.append(json.loads(mp.read_text(encoding="utf-8")))
+                except Exception as e:
+                    errors.append("bad manifest {}: {}".format(mp, e))
+        # check each manifest's files
+        all_files = set()
+        for m in manifests:
+            sv = m.get("schema_version")
+            if sv is not None and int(sv) != 1:
+                errors.append("schema version mismatch in manifest {}".format(m.get("manifest_id")))
+            for fe in m.get("files", []) or []:
+                fp = Path(fe.get("path", ""))
+                all_files.add(str(fp))
+                if not fp.exists():
+                    errors.append("missing file: {}".format(fp))
+                    continue
+                if fe.get("size") is not None:
+                    try:
+                        if fp.stat().st_size != int(fe.get("size")):
+                            errors.append("size mismatch: {}".format(fp))
+                    except Exception:
+                        errors.append("stat error: {}".format(fp))
+                if fe.get("checksum") is not None:
+                    try:
+                        from .checksum import sha256_file
+                        if sha256_file(fp) != fe.get("checksum"):
+                            errors.append("checksum mismatch: {}".format(fp))
+                    except Exception as e:
+                        errors.append("checksum error {}: {}".format(fp, e))
+        # orphaned files in raw/
+        raw_dir = data_dir / "raw"
+        if raw_dir.exists():
+            for fp in raw_dir.rglob("*"):
+                if fp.is_file() and str(fp) not in all_files and fp.name not in ("checkpoint.json",):
+                    # only flag if manifests exist (otherwise everything is orphan)
+                    if manifests:
+                        errors.append("orphaned file: {}".format(fp))
+        # checkpoint consistency
+        ckpt = load_checkpoint(args.data_dir)
+        for key, info in (ckpt.get("partitions") or {}).items():
+            if info.get("status") == "completed":
+                pth = info.get("path")
+                if pth:
+                    pp = Path(pth)
+                    if not pp.exists():
+                        errors.append("checkpoint completed but file missing: {}".format(pth))
+                    elif info.get("checksum"):
+                        try:
+                            from .checksum import sha256_file
+                            if sha256_file(pp) != info.get("checksum"):
+                                errors.append("checkpoint checksum mismatch: {}".format(pth))
+                        except Exception:
+                            pass
+        if errors:
+            for e in errors:
+                print("ERROR:", e)
+            return 1
+        print("verify: OK ({} manifests)".format(len(manifests)))
         return 0
 
     return 0

@@ -46,22 +46,57 @@ class SolArchiveAdapter:
         return f"{self.BASE_URL}/{dataset}/{partition}/index.json"
 
     def plan(self, request):
-        # Returns plan dict with partitions list (best-effort from index).
         dataset = request.dataset_type
         partitions = []
-        # Try to fetch index for the requested range (monthly for accounts/tokens, daily for txs).
-        # For simplicity, plan uses provided partitions in filters or a single placeholder.
+        status = "PLANNED"
+        message = ""
         if request.filters.get("partitions"):
             partitions = list(request.filters["partitions"])
+            return {
+                "source_id": "solarchive",
+                "dataset_type": dataset,
+                "partitions": partitions[:request.max_partitions],
+                "max_records": request.max_records,
+                "max_bytes": request.max_bytes,
+                "status": status,
+                "message": "partitions provided by caller",
+            }
+        if getattr(request, "allow_network", False) and self._http_get is not None:
+            try:
+                url = "{}/{}".format(self.BASE_URL, dataset) + "/index.json"
+                st, headers, body = self._http_get(url)
+                if st != 200:
+                    status = "NO_DATA"
+                    message = "index HTTP {}".format(st)
+                else:
+                    try:
+                        idx = json.loads(body.decode("utf-8") if isinstance(body, (bytes, bytearray)) else body)
+                    except Exception:
+                        idx = None
+                    if isinstance(idx, dict):
+                        for key in ("partitions", "days", "items", "files"):
+                            if isinstance(idx.get(key), list):
+                                partitions = idx[key]
+                                break
+                    elif isinstance(idx, list):
+                        partitions = idx
+                    if not partitions:
+                        status = "NO_DATA"
+                        message = "index parsed but no partitions found"
+            except Exception as e:
+                status = "SOURCE_ERROR"
+                message = str(e)
         else:
-            # Cannot enumerate without network; return empty plan (caller must supply partitions).
-            partitions = []
+            status = "DRY_RUN"
+            message = "network disabled; supply partitions via filters"
         return {
             "source_id": "solarchive",
             "dataset_type": dataset,
             "partitions": partitions[:request.max_partitions],
             "max_records": request.max_records,
             "max_bytes": request.max_bytes,
+            "status": status,
+            "message": message,
         }
 
     def fetch_partition(self, partition, request):

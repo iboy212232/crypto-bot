@@ -50,20 +50,100 @@ def run_import(adapter, request, http_get=None, sleep_fn=None):
     Path(data_dir).mkdir(parents=True, exist_ok=True)
     ckpt = load_checkpoint(data_dir)
 
+    lookups = request.filters.get("lookups") if isinstance(request.filters, dict) else None
+    if lookups:
+        records_seen = 0
+        records_written = 0
+        partitions_seen = 0
+        errors = []
+        for lk in lookups[:request.max_requests]:
+            if partitions_seen >= request.max_partitions:
+                break
+            if records_written >= request.max_records:
+                break
+            partitions_seen += 1
+            path = lk if isinstance(lk, str) else (lk.get("path") if isinstance(lk, dict) else None)
+            if not path:
+                errors.append("missing lookup path")
+                continue
+            try:
+                body, status = adapter.fetch_lookup(path, request)
+            except Exception as e:
+                errors.append(str(e))
+                continue
+            if status != "OK":
+                errors.append(status)
+                if status == "RATE_LIMITED":
+                    break
+                continue
+            records_seen += 1
+            records_written += 1
+        manifest_dir = Path(data_dir) / "manifests"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        from .manifest import create_manifest
+        manifest = create_manifest({
+            "source_id": request.source_id,
+            "dataset_type": request.dataset_type,
+            "requested_range": f"{request.start}..{request.end}",
+            "status": "PARTIAL" if errors else "SUCCESS",
+            "records_seen": records_seen,
+            "records_written": records_written,
+            "partitions_seen": partitions_seen,
+            "errors": errors,
+            "coverage_notes": "lookup mode",
+        }, manifest_dir / "manifest_{}.json".format(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")))
+        status = "PARTIAL" if errors else ("SUCCESS" if records_written > 0 else "NO_DATA")
+        return ImportResult(
+            status=status,
+            source_id=request.source_id,
+            dataset_type=request.dataset_type,
+            requested_range=f"{request.start}..{request.end}",
+            records_seen=records_seen,
+            records_written=records_written,
+            partitions_seen=partitions_seen,
+            bytes_downloaded=0,
+            checksum=None,
+            started_at=started,
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            errors=errors,
+            coverage_notes="lookup mode",
+            manifest_id=manifest.get("manifest_id"),
+        )
+
     plan = adapter.plan(request)
     partitions = plan.get("partitions", [])[:request.max_partitions]
 
     for part in partitions:
         key = str(part) if not isinstance(part, dict) else (part.get("id") or part.get("name") or str(part))
-        if is_completed(ckpt, key):
+        if is_completed(ckpt, key, data_dir=data_dir):
             continue
+        if partitions_seen >= request.max_partitions:
+            break
+        if records_written >= request.max_records:
+            break
+        if bytes_downloaded >= request.max_bytes:
+            break
         partitions_seen += 1
         if partitions_seen > request.max_partitions:
             break
         mark_partition(ckpt, key, "running")
         save_checkpoint(data_dir, ckpt)
         try:
-            raw, status = adapter.fetch_partition(part, request)
+            from .retry import retry_call, is_transient
+            def _fetch():
+                try:
+                    raw, status = adapter.fetch_partition(part, request)
+                    ok = (status == "OK")
+                    code = 200 if ok else (429 if status == "RATE_LIMITED" else 500)
+                    if status in ("NO_DATA",):
+                        code = 404
+                    return ok, code, (raw, status), None
+                except Exception as e:
+                    return False, None, None, e
+            ok, code, result, exc = retry_call(_fetch, max_attempts=3, sleep_fn=lambda x: None)
+            if exc is not None:
+                raise exc
+            raw, status = result if result is not None else (None, "SOURCE_ERROR")
             if status != "OK":
                 if status == "RATE_LIMITED":
                     mark_partition(ckpt, key, "failed", error=status)
