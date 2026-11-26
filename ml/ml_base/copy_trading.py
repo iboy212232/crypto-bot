@@ -115,6 +115,7 @@ def _ensure_copy_tables(con):
         token TEXT,
         action TEXT NOT NULL,
         amount_usd REAL,
+        token_amount REAL,
         source_tx TEXT,
         confidence TEXT NOT NULL DEFAULT 'low',
         label TEXT,
@@ -130,6 +131,15 @@ def _ensure_copy_tables(con):
     CREATE INDEX IF NOT EXISTS idx_copy_signals_copied
         ON {COPY_SIGNALS_TABLE}(copied);
     """)
+    # Additive migration for databases created before token_amount existed.
+    try:
+        cols = {r[1] for r in con.execute(
+            f"PRAGMA table_info({COPY_SIGNALS_TABLE})").fetchall()}
+        if "token_amount" not in cols:
+            con.execute(f"ALTER TABLE {COPY_SIGNALS_TABLE} ADD COLUMN token_amount REAL")
+            con.commit()
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -248,13 +258,21 @@ def detect_copy_signals(current: WalletIntel | dict,
         if address not in watched:
             return []
 
+    # First observation: establish a baseline, never emit buy/sell signals.
+    if previous is None:
+        return []
+
     prev = {}
-    if previous is not None:
-        try:
-            prev = previous.to_dict() if isinstance(previous, WalletIntel) \
-                else dict(previous)
-        except Exception:  # pragma: no cover - defensive
-            prev = {}
+    try:
+        prev = previous.to_dict() if isinstance(previous, WalletIntel) \
+            else dict(previous or {})
+    except Exception:  # pragma: no cover - defensive
+        prev = {}
+
+    # A missing holdings list means the provider did not return usable data.
+    # Never infer buys/sells/transfers from an unavailable snapshot.
+    if not isinstance(cur.get("holdings"), list) or not isinstance(prev.get("holdings"), list):
+        return []
 
     cur_holdings = cur.get("holdings") or []
     prev_holdings = prev.get("holdings") or []
@@ -271,7 +289,7 @@ def detect_copy_signals(current: WalletIntel | dict,
         amount = _ui_amount(h)
         signals.append(CopySignal(
             address=address, token=str(mint), action=ACTION_BUY,
-            amount_usd=amount, source_tx=None,
+            amount_usd=None, token_amount=amount, source_tx=None,
             confidence="low",
             label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
             raw={k: cur.get(k) for k in ("balance_native", "balance_usd")},
@@ -287,25 +305,29 @@ def detect_copy_signals(current: WalletIntel | dict,
         amount = _ui_amount(h)
         signals.append(CopySignal(
             address=address, token=str(mint), action=ACTION_SELL,
-            amount_usd=amount, source_tx=None,
+            amount_usd=None, token_amount=amount, source_tx=None,
             confidence="low",
             label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
             raw={k: cur.get(k) for k in ("balance_native", "balance_usd")},
         ))
 
     # Transaction count increase -> activity (transfer / trade).
-    try:
-        cur_tx = int(cur.get("tx_count_24h") or 0)
-        prev_tx = int(prev.get("tx_count_24h") or 0)
-    except (TypeError, ValueError):
-        cur_tx = prev_tx = 0
-    if cur_tx > prev_tx:
-        signals.append(CopySignal(
-            address=address, token=None, action=ACTION_TRANSFER,
-            amount_usd=None, source_tx=None, confidence="low",
-            label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
-            tx_delta=cur_tx - prev_tx,
-        ))
+    # Only emit when both snapshots actually report activity data.
+    cur_tx_raw = cur.get("tx_count_24h", None)
+    prev_tx_raw = prev.get("tx_count_24h", None)
+    if cur_tx_raw is not None and prev_tx_raw is not None:
+        try:
+            cur_tx = int(cur_tx_raw)
+            prev_tx = int(prev_tx_raw)
+        except (TypeError, ValueError):
+            cur_tx = prev_tx = 0
+        if cur_tx > prev_tx:
+            signals.append(CopySignal(
+                address=address, token=None, action=ACTION_TRANSFER,
+                amount_usd=None, source_tx=None, confidence="low",
+                label=(cur.get("labels") or [None])[0] if cur.get("labels") else None,
+                tx_delta=cur_tx - prev_tx,
+            ))
 
     return signals
 
@@ -344,15 +366,16 @@ def record_copy_signal(signal: CopySignal | dict,
         _ensure_copy_tables(con)
         con.execute(
             f"""INSERT INTO {COPY_SIGNALS_TABLE}
-               (signal_id, address, token, action, amount_usd, source_tx,
-                confidence, label, ts, copied, copy_result, raw_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (signal_id, address, token, action, amount_usd, token_amount,
+                source_tx, confidence, label, ts, copied, copy_result, raw_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 sid,
                 str(address),
                 data.get("token"),
                 data.get("action"),
                 _to_float(data.get("amount_usd")),
+                _to_float(data.get("token_amount")),
                 data.get("source_tx"),
                 str(data.get("confidence", "low")),
                 data.get("label"),

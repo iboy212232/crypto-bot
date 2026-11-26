@@ -289,34 +289,60 @@ class RPCWalletSource(WalletSource):
                 balance_native = balance_native / SOL_LAMPORTS
         holdings = []
         holding_count = 0
-        accounts_raw = self._post("getTokenAccountsByOwner", [
+        accounts_raw_legacy = self._post("getTokenAccountsByOwner", [
             address, {"programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"},
             {"encoding": "jsonParsed"},
         ])
-        if isinstance(accounts_raw, dict):
+        accounts_raw_t22 = self._post("getTokenAccountsByOwner", [
+            address, {"programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"},
+            {"encoding": "jsonParsed"},
+        ])
+        seen_accounts = set()
+        for accounts_raw in (accounts_raw_legacy, accounts_raw_t22):
+            if not isinstance(accounts_raw, dict):
+                continue
             value = accounts_raw.get("value") or []
-            if isinstance(value, list):
-                holding_count = len(value)
-                for acct in value:
-                    if not isinstance(acct, dict):
+            if not isinstance(value, list):
+                continue
+            for acct in value:
+                if not isinstance(acct, dict):
+                    continue
+                pubkey = acct.get("pubkey")
+                data = (acct.get("account") or {}).get("data") or {}
+                if isinstance(data, dict):
+                    parsed = data.get("parsed") or {}
+                    info = parsed.get("info") or {}
+                    token_amount = info.get("tokenAmount") or {}
+                    key = (pubkey, info.get("mint"), token_amount.get("amount"))
+                    if key in seen_accounts:
                         continue
-                    data = (acct.get("account") or {}).get("data") or {}
-                    if isinstance(data, dict):
-                        parsed = data.get("parsed") or {}
-                        info = parsed.get("info") or {}
-                        token_amount = info.get("tokenAmount") or {}
-                        holdings.append({
-                            "mint": info.get("mint"),
-                            "amount": token_amount.get("amount"),
-                            "ui_amount": token_amount.get("uiAmountString"),
-                            "decimals": token_amount.get("decimals"),
-                        })
-        # Recent signature count as a lightweight activity signal.
+                    seen_accounts.add(key)
+                    holdings.append({
+                        "mint": info.get("mint"),
+                        "amount": token_amount.get("amount"),
+                        "ui_amount": token_amount.get("uiAmountString"),
+                        "decimals": token_amount.get("decimals"),
+                        "program": parsed.get("type"),
+                    })
+        holding_count = len(holdings)
+        # Recent signature count filtered to the last 24 hours where blockTime is available.
         tx_count_24h = 0
         sigs_raw = self._post("getSignaturesForAddress", [address,
                                                           {"limit": 1000}])
+        now = time.time()
+        cutoff = now - 86400
         if isinstance(sigs_raw, list):
-            tx_count_24h = len(sigs_raw)
+            has_blocktime = any(isinstance(s, dict) and s.get("blockTime") is not None
+                               for s in sigs_raw)
+            if has_blocktime:
+                tx_count_24h = sum(
+                    1 for s in sigs_raw
+                    if isinstance(s, dict) and isinstance(s.get("blockTime"), (int, float))
+                    and s["blockTime"] >= cutoff
+                )
+            else:
+                tx_count_24h = len(sigs_raw)
+        accounts_raw = accounts_raw_legacy if isinstance(accounts_raw_legacy, dict) else {}
         return {
             "provider": self.name,
             "address": address,
@@ -325,6 +351,7 @@ class RPCWalletSource(WalletSource):
             "holding_count": holding_count,
             "holdings": holdings,
             "tx_count_24h": tx_count_24h,
+            "recent_signature_count": tx_count_24h,
             "labels": [],
             "pnl_24h_usd": None,
             "pnl_7d_usd": None,
@@ -332,8 +359,7 @@ class RPCWalletSource(WalletSource):
             "win_rate": None,
             "raw": {
                 "balance": balance_raw if isinstance(balance_raw, dict) else {},
-                "accounts": accounts_raw if isinstance(accounts_raw, dict)
-                else {},
+                "accounts": accounts_raw,
                 "signatures": sigs_raw if isinstance(sigs_raw, list) else [],
             },
         }

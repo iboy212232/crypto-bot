@@ -35,7 +35,7 @@ class EntrySignalTests(unittest.TestCase):
 
     def test_momentum_accepts_gmgn_payload_without_sell_history(self):
         arm = dex_bot.ARMS["momentum_fast"]
-        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=0, sells=0)))
+        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=0, sells=0, _source="gmgn")))
 
     def test_dip_requires_rebound_and_rejects_gmgn_style(self):
         arm = dex_bot.ARMS["dip_after_pump"]
