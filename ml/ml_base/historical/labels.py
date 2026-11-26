@@ -4,6 +4,12 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone, timedelta
 import hashlib, json
 
+from .features import (
+    _collect_coverage,
+    _covered_minutes_from_coverage,
+    _covered_protocols,
+    _coverage_to_dict,
+)
 from .normalization import CanonicalEvent, normalize_batch
 from .feature_registry import FEATURE_REGISTRY, FeatureDef
 from .label_registry import LABEL_REGISTRY, LabelDef
@@ -20,6 +26,18 @@ LABEL_INVALID = "INVALID"
 LABEL_SOURCE_BLOCKED = "SOURCE_BLOCKED"
 
 HORIZON_MINUTES_MAP = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "6h": 360, "24h": 1440, "7d": 10080}
+
+# ETAP 4.2.1 calculator version. Survival and migration semantics were tightened;
+# ids and provenance carry this version so old labels cannot be reused silently.
+LABEL_CALCULATOR_VERSION = "4.2.1"
+
+# Operational survival definition (conservative, fail-closed): a CONFIRMED
+# evidence record WITH provenance and an explicit interval that covers the
+# entire (T, T+24h] horizon, plus confirmed source coverage for that horizon.
+# Isolated swaps, pool creation or quotes at any point in the horizon are not
+# evidence of continuous survival.
+SURVIVAL_EVIDENCE_STATUSES = {"CONFIRMED"}
+SURVIVAL_CONTINUOUS_KINDS = {"continuous_tradability", "continuous_liquidity", "monitoring"}
 
 
 def _is_missing(val: Any) -> bool:
@@ -53,6 +71,105 @@ def _check_censorship(observation_end, snapshot_time, horizon_minutes: int) -> b
         return True
     horizon_end = snap_dt + timedelta(minutes=horizon_minutes)
     return obs_dt < horizon_end
+
+
+def _field(obj, name, default=None):
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _survival_evidence_check(evidence, mint, snap_dt, horizon_end_dt):
+    """Validate continuous-survival evidence. Returns (verdict, reason, details).
+
+    Verdicts: CONFIRMED, CENSORED or INVALID. INVALID means no usable proof;
+    the caller must map it to SOURCE_BLOCKED, never to a positive value.
+    """
+    if evidence is None:
+        return "INVALID", "no survival evidence available", {}
+    status = _field(evidence, "status")
+    if status is None:
+        status = _field(evidence, "normalization_status")
+    if str(status or "").strip().upper() not in SURVIVAL_EVIDENCE_STATUSES:
+        return "INVALID", "survival evidence status is not explicitly CONFIRMED", {}
+    prov = _field(evidence, "provenance")
+    if not isinstance(prov, dict) or not prov:
+        return "INVALID", "survival evidence lacks provenance", {}
+    if str(prov.get("status") or "").strip().upper() not in ("", "CONFIRMED", "VALID"):
+        return "INVALID", "survival evidence provenance status is not confirmed", {}
+    if prov.get("normalizer_confirmed") is False:
+        return "INVALID", "survival evidence provenance is not normalizer-confirmed", {}
+    ev_mint = _field(evidence, "mint") or prov.get("mint")
+    if ev_mint is not None and str(ev_mint) != str(mint):
+        return "INVALID", "survival evidence refers to a different mint", {}
+    kind = _field(evidence, "kind") or _field(evidence, "evidence_type")
+    if kind is not None and str(kind).strip().lower() not in SURVIVAL_CONTINUOUS_KINDS:
+        return "INVALID", "survival evidence does not assert continuous tradability/liquidity", {}
+    start = parse_utc(_field(evidence, "start_time") or _field(evidence, "from"))
+    end = parse_utc(_field(evidence, "end_time") or _field(evidence, "to"))
+    if start is None or end is None:
+        return "INVALID", "survival evidence interval is missing or invalid", {}
+    if start > snap_dt:
+        return "INVALID", "survival evidence starts after snapshot time", {}
+    if end < horizon_end_dt:
+        return "CENSORED", "survival evidence ends before the horizon", {
+            "survival_evidence_start": start.isoformat(),
+            "survival_evidence_end": end.isoformat(),
+        }
+    return "CONFIRMED", "confirmed continuous survival interval", {
+        "survival_evidence_start": start.isoformat(),
+        "survival_evidence_end": end.isoformat(),
+        "survival_evidence_provenance": prov,
+    }
+
+
+def _edge_dict(edge):
+    if hasattr(edge, "to_dict"):
+        try:
+            return edge.to_dict()
+        except Exception:
+            pass
+    if isinstance(edge, dict):
+        return dict(edge)
+    return {}
+
+
+def _confirmed_migration_edge(edge_items, mint, snap_dt, horizon_end_dt):
+    """Return (found, reason, details) for a proven migration edge in horizon."""
+    for e in edge_items:
+        d = _edge_dict(e)
+        if str(d.get("status") or "").strip().upper() != "CONFIRMED":
+            continue  # INFERRED/UNKNOWN/empty are never promoted
+        from_id = d.get("from_id") or d.get("from") or d.get("from_token") or d.get("mint")
+        if from_id is None or str(from_id) != str(mint):
+            continue
+        to_id = d.get("to_id") or d.get("to_mint") or d.get("pool_address")
+        if to_id is None or str(to_id) == str(mint):
+            continue  # no destination or self edge is not a migration
+        etype = str(d.get("edge_type") or d.get("type") or "").lower()
+        if ("migrat" not in etype) and ("token->pool" not in etype) and ("token_pool" not in etype):
+            if not d.get("migration") and not d.get("is_migration"):
+                continue
+        prov = d.get("provenance")
+        if not isinstance(prov, dict) or not prov:
+            continue  # provenance is mandatory for a positive label
+        if str(prov.get("status") or "").strip().upper() not in ("", "CONFIRMED", "VALID"):
+            continue
+        if prov.get("normalizer_confirmed") is False:
+            continue
+        ts_raw = d.get("created_at") or d.get("observed_at") or d.get("timestamp") or d.get("event_time")
+        tdt = parse_utc(ts_raw)
+        if tdt is None or not (snap_dt < tdt <= horizon_end_dt):
+            continue  # timestamp must be explicit and inside the horizon
+        return True, "confirmed migration edge in future horizon", {
+            "migration_edge_from": str(from_id),
+            "migration_edge_to": str(to_id),
+            "migration_edge_time": tdt.isoformat(),
+            "migration_edge_provenance": prov,
+        }
+    return False, "no confirmed migration edge", {}
 
 
 def _base_price_events(base_events, snapshot_dt):
@@ -118,6 +235,7 @@ def generate_label(
     edges: Optional[Any] = None,
     migration_edges: Optional[Any] = None,
     survival_evidence: Optional[Any] = None,
+    protocol_scope: Optional[Any] = None,
 ) -> Dict[str, Any]:
 
     label_def = LABEL_REGISTRY.get(label_name)
@@ -132,6 +250,7 @@ def generate_label(
             "provenance": {
                 "label_set_version": label_set_version,
                 "normalizer_version": normalizer_version,
+                "calculator_version": LABEL_CALCULATOR_VERSION,
                 "snapshot_time": snapshot_time,
                 "observation_end_time": observation_end_time,
             },
@@ -154,6 +273,7 @@ def generate_label(
             "provenance": {
                 "label_set_version": label_set_version,
                 "normalizer_version": normalizer_version,
+                "calculator_version": LABEL_CALCULATOR_VERSION,
                 "snapshot_time": snapshot_time,
                 "observation_end_time": observation_end_time,
             },
@@ -207,27 +327,50 @@ def generate_label(
     future_priced = _future_priced_events(future_events, base_pool)
 
     # Coverage assessment for the future horizon (source metadata only).
-    cov_items = []
-    try:
-        from .features import _collect_coverage, _covered_minutes_from_coverage
-        cov_items = _collect_coverage(coverage=coverage, source_coverage=source_coverage,
-                                      source_coverage_intervals=source_coverage_intervals,
-                                      coverage_intervals=coverage_intervals)
-    except Exception:
-        cov_items = []
-    covered = 0
+    # Intervals are half-open [start, end); PARTIAL/GAP/MISSING/UNKNOWN never
+    # count as covered. MULTI_SOURCE and UNKNOWN_RULE are not measurements.
+    cov_items = _collect_coverage(coverage=coverage, source_coverage=source_coverage,
+                                  source_coverage_intervals=source_coverage_intervals,
+                                  coverage_intervals=coverage_intervals)
+    covered: Optional[int] = None
     total = horizon_minutes
     src_count = 0
-    has_cov = False
+    has_cov: Any = False
     if cov_items:
-        try:
-            covered, total, src_count, has_cov = _covered_minutes_from_coverage(
-                cov_items, horizon_end_dt, horizon_minutes, aggregation_rule
-            )
-        except Exception:
-            has_cov = False
-    coverage_known = bool(cov_items) and has_cov not in (False, "MULTI_SOURCE") and covered is not None
+        covered, total, src_count, has_cov = _covered_minutes_from_coverage(
+            cov_items, horizon_end_dt, horizon_minutes, aggregation_rule
+        )
+    coverage_known = bool(cov_items) and has_cov is True and covered is not None
     coverage_full = coverage_known and bool(total) and covered >= total
+
+    # Negative labels about a whole protocol set require the caller to declare
+    # that set and confirmed coverage for every protocol in it.
+    if isinstance(protocol_scope, str):
+        scope_list = [protocol_scope]
+    elif protocol_scope is None:
+        scope_list = []
+    else:
+        try:
+            scope_list = [str(p) for p in protocol_scope]
+        except TypeError:
+            scope_list = []
+    covered_protocols = _covered_protocols(
+        cov_items, scope_list, horizon_end_dt, horizon_minutes, aggregation_rule
+    ) if scope_list and cov_items else []
+    protocol_scope_full = bool(scope_list) and all(
+        str(p) in covered_protocols for p in scope_list
+    )
+    coverage_details = {
+        "coverage_known": coverage_known,
+        "coverage_full": coverage_full,
+        "coverage_minutes": covered,
+        "coverage_total_minutes": total,
+        "coverage_source_count": src_count,
+        "coverage_status": has_cov,
+        "protocol_scope": scope_list,
+        "covered_protocols": covered_protocols,
+        "protocol_scope_full": protocol_scope_full,
+    }
 
     # Required-data validation.  A feature snapshot, when supplied, must
     # contain every feature required by the label definition with usable status.
@@ -257,22 +400,35 @@ def generate_label(
     value = None
     status = LABEL_UNKNOWN
     reason = ""
+    evidence_details: Dict[str, Any] = {}
+    migration_details: Dict[str, Any] = {}
 
     if not has_required:
         status = LABEL_INSUFFICIENT
         reason = reason_required or "required data unavailable"
     elif label_name == "survived_24h":
-        # Full horizon alone is not proof of survival.
+        # Full horizon alone is not proof of survival. An isolated event, a
+        # pool creation or a quote is never continuous-survival evidence.
         if is_censored:
             status = LABEL_CENSORED
             reason = "observation ended before horizon"
-        elif survival_evidence:
-            value = label_def.positive_value
-            status = LABEL_POSITIVE
-            reason = "confirmed survival evidence provided"
         else:
-            status = LABEL_SOURCE_BLOCKED
-            reason = "no confirmed survival evidence available"
+            verdict, ev_reason, evidence_details = _survival_evidence_check(
+                survival_evidence, mint, snap_dt, horizon_end_dt
+            )
+            if verdict == "INVALID":
+                status = LABEL_SOURCE_BLOCKED
+                reason = ev_reason
+            elif verdict == "CENSORED":
+                status = LABEL_CENSORED
+                reason = ev_reason
+            elif not coverage_known or not coverage_full:
+                status = LABEL_SOURCE_BLOCKED
+                reason = "survival evidence not corroborated by full confirmed source coverage"
+            else:
+                value = label_def.positive_value
+                status = LABEL_POSITIVE
+                reason = ev_reason
     elif label_name == "inactivity_24h":
         if not coverage_known:
             status = LABEL_SOURCE_BLOCKED
@@ -301,49 +457,28 @@ def generate_label(
             else:
                 edge_items.append(cand)
 
-        def _edict(e):
-            if hasattr(e, "to_dict"):
-                try:
-                    return e.to_dict()
-                except Exception:
-                    pass
-            if isinstance(e, dict):
-                return e
-            return {}
-
-        confirmed = False
-        for e in edge_items:
-            d = _edict(e)
-            if str(d.get("status", "")).upper() != "CONFIRMED":
-                continue  # INFERRED is never silently promoted
-            from_id = d.get("from_id") or d.get("from") or d.get("mint")
-            if from_id is not None and str(from_id) != str(mint):
-                continue
-            to_id = d.get("to_id") or d.get("to_mint") or d.get("pool_address")
-            if to_id is not None and str(to_id) == str(mint):
-                continue  # self edge is not a migration
-            etype = str(d.get("edge_type") or d.get("type") or "").lower()
-            if ("migrat" not in etype) and ("token->pool" not in etype) and ("token_pool" not in etype):
-                if not d.get("migration") and not d.get("is_migration"):
-                    continue
-            ts = d.get("created_at") or d.get("observed_at") or d.get("timestamp") or d.get("event_time")
-            if ts is not None:
-                tdt = parse_utc(ts)
-                if tdt is None or not (snap_dt < tdt <= horizon_end_dt):
-                    continue
-            confirmed = True
-            break
+        confirmed, edge_reason, migration_details = _confirmed_migration_edge(
+            edge_items, mint, snap_dt, horizon_end_dt
+        )
         if confirmed:
             value = label_def.positive_value
             status = LABEL_POSITIVE
-            reason = "confirmed migration edge in future horizon"
-        elif not coverage_known or not coverage_full or is_censored:
+            reason = edge_reason
+        elif is_censored:
+            status = LABEL_CENSORED
+            reason = "observation ended before horizon"
+        elif not protocol_scope_full:
+            # Absence of an edge proves nothing without a declared protocol set
+            # whose full coverage is confirmed by source metadata.
             status = LABEL_SOURCE_BLOCKED
-            reason = "no confirmed migration edge / insufficient coverage"
+            reason = (
+                "negative migration requires declared protocol scope with full confirmed coverage"
+                if not scope_list else "protocol scope not fully covered by confirmed source intervals"
+            )
         else:
             value = label_def.negative_value
             status = LABEL_NEGATIVE
-            reason = "no confirmed migration in fully observed horizon"
+            reason = "no confirmed migration in fully covered in-scope protocols"
     elif label_name == "censored":
         status = LABEL_CENSORED
         reason = "censored status"
@@ -438,6 +573,11 @@ def generate_label(
         "is_censored": is_censored,
         "status": status,
         "value": value,
+        "reason": reason,
+        "calculator_version": LABEL_CALCULATOR_VERSION,
+        **coverage_details,
+        **evidence_details,
+        **migration_details,
     }
     provenance_str = json.dumps(provenance_base, sort_keys=True, default=str)
     label_id = hashlib.sha256(provenance_str.encode()).hexdigest()
@@ -450,6 +590,8 @@ def generate_label(
         "observation_end_time": obs_end_out,
         "label_set_version": label_set_version,
         "normalizer_version": normalizer_version,
+        "calculator_version": LABEL_CALCULATOR_VERSION,
+        "reason": reason,
         "censorship_applied": is_censored,
         "censorship_reason": reason if is_censored else None,
         "feature_snapshot_id": feature_snapshot_id,
@@ -464,6 +606,9 @@ def generate_label(
         "future_priced_count": len(future_priced),
         "status": status,
         "value": value,
+        **coverage_details,
+        **evidence_details,
+        **migration_details,
     }
 
     return {
@@ -499,6 +644,7 @@ def generate_batch_labels(
     edges: Optional[Any] = None,
     migration_edges: Optional[Any] = None,
     survival_evidence: Optional[Any] = None,
+    protocol_scope: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
 
     if label_names is None:
@@ -579,6 +725,7 @@ def generate_batch_labels(
                     source_coverage=cov,
                     lifecycle_edges=edges,
                     survival_evidence=record.get("survival_evidence", survival_evidence),
+                    protocol_scope=record.get("protocol_scope", protocol_scope),
                 )
                 results.append(result)
             except Exception as e:
@@ -592,6 +739,7 @@ def generate_batch_labels(
                     "provenance": {
                         "label_set_version": label_set_version,
                         "normalizer_version": normalizer_version,
+                        "calculator_version": LABEL_CALCULATOR_VERSION,
                         "snapshot_time": snap_time,
                         "observation_end_time": obs_end,
                     },

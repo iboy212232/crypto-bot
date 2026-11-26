@@ -55,8 +55,11 @@ def list_features() -> Dict[str, FeatureDef]:
 register_feature(FeatureDef(
     name="token_age",
     unit="seconds",
-    description="Czas od potwierdzonego zdarzenia TOKEN_MINT do snapshotu. Bez dowodu mintu: UNKNOWN.",
-    required_fields=["mint", "event_time", "event_type", "provenance"],
+    description=("Czas od jawnie potwierdzonego TOKEN_MINT do snapshotu. Wymaga "
+                 "normalization_status=NORMALIZED, zgodnego mintu oraz pól tożsamości "
+                 "event_id/source_id/normalizer_version/schema_version. Bez dowodu: UNKNOWN."),
+    required_fields=["mint", "event_time", "event_type", "event_id", "source_id",
+                     "normalization_status", "normalizer_version", "schema_version"],
     window=None,
     quality_rule="VALID",
     missing_behavior="UNKNOWN",
@@ -362,6 +365,8 @@ class LabelDef:
     quality_rule: str = "VALID"
     description_ext: str = ""
     implementation_status: str = "IMPLEMENTED"
+    required_coverage: str = ""
+    calculator_version: str = "1.0.0"
 
 
 LABEL_REGISTRY: Dict[str, LabelDef] = {}
@@ -500,15 +505,18 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="survived_24h",
-    description="Czy token pozostał obserwowalny przez pełny horyzont 24h.",
+    description="Wymaga potwierdzonego ciągłego dowodu survival (interwał + provenance) oraz pełnego pokrycia źródłowego 24h.",
     horizon="24h",
-    required_features=["event_count_24h"],  # need some events to survive
+    required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
     positive_value=1.0,
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Survival requires sufficient event coverage, not just absence of events.",
+    implementation_status="SOURCE_BLOCKED",
+    required_coverage="confirmed continuous evidence interval + full confirmed source coverage of (T,T+24h]",
+    calculator_version="4.2.1",
+    description_ext="Pojedynczy swap/POOL_CREATE/cytat nie jest dowodem. Bez dowodu: SOURCE_BLOCKED/CENSORED, nigdy POSITIVE.",
 ))
 
 # Inactivity label
@@ -523,6 +531,8 @@ register_label(LabelDef(
     negative_value=0.0,  # activity observed
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
+    required_coverage="full confirmed source coverage of the 24h window",
+    calculator_version="4.2.1",
     description_ext="Inactivity only marked if completeness_24h indicates sufficient coverage.",
 ))
 
@@ -530,15 +540,18 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="migration_observed_24h",
-    description="Potwierdzona migracja w horyzoncie 24h (na podstawie lifecycle edges z Etapu 2).",
+    description="Potwierdzona relacja migracji w horyzoncie 24h; INFERRED/pozbawione provenance lub znacznika czasu nie są akceptowane.",
     horizon="24h",
-    required_features=["event_count_24h"],  # simplified - actual impl uses edge data
+    required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
     positive_value=1.0,
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Must use confirmed token->pool edges from Etap 2, not name-based inference.",
+    implementation_status="SOURCE_BLOCKED",
+    required_coverage="confirmed edge with provenance and timestamp for POSITIVE; declared protocol_scope fully covered by confirmed intervals for NEGATIVE",
+    calculator_version="4.2.1",
+    description_ext="Negatyw wymaga jawnie zadeklarowanego zakresu protokołów i pełnego pokrycia każdego z nich.",
 ))
 
 # Censored label - when observation ends before horizon

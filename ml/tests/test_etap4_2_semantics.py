@@ -263,8 +263,21 @@ class TestLabelSemantics(unittest.TestCase):
     SNAP = "2021-01-01T00:00:00Z"
     END = "2021-01-02T00:00:00Z"
 
-    def _cov(self, start=None, end=None):
-        return [_coverage(start or self.SNAP, end or self.END)]
+    def _cov(self, start=None, end=None, protocols=None):
+        interval = _coverage(start or self.SNAP, end or self.END)
+        if protocols is not None:
+            interval.protocols = list(protocols)
+        return [interval]
+
+    @staticmethod
+    def _survival_evidence(end=None):
+        return {
+            "status": "CONFIRMED",
+            "kind": "continuous_tradability",
+            "start_time": "2021-01-01T00:00:00Z",
+            "end_time": end or "2021-01-02T00:00:00Z",
+            "provenance": {"source_id": "solarchive", "kind": "unit-test"},
+        }
 
     def test_survival_without_evidence_is_source_blocked(self):
         label = generate_label(
@@ -277,16 +290,17 @@ class TestLabelSemantics(unittest.TestCase):
     def test_survival_with_evidence_is_positive(self):
         label = generate_label(
             "survived_24h", MINT, self.SNAP, [], observation_end_time=self.END,
-            source_coverage=self._cov(), survival_evidence={"status": "CONFIRMED"},
+            source_coverage=self._cov(), survival_evidence=self._survival_evidence(),
         )
         self.assertEqual(label["status"], LABEL_POSITIVE)
         self.assertEqual(label["value"], 1.0)
+        self.assertIn("survival_evidence_provenance", label["provenance"])
 
     def test_survival_censored(self):
         label = generate_label(
             "survived_24h", MINT, self.SNAP, [],
             observation_end_time="2021-01-01T06:00:00Z",
-            source_coverage=self._cov(), survival_evidence={"status": "CONFIRMED"},
+            source_coverage=self._cov(), survival_evidence=self._survival_evidence(),
         )
         self.assertEqual(label["status"], LABEL_CENSORED)
 
@@ -308,7 +322,9 @@ class TestLabelSemantics(unittest.TestCase):
                     observed_at="2021-01-01T12:00:01Z")
         label = generate_label(
             "migration_observed_24h", MINT, self.SNAP, [ev],
-            observation_end_time=self.END, source_coverage=self._cov(),
+            observation_end_time=self.END,
+            source_coverage=self._cov(protocols=["raydium"]),
+            protocol_scope=["raydium"],
         )
         self.assertNotEqual(label["status"], LABEL_POSITIVE)
         self.assertEqual(label["status"], LABEL_NEGATIVE)
@@ -336,10 +352,12 @@ class TestLabelSemantics(unittest.TestCase):
         }
         label = generate_label(
             "migration_observed_24h", MINT, self.SNAP, [],
-            observation_end_time=self.END, source_coverage=self._cov(),
-            lifecycle_edges=[edge],
+            observation_end_time=self.END,
+            source_coverage=self._cov(protocols=["raydium"]),
+            lifecycle_edges=[edge], protocol_scope=["raydium"],
         )
         self.assertEqual(label["status"], LABEL_NEGATIVE)
+        self.assertNotIn("migration_edge_provenance", label["provenance"])
 
     def test_drawdown_uses_chronology_min_before_peak(self):
         base = _event(event_time=self.SNAP, observed_at=self.SNAP, usd_price=100.0)

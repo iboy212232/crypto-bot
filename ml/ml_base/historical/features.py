@@ -33,6 +33,12 @@ from .label_registry import (
 from .time_utils import parse_utc, window_to_minutes
 
 
+# Calculator version: ETAP 4.2.1 changed mint confirmation and coverage
+# accounting. Snapshot ids and provenance carry this version so 4.2 snapshots
+# cannot be mistaken for 4.2.1 snapshots (see migration note in the report).
+FEATURE_CALCULATOR_VERSION = "4.2.1"
+
+
 # ---------------------------------------------------------------------------
 # Quality status for features
 # ---------------------------------------------------------------------------
@@ -101,28 +107,92 @@ def _consistent_pool(events_subset) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _event_get(ev, name, default=None):
+    """Read a field from a canonical event (dataclass) or a dict.
+
+    No confirmation defaults are applied here: absence must stay visible.
+    """
+    if ev is None:
+        return default
+    if isinstance(ev, dict):
+        return ev.get(name, default)
+    return getattr(ev, name, default)
+
+
+_CONFIRMED_EVENT_STATUSES = {"CONFIRMED", "NORMALIZED"}
+_CONFIRMED_PROVENANCE_STATUSES = {"", "CONFIRMED", "VALID", "NORMALIZED"}
+# Normalizer guarantees all four fields for every accepted CanonicalEvent.
+_CANONICAL_PROVENANCE_FIELDS = (
+    "event_id", "source_id", "normalizer_version", "schema_version",
+)
+
+
+def _status_allowed(value, allowed) -> bool:
+    if value is None:
+        return False
+    text = str(value).strip().upper()
+    return bool(text) and text in allowed
+
+
 def _is_confirmed_mint_event(ev) -> bool:
+    """Fail-closed: only an explicitly confirmed TOKEN_MINT proves creation.
+
+    The canonical normalizer guarantees ``normalization_status=NORMALIZED`` and
+    the identity/provenance fields event_id, source_id, normalizer_version and
+    schema_version; there is no separate ``status`` or provenance dict at this
+    contract version. Optional dict-style ``status``, ``provenance`` and
+    ``normalizer_confirmed`` are checked when supplied and never defaulted to
+    confirmation. An integration test proves the normalizer guarantee.
+    """
     if ev is None:
         return False
-    if getattr(ev, "event_type", None) != "TOKEN_MINT":
+    if _event_get(ev, "event_type") != "TOKEN_MINT":
         return False
-    if getattr(ev, "mint", None) is None:
+    mint = _event_get(ev, "mint")
+    if not _has_mint_ev(mint):
         return False
-    if parse_utc(getattr(ev, "event_time", None)) is None:
+    if parse_utc(_event_get(ev, "event_time")) is None:
         return False
-    # provenance: normalizer status must not be rejected
-    st = getattr(ev, "normalization_status", None)
-    if st in (STATUS_REJECTED, STATUS_UNSUPPORTED_FORMAT):
+    # NORMALIZED is the explicit status emitted by the canonical normalizer.
+    # PARTIAL, REJECTED, UNKNOWN, INFERRED and unknown values are never proof.
+    if not _status_allowed(_event_get(ev, "normalization_status"), {"NORMALIZED"}):
         return False
+    explicit_status = _event_get(ev, "status")
+    if explicit_status is not None and not _status_allowed(
+        explicit_status, _CONFIRMED_EVENT_STATUSES
+    ):
+        return False
+    prov = _event_get(ev, "provenance")
+    if prov is not None:
+        if not isinstance(prov, dict):
+            return False
+        if str(prov.get("status") or "").strip().upper() not in _CONFIRMED_PROVENANCE_STATUSES:
+            return False
+        if prov.get("normalizer_confirmed") is False:
+            return False
+        prov_mint = prov.get("mint")
+        if prov_mint is not None and str(prov_mint) != str(mint):
+            return False
+    if _event_get(ev, "normalizer_confirmed") is False:
+        return False
+    for field_name in _CANONICAL_PROVENANCE_FIELDS:
+        val = _event_get(ev, field_name)
+        if val is None or val == "":
+            return False
     return True
 
 
-def _compute_token_age(events, snapshot_time_iso: str, snapshot_time=None) -> Tuple[Optional[int], str]:
-    """Compute token age in seconds from a confirmed TOKEN_MINT only."""
+def _compute_token_age(
+    events, snapshot_time_iso: str, snapshot_time=None, mint: Optional[str] = None
+) -> Tuple[Optional[int], str]:
+    """Compute token age from a confirmed TOKEN_MINT of the requested token only."""
     snapshot_dt = parse_utc(snapshot_time) if snapshot_time is not None else parse_utc(snapshot_time_iso)
     if snapshot_dt is None:
         return None, STATUS_INVALID
-    usable = _usable_events(events, snapshot_dt)
+    usable = [
+        (ev, et) for ev, et in _usable_events(events, snapshot_dt)
+        if mint is None or _event_get(ev, "mint") == mint
+    ]
     if not usable:
         return None, STATUS_INSUFFICIENT
     mint_events = [x for x in usable if _is_confirmed_mint_event(x[0])]
@@ -324,32 +394,51 @@ def _compute_max_price(events, window, mint, snapshot_time=None, snapshot_time_i
     return max(prices), STATUS_VALID
 
 
-_COVERAGE_CONFIRMED_STATUSES = {"CONFIRMED", "PARTIAL", "COMPLETE", "OK", "COVERED", "FULL"}
+# PARTIAL/GAP/MISSING/UNKNOWN are explicitly NOT confirmed coverage. The
+# remaining values are accepted legacy aliases for a fully confirmed interval.
+_COVERAGE_CONFIRMED_STATUSES = {"CONFIRMED", "COMPLETE", "OK", "COVERED", "FULL"}
+_COVERAGE_AGGREGATION_RULES = {"union", "intersection"}
+_COVERAGE_UNKNOWN_RULE = "UNKNOWN_RULE"
 
 
 def _coverage_to_dict(item):
     if item is None:
         return None
+    d = None
     if hasattr(item, "to_dict"):
         try:
-            return item.to_dict()
+            d = dict(item.to_dict())
         except Exception:
-            pass
-    if isinstance(item, dict):
-        return item
-    # object with attributes
-    try:
-        return {
-            "source_id": getattr(item, "source_id", None),
-            "start_time": getattr(item, "start_time", None) or getattr(item, "start", None) or getattr(item, "from", None),
-            "end_time": getattr(item, "end_time", None) or getattr(item, "end", None) or getattr(item, "to", None),
-            "status": getattr(item, "status", None),
-            "import_id": getattr(item, "import_id", None),
-            "partition_id": getattr(item, "partition_id", None) or getattr(item, "partition", None),
-            "provenance": getattr(item, "provenance", None),
-        }
-    except Exception:
-        return None
+            d = None
+    if d is None and isinstance(item, dict):
+        d = dict(item)
+    if d is None:
+        # object with attributes
+        try:
+            d = {
+                "source_id": getattr(item, "source_id", None),
+                "start_time": getattr(item, "start_time", None) or getattr(item, "start", None) or getattr(item, "from", None),
+                "end_time": getattr(item, "end_time", None) or getattr(item, "end", None) or getattr(item, "to", None),
+                "status": getattr(item, "status", None),
+                "import_id": getattr(item, "import_id", None),
+                "partition_id": getattr(item, "partition_id", None) or getattr(item, "partition", None),
+                "provenance": getattr(item, "provenance", None),
+                "protocols": getattr(item, "protocols", None) or getattr(item, "protocol_ids", None),
+            }
+        except Exception:
+            return None
+    protocols = d.get("protocols") or d.get("protocol_ids") or d.get("protocol")
+    if isinstance(protocols, str):
+        protocols = [protocols]
+    elif protocols is None:
+        protocols = []
+    else:
+        try:
+            protocols = [str(p) for p in protocols]
+        except TypeError:
+            protocols = []
+    d["protocols"] = protocols
+    return d
 
 
 def _collect_coverage(coverage=None, source_coverage=None, source_coverage_intervals=None,
@@ -374,12 +463,45 @@ def _collect_coverage(coverage=None, source_coverage=None, source_coverage_inter
 
 
 def _coverage_confirmed(item_dict) -> bool:
-    st = str(item_dict.get("status") or "").upper()
+    """Only explicitly confirmed intervals with an identified source count."""
+    if item_dict.get("source_id") in (None, ""):
+        return False
+    st = str(item_dict.get("status") or "").strip().upper()
     return st in _COVERAGE_CONFIRMED_STATUSES
 
 
+def _normalize_aggregation_rule(rule):
+    """Return (mode, declared_protocols) or (None, ()) for an unknown rule."""
+    if rule is None:
+        return None, ()
+    if isinstance(rule, dict):
+        mode = rule.get("mode") or rule.get("rule") or rule.get("aggregation")
+        protocols = rule.get("protocols") or rule.get("protocol_scope") or ()
+    else:
+        mode = rule
+        protocols = ()
+    mode = str(mode or "").strip().lower()
+    if mode not in _COVERAGE_AGGREGATION_RULES:
+        return None, ()
+    if isinstance(protocols, str):
+        protocols = (protocols,)
+    else:
+        try:
+            protocols = tuple(str(p) for p in protocols)
+        except TypeError:
+            protocols = ()
+    return mode, protocols
+
+
 def _covered_minutes_from_coverage(coverage_items, snapshot_dt, mins, aggregation_rule=None):
-    """Return (covered_minute_count, total_minutes, source_count, has_coverage)."""
+    """Return (covered_minutes, total_minutes, source_count, has_coverage).
+
+    Intervals are clipped to the window and minute buckets are counted once per
+    source using the half-open ``[start, end)`` convention. ``covered is None``
+    means coverage could not be established (unknown rule, multiple sources
+    without a rule, or no usable confirmed interval) and must never be treated
+    as a measured zero.
+    """
     window_start = snapshot_dt - timedelta(minutes=mins)
     window_end = snapshot_dt
     dicts = []
@@ -389,53 +511,63 @@ def _covered_minutes_from_coverage(coverage_items, snapshot_dt, mins, aggregatio
             dicts.append(d)
     if not dicts:
         return 0, mins, 0, False
+
+    mode, _declared_protocols = _normalize_aggregation_rule(aggregation_rule)
+    if aggregation_rule is not None and mode is None:
+        return None, mins, len({str(d.get("source_id")) for d in dicts}), _COVERAGE_UNKNOWN_RULE
     sources = {str(d.get("source_id")) for d in dicts if d.get("source_id") is not None}
-    if len(sources) > 1 and not aggregation_rule:
+    if len(sources) > 1 and mode is None:
         return None, mins, len(sources), "MULTI_SOURCE"
-    # build minute coverage sets per source then aggregate
+
     per_source_sets = {}
     for d in dicts:
-        sid = str(d.get("source_id") or "unknown")
+        sid = str(d.get("source_id"))
         if not _coverage_confirmed(d):
             continue
         s = parse_utc(d.get("start_time") or d.get("start") or d.get("from_time"))
         e = parse_utc(d.get("end_time") or d.get("end") or d.get("to_time"))
         if s is None or e is None:
             continue
-        # intersect with window
-        lo = max(s, window_start)
-        hi = min(e, window_end)
-        if hi < lo:
+        lo, hi = max(s, window_start), min(e, window_end)
+        if hi <= lo:
             continue
         minutes_set = set()
-        cur = lo
-        # minute buckets
         idx = 0
-        while True:
+        while idx < mins:
             bucket_start = window_start + timedelta(minutes=idx)
             bucket_end = bucket_start + timedelta(minutes=1)
-            if bucket_start >= window_end:
-                break
-            # bucket covered if overlaps [lo,hi]
-            bs = max(bucket_start, lo)
-            be = min(bucket_end, hi)
+            bs, be = max(bucket_start, lo), min(bucket_end, hi)
             if be > bs:
                 minutes_set.add(idx)
             idx += 1
-            if idx > mins + 1:
-                break
         per_source_sets.setdefault(sid, set()).update(minutes_set)
     if not per_source_sets:
-        # coverage present but no confirmed intervals
-        return 0, mins, len(sources) or 1, True
-    if aggregation_rule == "intersection" and len(per_source_sets) > 1:
-        sets = list(per_source_sets.values())
-        covered = set.intersection(*[s for s in sets]) if sets else set()
+        # Metadata exists but nothing confirms coverage: not a measured 0%.
+        return None, mins, len(sources) or 1, True
+
+    if mode == "intersection" and len(per_source_sets) > 1:
+        covered = set.intersection(*per_source_sets.values())
     else:
         covered = set()
-        for s in per_source_sets.values():
-            covered |= s
+        for minute_set in per_source_sets.values():
+            covered |= minute_set
     return len(covered), mins, len(sources) or 1, True
+
+
+def _covered_protocols(coverage_items, protocols, snapshot_dt, mins, aggregation_rule=None):
+    """Return the subset of ``protocols`` fully covered over the whole window."""
+    dicts = [_coverage_to_dict(it) for it in (coverage_items or [])]
+    dicts = [d for d in dicts if d is not None]
+    covered = []
+    for protocol in protocols or []:
+        key = str(protocol)
+        selected = [d for d in dicts if key in d["protocols"]]
+        n, total, _src, has_cov = _covered_minutes_from_coverage(
+            selected, snapshot_dt, mins, aggregation_rule
+        )
+        if has_cov is True and n is not None and total and n >= total:
+            covered.append(key)
+    return covered
 
 
 def _compute_completeness(events, window_minutes, mint, snapshot_time=None, snapshot_time_iso=None,
@@ -631,7 +763,7 @@ def compute_feature_snapshot(
 
         try:
             if feat_name == "token_age":
-                val, q = _compute_token_age(events, snapshot_time, snapshot_time=snapshot_dt)
+                val, q = _compute_token_age(events, snapshot_time, snapshot_time=snapshot_dt, mint=mint)
                 _set_feature(feat_name, val, q, None if q == STATUS_VALID else "token age unavailable")
 
             elif feat_name == "time_since_first_observed":
@@ -726,7 +858,10 @@ def compute_feature_snapshot(
         watermark = max(et for _, et in usable).isoformat()
     else:
         watermark = snapshot_time
-    snapshot_id_input = f"{mint}:{snapshot_time}:{feature_set_version}:{normalizer_version}:{watermark}:{feature_summary}"
+    snapshot_id_input = (
+        f"{mint}:{snapshot_time}:{feature_set_version}:{FEATURE_CALCULATOR_VERSION}:"
+        f"{normalizer_version}:{watermark}:{feature_summary}"
+    )
     feature_snapshot_id = hashlib.sha256(snapshot_id_input.encode()).hexdigest()
 
     provenance = {
@@ -734,6 +869,7 @@ def compute_feature_snapshot(
         "mint": mint,
         "snapshot_time": snapshot_time,
         "feature_set_version": feature_set_version,
+        "calculator_version": FEATURE_CALCULATOR_VERSION,
         "normalizer_version": normalizer_version,
         "source_event_watermark": watermark,
         "events_count": len(usable),
@@ -752,6 +888,7 @@ def compute_feature_snapshot(
         "mint": mint,
         "snapshot_time": snapshot_time,
         "feature_set_version": feature_set_version,
+        "calculator_version": FEATURE_CALCULATOR_VERSION,
         "features": features,
         "missing_reasons": missing_reasons,
         "provenance": provenance,

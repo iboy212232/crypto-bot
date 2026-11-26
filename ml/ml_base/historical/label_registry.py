@@ -21,6 +21,9 @@ class LabelDef:
     censorship_rule: str = "END_OBSERVATION"  # when label becomes CENSORED
     quality_rule: str = "VALID"
     implementation_status: str = "NOT_IMPLEMENTED"  # IMPLEMENTED / SOURCE_BLOCKED
+    # What source evidence the calculator requires before it may emit a label.
+    required_coverage: str = ""
+    calculator_version: str = "1.0.0"
     description_ext: str = ""
 
 
@@ -152,16 +155,18 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="survived_24h",
-    description="Wymaga potwierdzonego dowodu survival; pełny horyzont obserwacji nie jest dowodem.",
+    description="Wymaga potwierdzonego ciągłego dowodu survival (interwał + provenance) oraz pełnego pokrycia źródłowego 24h.",
     horizon="24h",
-    required_features=["event_count_24h"],
+    required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
     positive_value=1.0,
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    implementation_status="IMPLEMENTED",
-    description_ext="Survival requires sufficient event coverage, not just absence of events.",
+    implementation_status="SOURCE_BLOCKED",
+    required_coverage="confirmed continuous evidence interval + full confirmed source coverage of (T,T+24h]",
+    calculator_version="4.2.1",
+    description_ext="Pojedynczy swap/POOL_CREATE/cytat nie jest dowodem. Bez dowodu: SOURCE_BLOCKED/CENSORED, nigdy POSITIVE.",
 ))
 
 # Inactivity label
@@ -177,6 +182,8 @@ register_label(LabelDef(
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
     implementation_status="IMPLEMENTED",
+    required_coverage="full confirmed source coverage of the 24h window",
+    calculator_version="4.2.1",
     description_ext="Inactivity only marked if completeness_24h indicates sufficient coverage.",
 ))
 
@@ -184,16 +191,18 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="migration_observed_24h",
-    description="Potwierdzona relacja migracji w horyzoncie 24h; status INFERRED nie jest akceptowany.",
+    description="Potwierdzona relacja migracji w horyzoncie 24h; INFERRED/pozbawione provenance lub znacznika czasu nie są akceptowane.",
     horizon="24h",
-    required_features=["event_count_24h"],
+    required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
     positive_value=1.0,
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    implementation_status="IMPLEMENTED",
-    description_ext="Must use confirmed token->pool edges from Etap 2, not name-based inference.",
+    implementation_status="SOURCE_BLOCKED",
+    required_coverage="confirmed edge with provenance and timestamp for POSITIVE; declared protocol_scope fully covered by confirmed intervals for NEGATIVE",
+    calculator_version="4.2.1",
+    description_ext="Negatyw wymaga jawnie zadeklarowanego zakresu protokołów i pełnego pokrycia każdego z nich.",
 ))
 
 # Censored label
