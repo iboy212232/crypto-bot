@@ -793,13 +793,63 @@ def _copy_trading_payload() -> dict:
         return {"available": False}
 
 
+_MARKET_DATA_HEALTH = {
+    "geckoterminal": {"provider": "geckoterminal", "status": "UNKNOWN", "last_success": None,
+                      "last_error": None, "consecutive_failures": 0, "stale": True},
+    "dexscreener": {"provider": "dexscreener", "status": "UNKNOWN", "last_success": None,
+                    "last_error": None, "consecutive_failures": 0, "stale": True},
+}
+
+
+def _record_market_data_health(provider, ok, status_code=None, error=None, latency_ms=None):
+    p = str(provider or "").lower()
+    if p not in _MARKET_DATA_HEALTH:
+        _MARKET_DATA_HEALTH[p] = {"provider": p, "status": "UNKNOWN", "last_success": None,
+                                   "last_error": None, "consecutive_failures": 0, "stale": True}
+    h = _MARKET_DATA_HEALTH[p]
+    now = time.time()
+    if ok:
+        h["status"] = "OK"
+        h["last_success"] = now
+        h["last_error"] = None
+        h["consecutive_failures"] = 0
+        h["stale"] = False
+    else:
+        h["consecutive_failures"] = int(h.get("consecutive_failures") or 0) + 1
+        h["last_error"] = str(error or "")[:160] or (f"HTTP {status_code}" if status_code else "unknown")
+        if status_code == 429:
+            h["status"] = "RATE_LIMITED"
+        elif status_code and int(status_code) >= 500:
+            h["status"] = "DEGRADED"
+        elif error and "dns" in str(error).lower():
+            h["status"] = "DNS_FAILURE"
+        else:
+            h["status"] = "DOWN" if h["consecutive_failures"] >= 2 else "DEGRADED"
+        h["stale"] = True
+    if latency_ms is not None:
+        h["last_latency_ms"] = latency_ms
+    return dict(h)
+
+
 def _provider_health_payload(rpc_health: dict = None) -> dict:
-    """Provider health panel (C4): RPC, market data, wallet data."""
+    """Provider health panel (C4/D1): RPC, market data, wallet data."""
     if rpc_health is None:
         rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
             "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
         }
     out = {"rpc": rpc_health, "market_data": {}, "wallet_data": {}}
+    # Market data sources (per capability, never RPC substitutes).
+    market_sources = {name: dict(info) for name, info in _MARKET_DATA_HEALTH.items()}
+    out["market_data_sources"] = market_sources
+    out["capabilities"] = {
+        "solana_rpc": {
+            "status": "OK" if (rpc_health.get("providers") and any(p.get("status") == "healthy" for p in rpc_health.get("providers", []))) else ("DOWN" if rpc_health.get("providers") else "UNKNOWN"),
+            "active": rpc_health.get("active"),
+            "failover_count": rpc_health.get("failover_count", 0),
+        },
+        "geckoterminal": market_sources.get("geckoterminal", {"status": "UNKNOWN"}),
+        "dexscreener": market_sources.get("dexscreener", {"status": "UNKNOWN"}),
+    }
     try:
         if _HAVE_ONCHAIN and onchain_summary is not None:
             summ = onchain_summary() or {}
@@ -831,6 +881,297 @@ def _provider_health_payload(rpc_health: dict = None) -> dict:
     except Exception:
         out["wallet_data"] = {"available": False, "stale": True}
     return out
+    try:
+        if _HAVE_ONCHAIN and onchain_summary is not None:
+            summ = onchain_summary() or {}
+            out["market_data"] = {
+                "available": True,
+                "last_success": summ.get("last_success"),
+                "last_error": summ.get("last_error"),
+                "stale": bool(summ.get("stale", False)),
+            }
+        else:
+            out["market_data"] = {"available": False, "stale": True}
+    except Exception:
+        out["market_data"] = {"available": False, "stale": True}
+    try:
+        if _HAVE_ONCHAIN and WALLET_ADDRESS:
+            latest = latest_wallet_snapshot(WALLET_ADDRESS)
+            if isinstance(latest, dict) and latest.get("ts") is not None:
+                age = max(0.0, time.time() - float(latest.get("ts")))
+                out["wallet_data"] = {
+                    "available": True,
+                    "last_success": latest.get("ts"),
+                    "last_poll_age_sec": age,
+                    "stale": age > 300.0,
+                }
+            else:
+                out["wallet_data"] = {"available": False, "stale": True}
+        else:
+            out["wallet_data"] = {"available": False, "stale": True}
+    except Exception:
+        out["wallet_data"] = {"available": False, "stale": True}
+    return out
+
+
+def _scanner_events_for_mint(mint: str) -> list:
+    if not mint or not _HAVE_SCAN_EVENTS or query_scan_events is None:
+        return []
+    try:
+        events = query_scan_events(limit=200, stage="all", q=str(mint), before=None)
+    except Exception:
+        return []
+    out = []
+    for ev in events or []:
+        if str(ev.get("mint") or "") == str(mint) or str(ev.get("pool") or "") == str(mint):
+            out.append(ev)
+    return out[:200]
+
+
+def _copy_signals_for_token(token_or_mint: str) -> list:
+    try:
+        from ml.ml_base.copy_trading import list_copy_signals
+    except Exception:
+        return []
+    try:
+        sigs = list_copy_signals(limit=1000, db_path=DEFAULT_DB if False else None)
+    except Exception:
+        try:
+            sigs = list_copy_signals(limit=1000)
+        except Exception:
+            return []
+    out = []
+    for sig in sigs or []:
+        if str(sig.get("token") or "") in (str(token_or_mint),) or str(sig.get("pool") or "") == str(token_or_mint):
+            out.append(sig)
+    return out
+
+
+def _token_detail_payload(mint=None, pool=None, **kwargs):
+    if mint is None:
+        mint = kwargs.get("mint") or kwargs.get("address") or kwargs.get("token")
+    if pool is None:
+        pool = kwargs.get("pool")
+    mint = str(mint or "").strip()
+    if not _valid_base58(mint):
+        return {"ok": False, "msg": "nieprawidłowy mint (base58, 32–44 znaki)", "available": False}
+    pool = str(pool or "").strip() or None
+
+    state = read_json(STATE_FILE, {}) or {}
+    positions = []
+    for key, pos in (state.get("pos") or {}).items():
+        if str(pos.get("mint") or "") == mint:
+            positions.append({"id": key, **pos})
+    if not pool and positions:
+        pool = positions[0].get("pool")
+    if not pool:
+        evs = _scanner_events_for_mint(mint)
+        for ev in evs:
+            if ev.get("pool"):
+                pool = ev.get("pool")
+                break
+
+    events = _scanner_events_for_mint(mint)
+    latest_event = events[0] if events else None
+    security = "UNKNOWN"
+    for ev in events:
+        if ev.get("security"):
+            security = ev.get("security")
+            break
+    market_data = None
+    if latest_event:
+        market_data = {
+            "source": latest_event.get("source") or latest_event.get("_source"),
+            "price": latest_event.get("price"),
+            "liq_usd": latest_event.get("liq_usd"),
+            "vol_5m": latest_event.get("vol_5m"),
+            "txns": latest_event.get("txns"),
+            "age_min": latest_event.get("age_min"),
+            "ts": latest_event.get("ts"),
+        }
+    if market_data and market_data.get("ts"):
+        try:
+            market_data["age_sec"] = round(time.time() - float(market_data["ts"]))
+        except (TypeError, ValueError):
+            market_data["age_sec"] = None
+
+    copy_signals = _copy_signals_for_token(mint)
+    try:
+        from ml.ml_base.copy_trading import consensus_signals
+        consensus = [c for c in (consensus_signals() or []) if str(c.get("token")) == mint]
+    except Exception:
+        consensus = []
+
+    chart = None
+    if pool:
+        try:
+            chart = fetch_ohlcv(mint=mint, pool=pool)
+        except Exception:
+            chart = {"candles": [], "stale": True, "error": "chart unavailable"}
+
+    return {
+        "available": True,
+        "identity": {
+            "mint": mint,
+            "pool": pool,
+            "name": (positions[0].get("name") if positions else (latest_event.get("symbol") if latest_event else None)),
+        },
+        "market_data": market_data or {"available": False, "stale": True},
+        "security": security,
+        "security_status": security,
+        "positions": positions,
+        "scanner_timeline": events,
+        "tracked_wallet_activity": copy_signals,
+        "consensus": consensus,
+        "chart": chart,
+    }
+
+
+def _position_detail_payload(position_id=None, **kwargs):
+    if position_id is None:
+        position_id = kwargs.get("id") or kwargs.get("position_id") or kwargs.get("position")
+    position_id = str(position_id or "").strip()
+    if not position_id:
+        return {"ok": False, "msg": "brak id pozycji", "available": False}
+    state = read_json(STATE_FILE, {}) or {}
+    pos = (state.get("pos") or {}).get(position_id)
+    if not isinstance(pos, dict):
+        # Try pool|arm reconstruction from query params.
+        pool = kwargs.get("pool")
+        arm = kwargs.get("arm")
+        if pool and arm:
+            position_id = f"{pool}|{arm}"
+            pos = (state.get("pos") or {}).get(position_id)
+    if not isinstance(pos, dict):
+        return {"ok": False, "msg": "nie znaleziono pozycji", "available": False, "id": position_id}
+
+    mint = pos.get("mint")
+    pool = pos.get("pool")
+    trades = []
+    try:
+        for r in read_csv(TRADES_FILE):
+            if str(r.get("mint") or "") == str(mint or "") and str(r.get("arm") or "") == str(pos.get("arm") or ""):
+                trades.append(r)
+    except Exception:
+        trades = []
+    chart = None
+    if mint and pool:
+        try:
+            chart = fetch_ohlcv(mint=mint, pool=pool)
+        except Exception:
+            chart = {"candles": [], "stale": True, "error": "chart unavailable"}
+
+    entry_marker = None
+    if pos.get("entry") is not None:
+        entry_marker = {"price": pos.get("entry"), "ts": pos.get("entry_ts") or pos.get("ts")}
+    exit_markers = []
+    for tr in trades:
+        exit_markers.append({"price": tr.get("exit") or tr.get("price"), "ts": tr.get("ts"), "reason": tr.get("reason")})
+
+    return {
+        "available": True,
+        "id": position_id,
+        "position": pos,
+        "identity": {"mint": mint, "pool": pool, "arm": pos.get("arm"), "name": pos.get("name")},
+        "chart": chart,
+        "entry_marker": entry_marker,
+        "exit_markers": exit_markers,
+        "execution_history": trades,
+        "valuation_history": [],
+        "risk_checks": pos.get("risk") or {},
+        "provider_gaps": [],
+        "fees": None,
+        "slippage": None,
+        "fees_status": "unknown",
+        "slippage_status": "unknown",
+    }
+
+
+def _trade_history_payload(filters=None, **kwargs):
+    if isinstance(filters, dict):
+        kwargs = {**filters, **kwargs}
+    limit = int(kwargs.get("limit", 100) or 100)
+    limit = max(1, min(limit, 200))
+    offset = int(kwargs.get("offset", 0) or 0)
+    if offset < 0:
+        offset = 0
+    date_from = kwargs.get("date_from") or kwargs.get("from") or kwargs.get("start")
+    date_to = kwargs.get("date_to") or kwargs.get("to") or kwargs.get("end")
+    token = kwargs.get("token") or kwargs.get("mint")
+    strategy = kwargs.get("strategy") or kwargs.get("arm")
+    outcome = kwargs.get("outcome")
+    mode = (kwargs.get("mode") or "paper").lower()
+
+    def _ts(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
+    rows = read_csv(source_file)
+    out = []
+    for idx, r in enumerate(rows):
+        if not r.get("arm"):
+            continue
+        ts = _ts(r.get("ts"))
+        if date_from is not None:
+            dft = _ts(date_from)
+            if dft is not None and (ts is None or ts < dft):
+                continue
+        if date_to is not None:
+            dto = _ts(date_to)
+            if dto is not None and (ts is None or ts > dto):
+                continue
+        if token and str(r.get("mint") or "") != str(token) and str(r.get("name") or "") != str(token):
+            continue
+        if strategy and str(r.get("arm") or "") != str(strategy):
+            continue
+        if outcome == "win" and not (float(r.get("pnl_pct") or 0) > 0):
+            continue
+        if outcome == "loss" and not (float(r.get("pnl_pct") or 0) <= 0):
+            continue
+        out.append({
+            "trade_id": idx + 1,
+            "position_id": f"{r.get('pool')}|{r.get('arm')}" if r.get("pool") else None,
+            "entry_time": None,
+            "exit_time": r.get("ts"),
+            "entry_price": None,
+            "exit_price": None,
+            "quantity": None,
+            "fees": None,
+            "realized_pnl": r.get("pnl_usd"),
+            "realized_pnl_pct": r.get("pnl_pct"),
+            "reason": r.get("reason"),
+            "arm": r.get("arm"),
+            "mint": r.get("mint"),
+            "name": r.get("name"),
+            "hold_min": r.get("hold_min"),
+            "fees_status": "unknown",
+            "slippage_status": "unknown",
+            "raw": r,
+        })
+
+    total = len(out)
+    page = out[offset:offset + limit]
+    pnls = [float(r.get("pnl_usd") or 0) for r in out]
+    total_pnl = sum(pnls)
+    wins = sum(1 for r in out if float(r.get("pnl_pct") or 0) > 0)
+    return {
+        "available": True,
+        "mode": mode,
+        "filters": {
+            "date_from": date_from, "date_to": date_to, "token": token,
+            "strategy": strategy, "outcome": outcome,
+        },
+        "pagination": {"limit": limit, "offset": offset, "total": total, "capped": total > 200},
+        "trades": page,
+        "totals": {
+            "count": total,
+            "realized_pnl": round(total_pnl, 6),
+            "win_rate": round(100 * wins / total, 1) if total else None,
+        },
+    }
 
 
 def _strategy_intelligence_payload() -> dict:
@@ -1288,6 +1629,38 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "nieprawidłowy adres Solana (base58, 32–44 znaki)"}, 400)
                 return
             self._json(_wallet_detail_payload(addr))
+        elif route in ("/api/token",) or route.startswith("/api/token/"):
+            qs = parse_qs(urlparse(self.path).query)
+            mint = None
+            pool = (qs.get("pool") or [None])[0]
+            if route.startswith("/api/token/"):
+                mint = unquote(route[len("/api/token/"):]).strip()
+            if not mint:
+                mint = (qs.get("mint") or qs.get("address") or qs.get("token") or [""])[0]
+            self._json(_token_detail_payload(mint=mint, pool=pool))
+        elif route in ("/api/position", "/api/positions") or route.startswith("/api/position/") or route.startswith("/api/positions/"):
+            qs = parse_qs(urlparse(self.path).query)
+            pid = None
+            if route.startswith("/api/position/") or route.startswith("/api/positions/"):
+                pid = unquote(route.split("/", 3)[-1]).strip()
+            if not pid:
+                pid = (qs.get("id") or qs.get("position_id") or qs.get("position") or [""])[0]
+            pool = (qs.get("pool") or [None])[0]
+            arm = (qs.get("arm") or [None])[0]
+            self._json(_position_detail_payload(position_id=pid, pool=pool, arm=arm))
+        elif route in ("/api/trades", "/api/trade-history", "/api/trade_history"):
+            qs = parse_qs(urlparse(self.path).query)
+            filters = {
+                "limit": (qs.get("limit") or ["100"])[0],
+                "offset": (qs.get("offset") or ["0"])[0],
+                "date_from": (qs.get("date_from") or qs.get("from") or [None])[0],
+                "date_to": (qs.get("date_to") or qs.get("to") or [None])[0],
+                "token": (qs.get("token") or qs.get("mint") or [None])[0],
+                "strategy": (qs.get("strategy") or qs.get("arm") or [None])[0],
+                "outcome": (qs.get("outcome") or [None])[0],
+                "mode": (qs.get("mode") or ["paper"])[0],
+            }
+            self._json(_trade_history_payload(filters))
         else:
             self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
 
