@@ -10,9 +10,15 @@ if a.command=="init-db":
     c=connect(a.db); c.close(); print("ML event DB ready:",a.db)
 elif a.command=="status":
     from .shadow import readiness
+    try:
+        from . import strategy_performance as _sp
+        sp = _sp.strategy_performance_by_regime(db_path=a.db)
+    except Exception:
+        sp = {}
     print(json.dumps({"readiness":readiness(a.db),
                       "shadow_metrics":shadow_metrics(a.db),
-                      "paper_autopsy":autopsy_summary(a.db)},indent=2))
+                      "paper_autopsy":autopsy_summary(a.db),
+                      "strategy_performance": sp},indent=2))
 else:
     from .train import train
     try:

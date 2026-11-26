@@ -165,6 +165,22 @@ def _aggregate(records):
     losses = [r for r in records if r["net"] is not None and r["net"] < 0]
     breakeven = [r for r in records if r["net"] is not None and r["net"] == 0]
     mints = {r["mint"] for r in records if r["mint"] is not None}
+    win_nets = [r["net"] for r in wins]
+    loss_nets = [r["net"] for r in losses]
+    avg_win = (sum(win_nets) / len(win_nets)) if win_nets else None
+    avg_loss = (sum(loss_nets) / len(loss_nets)) if loss_nets else None
+    gross_profit = sum(win_nets) if win_nets else 0.0
+    gross_loss = abs(sum(loss_nets)) if loss_nets else 0.0
+    if gross_loss > 0:
+        profit_factor = gross_profit / gross_loss
+    else:
+        profit_factor = None
+    expectancy = None
+    if nets:
+        labeled = len(nets)
+        wr = len(wins) / labeled
+        lr = len(losses) / labeled
+        expectancy = wr * (avg_win if avg_win is not None else 0.0) + lr * (avg_loss if avg_loss is not None else 0.0)
 
     ordered = sorted(records, key=lambda x: (x["closed_ts"] if x["closed_ts"] is not None else 0.0))
     cum = 0.0
@@ -211,6 +227,12 @@ def _aggregate(records):
         "wins": len(wins),
         "losses": len(losses),
         "win_rate": (len(wins) / labeled) if labeled else None,
+        "avg_win_pct": avg_win,
+        "avg_loss_pct": avg_loss,
+        "average_win": avg_win,
+        "average_loss": avg_loss,
+        "profit_factor": profit_factor,
+        "expectancy": expectancy,
         "mean_net_return_pct": mean,
         "avg_net_return_pct": mean,
         "average_net_return_pct": mean,
