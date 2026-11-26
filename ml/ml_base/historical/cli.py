@@ -60,6 +60,22 @@ def main(argv=None):
     pcov = sub.add_parser("coverage")
     pcov.add_argument("--input")
 
+    pn = sub.add_parser("normalize")
+    pn.add_argument("--input", required=True)
+    pn.add_argument("--source", default="unknown")
+    pn.add_argument("--output")
+
+    prl = sub.add_parser("reconstruct-lifecycle")
+    prl.add_argument("--input", required=True)
+    prl.add_argument("--output")
+
+    pq = sub.add_parser("quality")
+    pq.add_argument("--input", required=True)
+
+    pstt = sub.add_parser("show-token-timeline")
+    pstt.add_argument("--input", required=True)
+    pstt.add_argument("--mint", required=True)
+
     pv = sub.add_parser("verify")
     pv.add_argument("--data-dir", default=os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
 
@@ -149,6 +165,45 @@ def main(argv=None):
         matrix = build_coverage(data)
         summary = coverage_summary(matrix)
         print(json.dumps({"matrix": matrix, "summary": summary}, indent=2, default=str))
+        return 0
+
+    if args.cmd == "normalize":
+        from .normalization import normalize_batch
+        data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        events, report = normalize_batch(data, source_id=args.source)
+        out = {"events": [e.to_dict() for e in events], "report": report}
+        if args.output:
+            Path(args.output).write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+        else:
+            print(json.dumps({"count": len(events), "report": report}, indent=2, default=str))
+        return 0
+
+    if args.cmd == "reconstruct-lifecycle":
+        from .normalization import normalize_batch, reconstruct_lifecycle
+        data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        events, report = normalize_batch(data)
+        result = reconstruct_lifecycle(events)
+        if args.output:
+            Path(args.output).write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+        else:
+            print(json.dumps({"timelines": {k: v for k, v in list(result["timelines"].items())[:5]}, "edges": result["edges"]}, indent=2, default=str))
+        return 0
+
+    if args.cmd == "quality":
+        from .normalization import normalize_batch, quality_report
+        data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        events, report = normalize_batch(data)
+        qr = quality_report(events, report.get("rejected_details"))
+        print(json.dumps(qr, indent=2, default=str))
+        return 0
+
+    if args.cmd == "show-token-timeline":
+        from .normalization import normalize_batch, reconstruct_lifecycle
+        data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        events, report = normalize_batch(data)
+        result = reconstruct_lifecycle(events)
+        tl = result["timelines"].get(args.mint)
+        print(json.dumps({"mint": args.mint, "timeline": tl}, indent=2, default=str))
         return 0
 
     if args.cmd == "verify":
