@@ -1849,15 +1849,26 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
 @media (max-width:900px){
   body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
   header,main{grid-column:1}
-  header{height:auto;min-height:44px}
+  header{height:auto;min-height:44px;flex-direction:column;align-items:stretch;gap:8px;overflow:visible;white-space:normal}
+  header>div{flex-wrap:wrap;justify-content:flex-start}
   .span2{grid-column:auto}
   .sidebar{position:fixed;top:auto;bottom:0;left:0;right:0;height:52px;flex-direction:row;
            border-right:0;border-top:1px solid var(--line);padding:0 6px;justify-content:space-around}
   .sidebar .spacer{display:none}
-  main{padding-bottom:64px}
+  main{padding-bottom:68px;padding-left:8px;padding-right:8px}
   .grid{grid-template-columns:1fr}
   .cards{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
   table{font-size:11px}
+  .sc{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  #global_search{width:100%;max-width:100%}
+  .modal .box{width:calc(100vw - 24px);max-width:calc(100vw - 24px)}
+}
+@media (max-width:480px){
+  .cards{grid-template-columns:1fr}
+  .board{grid-template-columns:1fr}
+  .board .span2{grid-column:auto}
+  header h1{font-size:14px}
+  .sidebar button{width:40px;height:40px}
 }
 
 /* ---- terminal panels (UI 2.0) ---- */
