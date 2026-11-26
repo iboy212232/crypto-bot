@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from .contracts import ImportRequest
 from .adapters.solarchive import SolArchiveAdapter
@@ -50,6 +51,15 @@ def main(argv=None):
     pst = sub.add_parser("status")
     pst.add_argument("--data-dir", default=os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
 
+    pd_ = sub.add_parser("discover")
+    pd_.add_argument("--input")
+
+    ppr = sub.add_parser("protocols")
+    ppr.add_argument("--input")
+
+    pcov = sub.add_parser("coverage")
+    pcov.add_argument("--input")
+
     pv = sub.add_parser("verify")
     pv.add_argument("--data-dir", default=os.getenv("CRYPTBOT_HISTORICAL_DATA_DIR", "historical_data"))
 
@@ -95,6 +105,50 @@ def main(argv=None):
     if args.cmd == "status":
         ckpt = load_checkpoint(args.data_dir)
         print(json.dumps(ckpt, indent=2, default=str))
+        return 0
+
+    if args.cmd == "discover":
+        import json as _j
+        from .discovery import DiscoveryEngine
+        # read input json file if provided
+        data = []
+        if args.input:
+            data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        engine = DiscoveryEngine()
+        for rec in data:
+            if rec.get("record_type") == "token":
+                engine.ingest_token_candidate(rec)
+            elif rec.get("record_type") == "protocol":
+                engine.ingest_protocol(rec)
+            elif rec.get("record_type") == "pool":
+                engine.ingest_pool(rec)
+            elif rec.get("record_type") == "edge":
+                engine.add_edge(rec.get("edge_type"), rec.get("from_id"), rec.get("to_id"),
+                                status=rec.get("status", "UNKNOWN"), source=rec.get("source"),
+                                evidence=rec.get("evidence"))
+        print(json.dumps(engine.export(), indent=2, default=str))
+        return 0
+
+    if args.cmd == "protocols":
+        from .discovery import ProtocolRegistry
+        # default empty registry; optionally load from file
+        reg = ProtocolRegistry()
+        if args.input:
+            data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+            for rec in data:
+                reg.register(__import__("ml.ml_base.historical.discovery", fromlist=["ProtocolRecord"]).ProtocolRecord(**rec))
+        print(json.dumps([p.to_dict() for p in reg.all()], indent=2, default=str))
+        return 0
+
+    if args.cmd == "coverage":
+        import json as _j
+        from .discovery import build_coverage, coverage_summary
+        data = []
+        if args.input:
+            data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        matrix = build_coverage(data)
+        summary = coverage_summary(matrix)
+        print(json.dumps({"matrix": matrix, "summary": summary}, indent=2, default=str))
         return 0
 
     if args.cmd == "verify":
