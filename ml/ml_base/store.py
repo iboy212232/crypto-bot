@@ -1,4 +1,20 @@
 """SQLite event store for decision snapshots and later trade outcomes."""
+
+# Spis treści (główne elementy):
+# - connect
+# - record_decision
+# - label_outcome
+# - record_shadow_prediction
+# - _audit_json
+# - record_entry_audit
+# - _is_int
+# - record_exit_audit
+# - autopsy_summary
+# - shadow_metrics
+# - claim_training_attempt
+# - record_rejection
+
+
 import json, math, sqlite3, uuid, time
 from pathlib import Path
 from .schema import validate_features, SCHEMA_VERSION
@@ -49,23 +65,50 @@ def label_outcome(decision_id: str, net_return_pct: float, exit_reason: str,
 
 
 def record_shadow_prediction(decision_id: str, candidate_id: str,
-                             estimated_return_pct: float, db_path=DEFAULT_DB):
-    """Store one research-only candidate prediction for a captured decision."""
+                              estimated_return_pct: float, db_path=DEFAULT_DB,
+                              model_id=None, model_version=None, schema_version=None,
+                              regime=None, uncertainty=None, probability_positive=None,
+                              prediction_timestamp=None, **kwargs):
+    """Store one research-only candidate prediction (additive, lineage)."""
     estimate = float(estimated_return_pct)
     if not math.isfinite(estimate):
         raise ValueError("estimated_return_pct must be finite")
     if not candidate_id or not str(candidate_id).strip():
         raise ValueError("candidate_id is required")
+    ts = float(prediction_timestamp if prediction_timestamp is not None else time.time())
     con = connect(db_path)
     try:
         if not con.execute(
             "SELECT 1 FROM decisions WHERE decision_id=?", (decision_id,)
         ).fetchone():
             raise ValueError("Unknown decision_id")
+        for stmt in (
+            "ALTER TABLE shadow_predictions ADD COLUMN model_id TEXT",
+            "ALTER TABLE shadow_predictions ADD COLUMN model_version TEXT",
+            "ALTER TABLE shadow_predictions ADD COLUMN schema_version INTEGER",
+            "ALTER TABLE shadow_predictions ADD COLUMN regime TEXT",
+            "ALTER TABLE shadow_predictions ADD COLUMN uncertainty REAL",
+            "ALTER TABLE shadow_predictions ADD COLUMN probability_positive REAL",
+            "ALTER TABLE shadow_predictions ADD COLUMN prediction_timestamp REAL",
+        ):
+            try:
+                con.execute(stmt)
+            except Exception:
+                pass
         try:
             con.execute(
-                "INSERT INTO shadow_predictions(decision_id,candidate_id,estimated_return_pct) VALUES(?,?,?)",
-                (decision_id, str(candidate_id), estimate),
+                """INSERT INTO shadow_predictions
+                   (decision_id, candidate_id, estimated_return_pct, model_id, model_version,
+                    schema_version, regime, uncertainty, probability_positive, prediction_timestamp)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (decision_id, str(candidate_id), estimate,
+                 None if model_id is None else str(model_id),
+                 None if model_version is None else str(model_version),
+                 None if schema_version is None else int(schema_version),
+                 None if regime is None else str(regime),
+                 None if uncertainty is None else float(uncertainty),
+                 None if probability_positive is None else float(probability_positive),
+                 ts),
             )
             con.commit()
         except sqlite3.IntegrityError as exc:
@@ -249,7 +292,8 @@ def shadow_metrics(db_path=DEFAULT_DB):
     con = connect(db_path)
     try:
         rows = con.execute(
-            """SELECT p.candidate_id,p.estimated_return_pct,d.net_return_pct
+            """SELECT p.candidate_id,p.estimated_return_pct,d.net_return_pct,
+                      p.uncertainty,p.probability_positive,p.model_id,p.regime
                FROM shadow_predictions p JOIN decisions d USING(decision_id)
                ORDER BY p.candidate_id"""
         ).fetchall()
@@ -259,6 +303,8 @@ def shadow_metrics(db_path=DEFAULT_DB):
     for row in rows:
         item = candidates.setdefault(row["candidate_id"], {
             "predictions": 0, "labeled_predictions": 0, "absolute_error_sum": 0.0,
+            "uncertainty_sum": 0.0, "uncertainty_count": 0,
+            "probability_positive_sum": 0.0, "probability_positive_count": 0,
         })
         item["predictions"] += 1
         if row["net_return_pct"] is not None:
@@ -266,11 +312,23 @@ def shadow_metrics(db_path=DEFAULT_DB):
             item["absolute_error_sum"] += abs(
                 row["estimated_return_pct"] - row["net_return_pct"]
             )
+        if row["uncertainty"] is not None:
+            item["uncertainty_sum"] += float(row["uncertainty"])
+            item["uncertainty_count"] += 1
+        if row["probability_positive"] is not None:
+            item["probability_positive_sum"] += float(row["probability_positive"])
+            item["probability_positive_count"] += 1
     for item in candidates.values():
         count = item.pop("labeled_predictions")
         error_sum = item.pop("absolute_error_sum")
+        uc = item.pop("uncertainty_count")
+        us = item.pop("uncertainty_sum")
+        pc = item.pop("probability_positive_count")
+        ps = item.pop("probability_positive_sum")
         item["labeled_predictions"] = count
         item["mae"] = error_sum / count if count else None
+        item["mean_uncertainty"] = (us / uc) if uc else None
+        item["mean_probability_positive"] = (ps / pc) if pc else None
     labeled = [row for row in rows if row["net_return_pct"] is not None]
     return {
         "predictions": len(rows),
@@ -423,6 +481,154 @@ def rejections_summary(db_path=DEFAULT_DB, period: int | None = None) -> dict:
     }
     con.close()
     return result
+
+
+# ---------------------------------------------------------------------------
+# Stage 1 (Etap 1): Strategy Contract — manifests & signals
+# ---------------------------------------------------------------------------
+
+def record_strategy_manifest(manifest, db_path=DEFAULT_DB):
+    """Persist a StrategyManifest (versioned). Returns manifest row id."""
+    if hasattr(manifest, "to_dict"):
+        d = manifest.to_dict()
+    else:
+        d = dict(manifest or {})
+    import uuid, time
+    manifest_id = str(uuid.uuid4())
+    now = time.time()
+    con = connect(db_path)
+    try:
+        con.execute(
+            """INSERT INTO strategy_manifests
+               (manifest_id, strategy_id, version, status, manifest_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (manifest_id, str(d.get("strategy_id")), int(d.get("version", 1) or 1),
+             str(d.get("status", "active")), json.dumps(d, default=str), now, now),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return manifest_id
+
+
+def get_strategy_manifest(strategy_id, version=None, db_path=DEFAULT_DB):
+    con = connect(db_path)
+    try:
+        if version is None:
+            row = con.execute(
+                "SELECT * FROM strategy_manifests WHERE strategy_id=? ORDER BY version DESC, created_at DESC LIMIT 1",
+                (str(strategy_id),),
+            ).fetchone()
+        else:
+            row = con.execute(
+                "SELECT * FROM strategy_manifests WHERE strategy_id=? AND version=? LIMIT 1",
+                (str(strategy_id), int(version)),
+            ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        try:
+            out["manifest"] = json.loads(out.get("manifest_json") or "{}")
+        except Exception:
+            out["manifest"] = {}
+        return out
+    finally:
+        con.close()
+
+
+def list_strategy_manifests(db_path=DEFAULT_DB, status=None):
+    con = connect(db_path)
+    try:
+        if status is None:
+            rows = con.execute(
+                "SELECT * FROM strategy_manifests ORDER BY strategy_id, version"
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM strategy_manifests WHERE status=? ORDER BY strategy_id, version",
+                (str(status),),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["manifest"] = json.loads(d.get("manifest_json") or "{}")
+            except Exception:
+                d["manifest"] = {}
+            out.append(d)
+        return out
+    finally:
+        con.close()
+
+
+def record_strategy_signal(signal, db_path=DEFAULT_DB):
+    """Persist a StrategySignal. Returns signal_id."""
+    if hasattr(signal, "to_dict"):
+        d = signal.to_dict()
+    else:
+        d = dict(signal or {})
+    import uuid, time
+    signal_id = str(uuid.uuid4())
+    now = time.time()
+    ts = d.get("timestamp", now)
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        ts = now
+    con = connect(db_path)
+    try:
+        con.execute(
+            """INSERT INTO strategy_signals
+               (signal_id, strategy_id, version, asset, mint, pool, direction,
+                timestamp, expires_at, confidence, reasons_json, reason_codes_json,
+                entry_levels_json, exit_levels_json, recommended_risk, snapshot_id,
+                metadata_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (signal_id, str(d.get("strategy_id")), int(d.get("version", 1) or 1),
+             d.get("asset"), d.get("mint"), d.get("pool"),
+             str(d.get("direction", "NO_SIGNAL")), ts,
+             None if d.get("expires_at") is None else float(d.get("expires_at")),
+             None if d.get("confidence") is None else float(d.get("confidence")),
+             json.dumps(d.get("reasons") or []),
+             json.dumps(d.get("reason_codes") or []),
+             json.dumps(d.get("entry_levels") or {}, default=str),
+             json.dumps(d.get("exit_levels") or {}, default=str),
+             None if d.get("recommended_risk") is None else float(d.get("recommended_risk")),
+             d.get("snapshot_id"),
+             json.dumps(d.get("metadata") or {}, default=str), now),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return signal_id
+
+
+def list_strategy_signals(db_path=DEFAULT_DB, strategy_id=None, limit=100):
+    con = connect(db_path)
+    try:
+        if strategy_id is None:
+            rows = con.execute(
+                "SELECT * FROM strategy_signals ORDER BY timestamp DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM strategy_signals WHERE strategy_id=? ORDER BY timestamp DESC LIMIT ?",
+                (str(strategy_id), int(limit)),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            for key in ("reasons_json", "reason_codes_json", "entry_levels_json",
+                        "exit_levels_json", "metadata_json"):
+                try:
+                    d[key] = json.loads(d.get(key) or ("[]" if key.endswith("reasons_json") or key.endswith("reason_codes_json") else "{}"))
+                except Exception:
+                    pass
+            out.append(d)
+        return out
+    finally:
+        con.close()
 
 
 # ---------------------------------------------------------------------------

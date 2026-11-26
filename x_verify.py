@@ -1,4 +1,12 @@
 """Optional X account checks for token-linked social profiles."""
+
+# Spis treści (główne elementy):
+# - _handle
+# - token_handle
+# - verify_handle
+# - verify_token
+
+
 import os
 import re
 import time

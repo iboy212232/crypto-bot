@@ -1,5 +1,10 @@
 """Observation-only pool condition labels and paper decision autopsy payloads."""
 
+# Spis treści (główne elementy):
+# - pool_condition
+
+
+
 try:
     from .strategy_performance import strategy_performance_by_regime as autopsy_by_regime
 except Exception:

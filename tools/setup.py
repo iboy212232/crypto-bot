@@ -5,6 +5,21 @@ zapisuje `.env` z uprawnieniami 600. Nie wypisuje prywatnych kluczy.
 Uruchom:  python tools/setup.py
 Bez terminala (np. CI):  python tools/setup.py --defaults
 """
+
+# Spis treści (główne elementy):
+# - read_env
+# - ask
+# - choose
+# - valid_rpc
+# - wallet_pubkey
+# - set_key
+# - write_env
+# - mask
+# - interactive_setup
+# - defaults_setup
+# - main
+
+
 import argparse
 import getpass
 import json

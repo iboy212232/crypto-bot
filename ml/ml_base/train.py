@@ -1,4 +1,11 @@
 """Train and evaluate an offline research candidate; never deploy it."""
+
+# Spis treści (główne elementy):
+# - load_frame
+# - chronological_split
+# - train
+
+
 import argparse
 import json
 import time
@@ -137,3 +144,97 @@ if __name__ == "__main__":
     parser.add_argument("--output")
     args = parser.parse_args()
     train(args.db, args.output)
+
+def train_classifier(db_path=DEFAULT_DB, output_dir=None):
+    """Train a research-only classifier for P(net_return > 0), gated by data."""
+    import json, time
+    from pathlib import Path
+    import numpy as np
+
+    frame = load_frame(db_path)
+    mint_count = int(frame["mint"].nunique())
+    if len(frame) < MIN_ROWS or mint_count < MIN_MINTS:
+        raise ValueError(
+            f"Not enough independent data: {len(frame)} rows, {mint_count} mints; "
+            f"need {MIN_ROWS} rows and {MIN_MINTS} mints."
+        )
+    train_frame, test_frame = chronological_split(frame)
+    test_mints = int(test_frame["mint"].nunique())
+    if len(test_frame) < MIN_TEST_ROWS or test_mints < MIN_TEST_MINTS:
+        raise ValueError("Holdout too small; collect more independent tokens.")
+
+    y_train_cls = (train_frame["target"].astype(float) > 0).astype(int)
+    y_test_cls = (test_frame["target"].astype(float) > 0).astype(int)
+    if y_train_cls.nunique() < 2 or y_test_cls.nunique() < 2:
+        raise ValueError("Only one class present; classifier not trainable.")
+
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder
+    from sklearn.calibration import CalibratedClassifierCV
+    from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
+
+    columns = FEATURE_COLUMNS + CATEGORICAL_COLUMNS
+    x_train, x_test = train_frame[columns], test_frame[columns]
+
+    numeric = Pipeline([("imputer", SimpleImputer(strategy="median", keep_empty_features=True))])
+    categorical = Pipeline([
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("onehot", OneHotEncoder(handle_unknown="ignore")),
+    ])
+    prep = ColumnTransformer([
+        ("numeric", numeric, FEATURE_COLUMNS),
+        ("categorical", categorical, CATEGORICAL_COLUMNS),
+    ])
+    base = Pipeline([
+        ("features", prep),
+        ("model", RandomForestClassifier(
+            n_estimators=300, min_samples_leaf=4, max_features=0.8,
+            random_state=42, n_jobs=-1,
+        )),
+    ])
+    clf = CalibratedClassifierCV(base, method="isotonic", cv=3)
+    clf.fit(x_train, y_train_cls)
+
+    proba = clf.predict_proba(x_test)
+    classes = list(clf.classes_)
+    pos_idx = classes.index(1) if 1 in classes else None
+    if pos_idx is None:
+        raise ValueError("Positive class not found in classifier.")
+    p_pos = proba[:, pos_idx]
+    brier = float(brier_score_loss(y_test_cls, p_pos))
+    try:
+        auc = float(roc_auc_score(y_test_cls, p_pos))
+    except Exception:
+        auc = None
+    try:
+        ll = float(log_loss(y_test_cls, p_pos, labels=[0, 1]))
+    except Exception:
+        ll = None
+
+    report = {
+        "created_at": time.time(), "rows": len(frame), "unique_mints": mint_count,
+        "train_rows": len(train_frame), "test_rows": len(test_frame),
+        "train_mints": int(train_frame["mint"].nunique()), "test_mints": test_mints,
+        "positive_rate_train": float(y_train_cls.mean()),
+        "positive_rate_test": float(y_test_cls.mean()),
+        "brier_score": brier, "roc_auc": auc, "log_loss": ll,
+        "candidate_only": True, "auto_deploy": False,
+    }
+
+    output = Path(output_dir or DEFAULT_MODEL_DIR)
+    output.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    import joblib
+    joblib.dump({
+        "model": clf, "features": FEATURE_COLUMNS,
+        "categorical": CATEGORICAL_COLUMNS, "schema_version": SCHEMA_VERSION,
+        "report": report, "classes": classes,
+    }, output / "classifier_{}.joblib".format(stamp))
+    (output / "classifier_{}.json".format(stamp)).write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+    print("Saved research classifier only; it is not loaded by the trading bot.")
+    return report
+

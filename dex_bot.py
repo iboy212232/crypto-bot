@@ -24,6 +24,19 @@ wyznacza model papierowy (TICK_SEC), więc bot nie jest snajperem.
 Dane: GeckoTerminal, RugCheck, publiczny RPC Solany.
 Uruchom:  python dex_bot.py
 """
+
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i progi (env, ARMS)
+# 2. Źródła danych (GeckoTerminal, DexScreener, RugCheck, GMGN)
+# 3. Engine - stan i persystencja (_load, _save)
+# 4. Engine - skan i tick (scan, tick, done_pools)
+# 5. Engine - wejścia (_entries, entry_signal, cheap_ok)
+# 6. Engine - wyjścia papierowe (_manage, _close_position)
+# 7. Engine - prawdziwe transakcje LIVE (_live_buy, _live_sell, _manage_live, live_tick)
+# 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
+# 9. Engine - champion, report, statystyki (_arm_stats)
+# 10. Kopiowanie sygnałów (copy_tick)
 import os, json, csv, time, logging, statistics, random, threading
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
@@ -76,7 +89,10 @@ except Exception:  # pragma: no cover - manager is optional
     RPC_MANAGER = None
 RUGCHECK_API_KEY = os.getenv("RUGCHECK_API_KEY", "").strip()
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
-PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
+PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
 
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
@@ -149,17 +165,28 @@ try:
     from ml.ml_base.features import features_from_pool
     from ml.ml_base.store import (
         label_outcome, record_decision, record_entry_audit, record_exit_audit,
-        record_rejection,
+        record_rejection, record_strategy_manifest, record_strategy_signal,
     )
     from ml.ml_base.market_regime import regime_snapshot_for_audit
+    from ml.ml_base.strategy_contract import (
+        load_default_manifests, get_manifest, manifest_version,
+        StrategySignal, SignalDirection,
+    )
 except ImportError as e:  # ML capture is optional; it never gates trading.
     pool_condition = features_from_pool = record_decision = None
     label_outcome = record_entry_audit = record_exit_audit = None
     record_rejection = None
+    record_strategy_manifest = record_strategy_signal = None
     regime_snapshot_for_audit = None
+    load_default_manifests = get_manifest = manifest_version = None
+    StrategySignal = SignalDirection = None
     ML_IMPORT_ERROR = str(e)
 else:
     ML_IMPORT_ERROR = ""
+    try:
+        load_default_manifests(register=True)
+    except Exception:
+        pass
 
 try:
     from ml.ml_base.rejection_observer import (
@@ -801,6 +828,7 @@ class Engine:
         self.day_loss = 0.0
         self.halted = False
         self.recovery_required = False
+        self.halt_reasons = set()
         self._sol_cache = None
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_prev = {}
@@ -820,6 +848,11 @@ class Engine:
             self.live_peak = float(s.get("live_peak", self.live_peak))
             self.day_loss = float(s.get("day_loss", self.day_loss))
             self.halted = bool(s.get("halted", self.halted))
+            self.halt_reasons = set(s.get("halt_reasons") or [])
+            self.recovery_required = bool(s.get("recovery_required", False))
+            if self.halted and not self.halt_reasons:
+                # Starszy stan nie zapisywał powodu haltu. Zachowujemy blokadę.
+                self.halt_reasons.add("unknown")
             saved_day = s.get("day")
             if saved_day:
                 try:
@@ -832,17 +865,17 @@ class Engine:
             if day_changed:
                 self.day = dt.date.today()
                 self.day_loss = 0.0
+                # Tylko dzienny halt wygasa z końcem dnia. Netto i drawdown
+                # pozostają zatrzaśnięte do świadomego resetu.
+                self.halt_reasons.discard("daily")
             self.live_peak = max(self.live_peak, self.live_net, 0.0)
-            if day_changed:
-                # Dzienny halt wygasa z końcem dnia, ale limity netto i drawdown
-                # nadal obowiązują i muszą zostać odtworzone z zapisanego stanu.
-                self.halted = self._hard_limit_breached()
+            self.halt_reasons |= self._current_hard_limit_reasons()
+            self.halted = bool(self.halt_reasons)
             for k, v in list(self.pos.items()):
                 # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
                 # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
                 # a brak danych nie truje pamięci (brak wyceny = brak zapisu).
                 self.watch[v["pool"]] = {"p": {"pool": v["pool"]}, "safe": (True, "restored")}
-            self.recovery_required = False
         except FileNotFoundError:
             self.recovery_required = False
         except Exception as e:
@@ -867,7 +900,8 @@ class Engine:
             self.done = set(done)
         payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
                    "live_peak": self.live_peak, "day_loss": self.day_loss,
-                   "halted": self.halted, "day": self.day.isoformat(),
+                   "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
+                   "day": self.day.isoformat(),
                    "recovery_required": self.recovery_required}
         tmp = STATE_FILE + ".tmp"
         try:
@@ -1210,19 +1244,74 @@ class Engine:
         return min(mult, MAX_RISK_MULT)
 
     def _adaptive_allowed_arms(self):
-        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie)."""
+        """Zwraca ramiona dozwolone przez aktywny profil adaptacyjny (albo wszystkie).
+
+        Status WAIT -> pusty zbiór (brak wejść). Ranking pusty -> WAIT (jeśli
+        PAPER_ADAPTIVE_WAIT), inaczej wszystkie ramiona.
+        """
         if not PAPER_ADAPTIVE_MODE:
             return set(ARMS)
         try:
             from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
             profile = get_active_adaptive_profile()
-            if profile and profile.get("ranking"):
-                allowed = set(profile["ranking"]) & set(ARMS)
-                if allowed:
-                    return allowed
+            if profile is not None:
+                status = str(profile.get("status", "")).upper()
+                if status == "WAIT" and PAPER_ADAPTIVE_WAIT:
+                    return set()
+                ranking = profile.get("ranking") or profile.get("recommended_ranking") or []
+                if ranking:
+                    allowed = set(ranking) & set(ARMS)
+                    # limit liczby aktywnych ramion
+                    max_arms = None
+                    if PAPER_ADAPTIVE_MAX_ARMS:
+                        try:
+                            max_arms = int(PAPER_ADAPTIVE_MAX_ARMS)
+                        except ValueError:
+                            max_arms = None
+                    meta = profile.get("evidence") or {}
+                    if max_arms is None and isinstance(meta, dict):
+                        ma = meta.get("max_strategies")
+                        if ma is not None:
+                            try:
+                                max_arms = int(ma)
+                            except (TypeError, ValueError):
+                                max_arms = None
+                    if max_arms is not None and max_arms > 0 and len(allowed) > max_arms:
+                        # zachowaj kolejność rankingu
+                        ordered = [a for a in ranking if a in allowed]
+                        allowed = set(ordered[:max_arms])
+                    if allowed:
+                        return allowed
+                    if PAPER_ADAPTIVE_WAIT:
+                        return set()
         except Exception as e:
             log.debug(f"adaptive profile unavailable: {e}")
         return set(ARMS)
+
+    def _adaptive_allocation_for_arm(self, arm):
+        """Zwraca mnożnik alokacji dla ramienia (1.0 jeśli brak profilu/alokacji)."""
+        if not (PAPER_ADAPTIVE_MODE and PAPER_ADAPTIVE_ALLOCATION):
+            return 1.0
+        try:
+            from ml.ml_base.adaptive_strategy import get_active_adaptive_profile
+            profile = get_active_adaptive_profile()
+            if profile:
+                alloc = None
+                ev = profile.get("evidence") or {}
+                if isinstance(ev, dict):
+                    alloc = ev.get("allocation")
+                if not alloc:
+                    alloc = profile.get("allocation")
+                if isinstance(alloc, dict) and arm in alloc:
+                    # normalize: allocation is a weight 0..1; scale relative to equal share
+                    n = max(1, len(alloc))
+                    equal = 1.0 / n
+                    w = float(alloc[arm])
+                    if equal > 0:
+                        return max(0.1, min(3.0, w / equal))
+        except Exception as e:
+            log.debug(f"adaptive allocation unavailable: {e}")
+        return 1.0
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
@@ -1251,8 +1340,9 @@ class Engine:
                                                     f"MEMORY_BLOCK: {mem_why}", arm)
                     continue
             risk_mult = self._risk_mult(arm, c, p)
-            usd = min(TRADE_USD * risk_mult, MAX_POSITION_USD)
-            sol_target = min(TRADE_SOL * risk_mult, TRADE_SOL * MAX_RISK_MULT)
+            alloc_mult = self._adaptive_allocation_for_arm(arm)
+            usd = min(TRADE_USD * risk_mult * alloc_mult, MAX_POSITION_USD)
+            sol_target = min(TRADE_SOL * risk_mult * alloc_mult, TRADE_SOL * MAX_RISK_MULT)
             slip = BASE_SLIP + 2 * usd / p["liq"]
             if not (slip * 100 <= MAX_ENTRY_SLIPPAGE_PCT):
                 log.info(
@@ -1336,8 +1426,12 @@ class Engine:
             )
             if record_entry_audit and pool_condition:
                 try:
+                    _mv = manifest_version(pos["arm"]) if manifest_version else None
+                    _manifest = get_manifest(pos["arm"]) if get_manifest else None
                     record_entry_audit(pos["decision_id"], {
                         "strategy": pos["arm"],
+                        "strategy_version": _mv,
+                        "strategy_manifest_id": (_manifest.strategy_id if _manifest is not None else pos["arm"]),
                         "pool_condition": pool_condition(features),
                         "market_regime": (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
                                           if regime_snapshot_for_audit else None),
@@ -1348,11 +1442,44 @@ class Engine:
                         "liquidity_usd": features.get("liquidity_usd"),
                         "signal_features": features,
                     })
+                    if record_strategy_manifest and _manifest is not None:
+                        try:
+                            record_strategy_manifest(_manifest)
+                        except Exception:
+                            pass
+                    if record_strategy_signal and StrategySignal is not None:
+                        try:
+                            _sig = StrategySignal(
+                                strategy_id=pos["arm"],
+                                version=_mv if _mv is not None else 1,
+                                asset=pos["pool"],
+                                mint=pos["mint"],
+                                pool=pos["pool"],
+                                direction=SignalDirection.BUY,
+                                timestamp=self.now(),
+                                confidence=None,
+                                reasons=["entry_signal"],
+                                entry_levels={"price": pos.get("entry"), "ref": pos.get("ref")},
+                                exit_levels={"tp": ARMS[pos["arm"]].get("tp"),
+                                             "sl": ARMS[pos["arm"]].get("sl"),
+                                             "trail": ARMS[pos["arm"]].get("trail")},
+                                recommended_risk=pos.get("risk"),
+                                snapshot_id=None,
+                                metadata={"decision_id": pos.get("decision_id")},
+                            )
+                            record_strategy_signal(_sig)
+                        except Exception:
+                            pass
                 except Exception as e:
                     log.warning(f"paper entry autopsy not recorded for {pos.get('name')}: {e}")
             try:
                 from ml.ml_base.shadow import on_paper_decision
-                on_paper_decision(pos["decision_id"], features)
+                _regime_snap = (regime_snapshot_for_audit(_fetch_sol_market_data(), now=self.now())
+                                if regime_snapshot_for_audit else None)
+                _regime_label = None
+                if _regime_snap is not None:
+                    _regime_label = getattr(_regime_snap, "regime", None) or str(_regime_snap)
+                on_paper_decision(pos["decision_id"], features, regime=_regime_label)
             except Exception as e:
                 log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
@@ -1576,15 +1703,15 @@ class Engine:
             got = res["out_amount"] / 1e9
             pnl = got - pos.get("sol_in", TRADE_SOL)
             pos["pnl_sol"] = pnl
-            self.live_net += pnl
-            if pnl < 0:
-                self.day_loss += -pnl
             row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
                        pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
                        router=res.get("router"), slippage_bps=slip)
             self._write_live(row)
             self._record_execution("sell", pos, res, "confirmed", reason=reason)
+            self.live_net += pnl
+            if pnl < 0:
+                self.day_loss += -pnl
             log.warning(f"[LIVE] SPRZEDAŻ {pos['name']} ({reason}) {pnl:+.4f} SOL | "
                         f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
@@ -1683,6 +1810,9 @@ class Engine:
     def reconcile(self):
         """Po restarcie: dopasowuje stan do faktycznego salda portfela."""
         if LIVE_MODE != "live" or not self.executor:
+            if any(p.get("real") for p in self.pos.values()):
+                log.warning("[LIVE] otwarte prawdziwe pozycje, ale LIVE_MODE != \"live\" - "
+                            "nie są zarządzane ani zamykane. Ustaw LIVE_MODE=live, aby je zamknąć.")
             return
         for key, pos in list(self.pos.items()):
             if not pos.get("real"):
@@ -1755,10 +1885,13 @@ class Engine:
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
         if LIVE_MODE != "live" or not self.executor:
             return
+        self._live_close_attempted = set()
         self._enforce_limits()
         # Halt blokuje tylko nowe wejścia. Otwarte realne pozycje muszą być
         # dalej pilnowane i zamykane (stop, trailing, limit czasu).
         for key in [k for k, v in self.pos.items() if v.get("real")]:
+            if key in self._live_close_attempted:
+                continue
             pos = self.pos.get(key)
             if pos:
                 self._manage_live(key, pos)
@@ -1769,61 +1902,56 @@ class Engine:
                     pass
                 self._save()
 
-    def _live_unrealized_sol(self):
-        """Unrealized P&L of currently open real positions, in SOL."""
-        total = 0.0
-        for pos in self.pos.values():
-            if not pos.get("real"):
-                continue
-            sol_in = float(pos.get("sol_in", pos.get("sol_target", 0.0)) or 0.0)
-            sol_value = float(pos.get("sol_value", sol_in) or sol_in)
-            total += sol_value - sol_in
-        return total
-
-    def _effective_live_net(self):
-        """Realized plus currently unrealized live P&L, in SOL."""
-        return float(self.live_net) + self._live_unrealized_sol()
+    def _current_hard_limit_reasons(self):
+        """Zwraca powody aktualnie przekroczonych twardych limitów strat."""
+        reasons = set()
+        if self.live_net <= -MAX_LIVE_LOSS_SOL:
+            reasons.add("net")
+        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
+            reasons.add("daily")
+        if (MAX_LIVE_DRAWDOWN_SOL > 0
+                and self.live_peak - self.live_net >= MAX_LIVE_DRAWDOWN_SOL):
+            reasons.add("drawdown")
+        return reasons
 
     def _hard_limit_breached(self):
-        """Return True when any hard live-loss limit is currently exceeded."""
-        effective = self._effective_live_net()
-        if effective <= -MAX_LIVE_LOSS_SOL:
-            return True
-        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
-            return True
-        return (MAX_LIVE_DRAWDOWN_SOL > 0
-                and self.live_peak - effective >= MAX_LIVE_DRAWDOWN_SOL)
+        """Zwraca True, gdy którykolwiek twardy limit strat jest aktualnie przekroczony."""
+        return bool(self._current_hard_limit_reasons())
 
     def _enforce_limits(self):
         """Twardy limit strat: dzienny, drawdown i netto. Ustawia halted i opcjonalnie zamyka wszystkie pozycje."""
+        if self.halted and not self.halt_reasons:
+            # Starszy stan lub ręczne ustawienie haltu bez powodu: nie zdejmujemy blokady.
+            self.halt_reasons.add("unknown")
         today = dt.date.today()
         if today != self.day:
             self.day = today
             self.day_loss = 0.0
-            # Dzienny limit zaczyna się od nowa; limity netto/drawdown są
-            # natychmiast sprawdzane ponownie poniżej.
-            self.halted = False
-        effective = self._effective_live_net()
-        self.live_peak = max(self.live_peak, effective, self.live_net)
-        trip = False
-        if effective <= -MAX_LIVE_LOSS_SOL:
-            self.halted = True
-            log.error(f"[LIVE] TWARDY LIMIT: strata netto {effective:+.4f} SOL <= -{MAX_LIVE_LOSS_SOL} SOL")
-            trip = True
-        if MAX_DAILY_LOSS_SOL > 0 and self.day_loss >= MAX_DAILY_LOSS_SOL:
-            self.halted = True
+            # Nowy dzień zeruje tylko limit dzienny. Halt netto/drawdown
+            # pozostaje zatrzaśnięty do świadomego resetu.
+            self.halt_reasons.discard("daily")
+            self.halted = bool(self.halt_reasons)
+        self.live_peak = max(self.live_peak, self.live_net)
+        reasons = self._current_hard_limit_reasons()
+        if "net" in reasons:
+            log.error(f"[LIVE] TWARDY LIMIT: strata netto {self.live_net:+.4f} SOL <= -{MAX_LIVE_LOSS_SOL} SOL")
+        if "daily" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: strata dzienna {self.day_loss:.4f} SOL >= {MAX_DAILY_LOSS_SOL} SOL")
-            trip = True
-        if MAX_LIVE_DRAWDOWN_SOL > 0 and (self.live_peak - effective) >= MAX_LIVE_DRAWDOWN_SOL:
-            self.halted = True
-            log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - effective:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
-            trip = True
-        if trip and HARD_LIMIT_CLOSE_ALL:
+        if "drawdown" in reasons:
+            log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - self.live_net:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
+        self.halt_reasons |= reasons
+        self.halted = bool(self.halt_reasons)
+        if reasons and HARD_LIMIT_CLOSE_ALL:
             self._close_all_live("hard-limit")
 
     def _close_all_live(self, reason):
         """Wymuszone wyjście ze wszystkich otwartych pozycji po trafieniu twardego limitu straty."""
+        attempted = getattr(self, "_live_close_attempted", None)
+        if attempted is None:
+            attempted = set()
+            self._live_close_attempted = attempted
         for key in [k for k, v in self.pos.items() if v.get("real")]:
+            attempted.add(key)
             pos = self.pos.get(key)
             if not pos:
                 continue
@@ -1970,7 +2098,8 @@ def main():
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
-    next_scan = next_tick = next_report = next_live = next_copy = 0.0
+    ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
+    next_scan = next_tick = next_report = next_live = next_copy = next_adaptive = 0.0
     while True:
         try:
             t = time.time()
@@ -1989,6 +2118,18 @@ def main():
             if t >= next_report:
                 eng.report()
                 next_report = t + REPORT_SEC
+            if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
+                try:
+                    from ml.ml_base.adaptive_strategy import compute_adaptive_ranking
+                    from ml.ml_base.market_regime import classify_regime
+                    md = _fetch_sol_market_data()
+                    regime = classify_regime(md) if md else None
+                    mode = "PAPER_ADVISORY" if PAPER_ADAPTIVE_MODE else "OBSERVE_ONLY"
+                    rec = compute_adaptive_ranking(regime=regime, mode=mode)
+                    log.info(f"[adaptive] status={rec.get('status')} regime={rec.get('regime')} ranking={rec.get('recommended_ranking') or rec.get('ranking')}")
+                except Exception as e:
+                    log.debug(f"adaptive ranking update failed: {e}")
+                next_adaptive = t + ADAPTIVE_SEC
         except Exception:
             log.exception("Błąd w pętli")
         time.sleep(min(1.0, TICK_SEC))

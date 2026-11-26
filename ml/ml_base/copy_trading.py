@@ -9,6 +9,22 @@ Persistence (additive): copy_watchlist + copy_signals tables in the ML SQLite.
 All logic testable offline with fixtures.
 """
 
+# Spis treści (główne elementy):
+# - CopySignal
+# - _ensure_copy_tables
+# - CopyWatchlist
+# - detect_copy_signals
+# - _ui_amount
+# - record_copy_signal
+# - get_copy_signal
+# - list_copy_signals
+# - mark_copied
+# - copy_summary
+# - _to_float
+# - CopyTrader
+
+
+
 import json
 import sqlite3
 import threading

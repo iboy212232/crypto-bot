@@ -4,6 +4,16 @@ Paper-trade outcomes and lessons are stored in the configured database.
 SQLite is used by default; PostgreSQL is used when DATABASE_URL (or
 SHARED_DATABASE_URL) is set, so several bot instances can share memory.
 """
+
+
+# Spis treści (sekcje):
+# 1. Konfiguracja i progi (env, TTL, progi uczenia)
+# 2. Baza danych (connect, db_available, last_db_error)
+# 3. Klasyfikacja (bucket, _band_*, _tokens, _similar)
+# 4. Rejestracja zdarzeń (record, _log_event, _queue_outbox)
+# 5. Lekcje i statystyki (_fetch_lessons, _row_to_lesson, summary)
+# 6. Cooldown / check / pattern (cooldown, check, pattern)
+# 7. Utrzymanie (trim, snapshot, sync_outbox)
 import json
 import os
 import socket

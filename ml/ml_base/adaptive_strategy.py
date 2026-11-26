@@ -9,6 +9,22 @@ Deterministic given the same inputs.  Insufficient data, UNKNOWN regime, or
 an active kill switch all fall back to the baseline ranking.
 """
 
+# Spis treści (główne elementy):
+# - _AdaptiveVersion
+# - _now
+# - _to_float
+# - _normalize_regime
+# - _regime_version
+# - _is_unknown
+# - _extract_metrics
+# - _looks_like_metrics
+# - _metric
+# - _std_from_metrics
+# - _score_strategy
+# - _ensure_table
+
+
+
 import json
 import math
 import sqlite3
@@ -73,7 +89,11 @@ VERSION = _AdaptiveVersion(1)
 MODE_OBSERVE_ONLY = "OBSERVE_ONLY"
 MODE_PAPER_ADVISORY = "PAPER_ADVISORY"
 MODE_DISABLED = "DISABLED"
-ADAPTIVE_MODES = (MODE_OBSERVE_ONLY, MODE_PAPER_ADVISORY, MODE_DISABLED)
+MODE_SHADOW = "SHADOW"
+MODE_PAPER_AUTONOMOUS = "PAPER_AUTONOMOUS"
+MODE_LIVE_GATED = "LIVE_GATED"
+ADAPTIVE_MODES = (MODE_OBSERVE_ONLY, MODE_PAPER_ADVISORY, MODE_DISABLED,
+                      MODE_SHADOW, MODE_PAPER_AUTONOMOUS, MODE_LIVE_GATED)
 DEFAULT_MODE = MODE_OBSERVE_ONLY
 
 BASELINE = "baseline"
@@ -98,10 +118,20 @@ STATUS_COOLDOWN = "COOLDOWN"
 STATUS_KILL_SWITCH = "KILL_SWITCH"
 STATUS_INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
 STATUS_UNKNOWN_REGIME = "UNKNOWN_REGIME"
+STATUS_WAIT = "WAIT"
+
+DECISION_SELECT_ONE = "SELECT_ONE"
+DECISION_SELECT_MULTIPLE = "SELECT_MULTIPLE"
+DECISION_WAIT = "WAIT"
+DECISION_BASELINE_FALLBACK = "BASELINE_FALLBACK"
+DECISION_NO_VALID_STRATEGY = "NO_VALID_STRATEGY"
+DECISION_TYPES = (DECISION_SELECT_ONE, DECISION_SELECT_MULTIPLE, DECISION_WAIT,
+                  DECISION_BASELINE_FALLBACK, DECISION_NO_VALID_STRATEGY)
 
 STATUSES = (
     STATUS_BASELINE, STATUS_RECOMMENDED, STATUS_COOLDOWN,
     STATUS_KILL_SWITCH, STATUS_INSUFFICIENT_DATA, STATUS_UNKNOWN_REGIME,
+    STATUS_WAIT,
 )
 
 
@@ -747,44 +777,47 @@ def is_baseline_recommendation(rec):
 # Core computation
 # ---------------------------------------------------------------------------
 
-def compute_adaptive_ranking(
-    regime=None,
-    performance=None,
-    strategy_performance=None,
-    data=None,
-    db_path=DEFAULT_DB,
-    mode=DEFAULT_MODE,
-    min_trades=DEFAULT_MIN_TRADES,
-    min_sample=DEFAULT_MIN_TRADES,
-    min_sample_size=None,
-    min_mints=DEFAULT_MIN_MINTS,
-    min_strategies=DEFAULT_MIN_STRATEGIES,
-    min_unique_mints=None,
-    cooldown_sec=DEFAULT_COOLDOWN_SEC,
-    hysteresis=DEFAULT_HYSTERESIS,
-    max_priority_change=DEFAULT_MAX_PRIORITY_CHANGE,
-    z=DEFAULT_UNCERTAINTY_Z,
-    uncertainty_z=None,
-    kill_switch=None,
-    baseline_ranking=None,
-    strategies=None,
-    actual_ranking=None,
-    engine_ranking=None,
-    now=None,
-    persist=True,
-    record=None,
-    store=None,
-    **kwargs,
-):
-    """Compute a recommended strategy ranking for the given regime.
+def _build_sufficiency(metrics_by_strat, strategies, min_trades, min_mints, z,
+                       regime_norm, rv):
+    # Build per-strategy sufficiency data and input stats (pure helper).
+    sufficient = {}
+    input_stats = {
+        "regime": regime_norm,
+        "regime_version": rv,
+        "min_trades": min_trades,
+        "min_mints": min_mints,
+        "strategies": {},
+        "total_strategies": len(strategies),
+        "sufficient_strategies": 0,
+    }
+    for s in strategies:
+        m = metrics_by_strat.get(s, {})
+        score, trades, mints, mean, std, lower, wr = _score_strategy(m, z=z)
+        sufficient[s] = {
+            "trades": trades,
+            "unique_mints": mints,
+            "mean_net_return_pct": mean,
+            "std": std,
+            "lower_bound": lower,
+            "win_rate": wr,
+            "score": score,
+            "sufficient": trades >= int(min_trades) and mints >= int(min_mints),
+        }
+        input_stats["strategies"][s] = sufficient[s]
 
-    Returns a dict with recommended_ranking, baseline flag, rationale,
-    input_stats, algorithm_version, etc.
-    """
+    sufficient_strats = [s for s in strategies if sufficient[s]["sufficient"]]
+    input_stats["sufficient_strategies"] = len(sufficient_strats)
+    input_stats["sufficient_list"] = sufficient_strats
+    return sufficient, sufficient_strats, input_stats
+
+
+def _normalize_adaptive_inputs(min_trades, min_sample, min_sample_size, min_mints,
+                               min_unique_mints, z, uncertainty_z, store, record,
+                               kwargs, persist):
+    # Normalize the many aliases for sample size, mint count and thresholds.
     if min_sample_size is not None:
         min_trades = min_sample_size
     if min_sample is not None and min_sample != DEFAULT_MIN_TRADES:
-        # allow min_sample override
         try:
             min_trades = int(min_sample)
         except (TypeError, ValueError):
@@ -803,6 +836,72 @@ def compute_adaptive_ranking(
         persist = bool(store)
     if record is not None:
         persist = bool(record)
+    return min_trades, min_mints, z, persist
+
+
+def _apply_max_priority_change(baseline_used, max_priority_change, recommended,
+                               baseline_ranking, status, rationale_parts):
+    # Compute movement and enforce the max priority change cap.
+    movement = compare_with_baseline({'recommended_ranking': recommended},
+                                      baseline_ranking=baseline_ranking)
+    if (not baseline_used) and max_priority_change is not None:
+        try:
+            if movement['max_movement'] > int(max_priority_change):
+                baseline_used = True
+                status = STATUS_BASELINE
+                recommended = list(baseline_ranking)
+                rationale_parts.append(
+                    'max priority change exceeded -> baseline'
+                )
+        except (TypeError, ValueError):
+            pass
+    if baseline_used:
+        recommended = list(baseline_ranking)
+        if status not in (STATUS_KILL_SWITCH, STATUS_UNKNOWN_REGIME,
+                          STATUS_INSUFFICIENT_DATA, STATUS_COOLDOWN):
+            status = STATUS_BASELINE
+    return baseline_used, status, recommended, rationale_parts, movement
+
+
+def compute_adaptive_ranking(
+    regime=None,
+    performance=None,
+    strategy_performance=None,
+    data=None,
+    db_path=DEFAULT_DB,
+    mode=DEFAULT_MODE,
+    min_trades=DEFAULT_MIN_TRADES,
+    min_sample=DEFAULT_MIN_TRADES,
+    min_sample_size=None,
+    min_mints=DEFAULT_MIN_MINTS,
+    min_strategies=DEFAULT_MIN_STRATEGIES,
+    min_unique_mints=None,
+    cooldown_sec=DEFAULT_COOLDOWN_SEC,
+    hysteresis=DEFAULT_HYSTERESIS,
+    max_priority_change=DEFAULT_MAX_PRIORITY_CHANGE,
+    z=DEFAULT_UNCERTAINTY_Z,
+    uncertainty_z=None,
+    allow_wait=True,
+    max_strategies=None,
+    kill_switch=None,
+    baseline_ranking=None,
+    strategies=None,
+    actual_ranking=None,
+    engine_ranking=None,
+    now=None,
+    persist=True,
+    record=None,
+    store=None,
+    **kwargs,
+):
+    """Compute a recommended strategy ranking for the given regime.
+
+    Returns a dict with recommended_ranking, baseline flag, rationale,
+    input_stats, algorithm_version, etc.
+    """
+    min_trades, min_mints, z, persist = _normalize_adaptive_inputs(
+        min_trades, min_sample, min_sample_size, min_mints, min_unique_mints,
+        z, uncertainty_z, store, record, kwargs, persist)
 
     mode = str(mode or DEFAULT_MODE).upper()
     if mode not in ADAPTIVE_MODES:
@@ -860,35 +959,8 @@ def compute_adaptive_ranking(
         if s not in baseline_ranking:
             baseline_ranking.append(s)
 
-    # Determine sufficiency
-    sufficient = {}
-    input_stats = {
-        "regime": regime_norm,
-        "regime_version": rv,
-        "min_trades": min_trades,
-        "min_mints": min_mints,
-        "strategies": {},
-        "total_strategies": len(strategies),
-        "sufficient_strategies": 0,
-    }
-    for s in strategies:
-        m = metrics_by_strat.get(s, {})
-        score, trades, mints, mean, std, lower, wr = _score_strategy(m, z=z)
-        sufficient[s] = {
-            "trades": trades,
-            "unique_mints": mints,
-            "mean_net_return_pct": mean,
-            "std": std,
-            "lower_bound": lower,
-            "win_rate": wr,
-            "score": score,
-            "sufficient": trades >= int(min_trades) and mints >= int(min_mints),
-        }
-        input_stats["strategies"][s] = sufficient[s]
-
-    sufficient_strats = [s for s in strategies if sufficient[s]["sufficient"]]
-    input_stats["sufficient_strategies"] = len(sufficient_strats)
-    input_stats["sufficient_list"] = sufficient_strats
+    sufficient, sufficient_strats, input_stats = _build_sufficiency(
+        metrics_by_strat, strategies, min_trades, min_mints, z, regime_norm, rv)
 
     # Decision logic
     baseline_used = False
@@ -905,15 +977,36 @@ def compute_adaptive_ranking(
         status = STATUS_UNKNOWN_REGIME
         rationale_parts.append("unknown/missing regime -> baseline")
     elif len(sufficient_strats) < int(min_strategies):
-        baseline_used = True
-        status = STATUS_INSUFFICIENT_DATA
-        rationale_parts.append(
-            "insufficient data (%d sufficient strategies < %d) -> baseline"
-            % (len(sufficient_strats), int(min_strategies))
-        )
+        has_any_trades = any(sufficient[s].get("trades", 0) > 0 for s in sufficient)
+        if allow_wait and has_any_trades:
+            baseline_used = False
+            status = STATUS_WAIT
+            recommended = []
+            rationale_parts.append(
+                "insufficient data (%d sufficient strategies < %d) -> WAIT"
+                % (len(sufficient_strats), int(min_strategies))
+            )
+        elif allow_wait and not has_any_trades:
+            # Brak danych historycznych: gramy wszystkimi ramionami, żeby zebrać próbki.
+            baseline_used = True
+            status = STATUS_BASELINE
+            recommended = list(baseline_ranking)
+            rationale_parts.append("no historical data yet -> baseline (all arms)")
+        else:
+            baseline_used = True
+            status = STATUS_INSUFFICIENT_DATA
+            rationale_parts.append(
+                "insufficient data (%d sufficient strategies < %d) -> baseline"
+                % (len(sufficient_strats), int(min_strategies))
+            )
     else:
         # compute ranking by score desc
         scored = sorted(sufficient_strats, key=lambda s: (-sufficient[s]["score"], s))
+        if max_strategies is not None:
+            try:
+                scored = scored[:int(max_strategies)]
+            except (TypeError, ValueError):
+                pass
         # include insufficient strategies at end (stable)
         rest = [s for s in strategies if s not in scored]
         rest_sorted = sorted(rest)
@@ -943,37 +1036,78 @@ def compute_adaptive_ranking(
                     "ranked by uncertainty-adjusted score (regime=%s)" % regime_norm
                 )
 
-    if baseline_used and recommended == baseline_ranking:
+    if baseline_used and recommended == baseline_ranking and status != STATUS_WAIT:
         status = status if status in (STATUS_KILL_SWITCH, STATUS_UNKNOWN_REGIME,
                                      STATUS_INSUFFICIENT_DATA) else STATUS_BASELINE
         if not rationale_parts:
             rationale_parts.append("baseline ranking used")
         recommended = list(baseline_ranking)
 
-    # Max priority change cap (record only; advisory layer applies)
-    # Compute movement
-    movement = compare_with_baseline({"recommended_ranking": recommended},
-                                     baseline_ranking=baseline_ranking)
+    baseline_used, status, recommended, rationale_parts, movement = _apply_max_priority_change(
+        baseline_used, max_priority_change, recommended, baseline_ranking,
+        status, rationale_parts)
 
-    # Enforce max_priority_change by truncating? We record allowed; do not silently change.
-    # But if movement exceeds cap, fall back to baseline for safety (OBSERVE_ONLY never changes anyway).
-    if (not baseline_used) and max_priority_change is not None:
-        try:
-            if movement["max_movement"] > int(max_priority_change):
-                baseline_used = True
-                status = STATUS_BASELINE
-                recommended = list(baseline_ranking)
-                rationale_parts.append(
-                    "max priority change exceeded -> baseline"
-                )
-        except (TypeError, ValueError):
-            pass
 
-    if baseline_used:
-        recommended = list(baseline_ranking)
-        if status not in (STATUS_KILL_SWITCH, STATUS_UNKNOWN_REGIME,
-                          STATUS_INSUFFICIENT_DATA, STATUS_COOLDOWN):
-            status = STATUS_BASELINE
+    # Decision type (E2a)
+    if status == STATUS_WAIT:
+        decision_type = DECISION_WAIT
+    elif status in (STATUS_KILL_SWITCH, STATUS_UNKNOWN_REGIME):
+        decision_type = DECISION_BASELINE_FALLBACK
+    elif not strategies:
+        decision_type = DECISION_NO_VALID_STRATEGY
+    elif len(recommended) == 1:
+        decision_type = DECISION_SELECT_ONE
+    elif len(recommended) > 1:
+        decision_type = DECISION_SELECT_MULTIPLE
+    else:
+        decision_type = DECISION_BASELINE_FALLBACK
+
+    selected = list(recommended) if decision_type in (DECISION_SELECT_ONE, DECISION_SELECT_MULTIPLE) else []
+
+    # Allocation recommendation (advisory): weight sufficient strategies by score.
+    allocation = {}
+    if recommended and sufficient_strats:
+        scores = {s: sufficient[s]["score"] for s in sufficient_strats if s in sufficient}
+        total_score = sum(max(0.0, float(scores.get(s, 0.0))) for s in recommended if s in scores)
+        if total_score > 0:
+            for s in recommended:
+                if s in scores:
+                    allocation[s] = max(0.0, float(scores[s])) / total_score
+        else:
+            n = len(recommended) or 1
+            for s in recommended:
+                allocation[s] = 1.0 / n
+
+    # Switch limiting (E2a): record switch or keep previous if limit reached.
+    try:
+        prev = get_latest_recommendation(db_path=db_path, regime=regime_norm, mode=mode)
+        prev_ranking = (prev.get("recommended_ranking") if prev else None) or []
+        if prev_ranking and (list(recommended) != list(prev_ranking)):
+            if switch_allowed(db_path=db_path):
+                record_switch(from_ranking=prev_ranking, to_ranking=recommended,
+                              reason="; ".join(rationale_parts), db_path=db_path)
+            else:
+                recommended = list(prev_ranking)
+                decision_type = DECISION_BASELINE_FALLBACK
+                selected = []
+                rationale_parts.append("switch limit reached -> keep previous")
+    except Exception:
+        pass
+
+    # Portfolio Allocator (advisory) for selected strategies.
+    try:
+        from .portfolio_allocator import allocate
+        alloc_weights, alloc_rationale, alloc_status = allocate(
+            selected=selected,
+            performance=perf,
+            budget=1.0,
+        )
+        if alloc_weights:
+            allocation = alloc_weights
+            if alloc_rationale:
+                rationale_parts.append("allocator: " + alloc_rationale)
+    except Exception:
+        pass
 
     rationale = "; ".join(rationale_parts) if rationale_parts else "baseline ranking used"
 
@@ -992,6 +1126,9 @@ def compute_adaptive_ranking(
         "reason": rationale,
         "input_stats": input_stats,
         "input_statistics": input_stats,
+        "allocation": allocation,
+        "decision_type": decision_type,
+        "selected_strategies": selected,
         "stats": input_stats,
         "algorithm_version": ADAPTIVE_ALGORITHM_VERSION,
         "version": ADAPTIVE_ALGORITHM_VERSION,
@@ -1015,6 +1152,21 @@ def compute_adaptive_ranking(
     if should_persist:
         try:
             record_recommendation(rec, db_path=db_path)
+        except Exception:
+            pass
+        # Also persist an adaptive profile so runtime can read status/ranking.
+        try:
+            save_adaptive_profile(
+                profile_id=rec.get("recommendation_id") or rec.get("id"),
+                mode=rec.get("mode", DEFAULT_MODE),
+                status=rec.get("status", STATUS_BASELINE),
+                ranking=rec.get("recommended_ranking", rec.get("ranking", [])),
+                evidence={"allocation": rec.get("allocation", {}),
+                          "rationale": rec.get("rationale"),
+                          "regime": rec.get("regime")},
+                activated_at=rec.get("timestamp"),
+                db_path=db_path,
+            )
         except Exception:
             pass
 
@@ -1272,3 +1424,57 @@ def rollback_adaptive_profile(profile_id, reason, db_path=DEFAULT_DB):
         con.commit()
     finally:
         con.close()
+
+DEFAULT_MAX_SWITCHES_PER_WINDOW = 3
+DEFAULT_SWITCH_WINDOW_SEC = 3600.0
+
+
+def record_switch(from_ranking=None, to_ranking=None, reason=None, db_path=DEFAULT_DB, ts=None):
+    import uuid, time
+    now = time.time() if ts is None else float(ts)
+    sid = str(uuid.uuid4())
+    con = _connect(db_path)
+    try:
+        con.execute(
+            """INSERT INTO adaptive_switches (switch_id, ts, from_ranking, to_ranking, reason, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (sid, now,
+             None if from_ranking is None else json.dumps(list(from_ranking)),
+             None if to_ranking is None else json.dumps(list(to_ranking)),
+             None if reason is None else str(reason), now),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return sid
+
+
+def switch_count(db_path=DEFAULT_DB, window_sec=DEFAULT_SWITCH_WINDOW_SEC, now=None):
+    now = _now(now)
+    cutoff = now - float(window_sec)
+    con = connect(db_path)
+    try:
+        row = con.execute("SELECT COUNT(*) AS c FROM adaptive_switches WHERE ts > ?", (cutoff,)).fetchone()
+        if row is None:
+            return 0
+        try:
+            val = row["c"]
+        except Exception:
+            try:
+                val = row[0]
+            except Exception:
+                val = 0
+        return int(val or 0)
+    except Exception:
+        return 0
+    finally:
+        con.close()
+
+
+def switch_allowed(db_path=DEFAULT_DB, window_sec=DEFAULT_SWITCH_WINDOW_SEC,
+                   max_switches=DEFAULT_MAX_SWITCHES_PER_WINDOW, now=None):
+    try:
+        c = switch_count(db_path=db_path, window_sec=window_sec, now=now)
+        return c < int(max_switches)
+    except Exception:
+        return True
