@@ -28,6 +28,7 @@ TTLCache, OnchainSource) imported from :mod:`ml.ml_base.onchain`.
 
 
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -66,6 +67,14 @@ except ImportError:  # pragma: no cover - gmgn is optional
 # ---------------------------------------------------------------------------
 
 WALLET_VERSION = 1
+
+# Copy-trading data-quality / finality vocabulary.  A snapshot without usable
+# provider data is explicitly UNAVAILABLE and must never become a baseline.
+DATA_QUALITY_OK = "OK"
+DATA_QUALITY_DEGRADED = "DEGRADED"
+DATA_QUALITY_UNAVAILABLE = "UNAVAILABLE"
+FINALITY_CONFIRMED = "confirmed"
+FINALITY_UNKNOWN = "unknown"
 
 WALLET_TABLE = "wallet_snapshots"
 WALLET_BASELINES_TABLE = "wallet_baselines"
@@ -275,6 +284,31 @@ class GMGNWalletSource(WalletSource):
         return None
 
 
+def snapshot_digest(address: str, balance_native, tx_count: int,
+                    holdings: list, signature: Optional[str] = None,
+                    slot=None) -> str:
+    """Stable digest of the observable wallet state (no secrets included).
+
+    Used as a deterministic fallback identity for copy events when the
+    provider does not expose a transaction signature.
+    """
+    canonical = {
+        "address": str(address),
+        "balance_native": _to_float(balance_native),
+        "tx_count_24h": int(tx_count or 0),
+        "holdings": sorted(
+            ({"mint": str(h.get("mint")), "amount": str(h.get("amount"))}
+             for h in holdings if isinstance(h, dict) and h.get("mint")),
+            key=lambda item: (item["mint"], item["amount"]),
+        ),
+        "signature": signature,
+        "slot": slot,
+    }
+    payload = json.dumps(canonical, sort_keys=True, separators=(",", ":"),
+                         default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 class RPCWalletSource(WalletSource):
     """Solana RPC adapter: balance, token accounts, recent signatures.
 
@@ -296,10 +330,13 @@ class RPCWalletSource(WalletSource):
         if not address or not str(address).strip():
             return None
         address = str(address)
-        balance_raw = self._post("getBalance", [address])
+        balance_raw = self._post("getBalance", [address, {
+            "commitment": FINALITY_CONFIRMED,
+        }])
         balance_native = None
         balance_usd = None
-        if isinstance(balance_raw, dict):
+        balance_ok = isinstance(balance_raw, dict)
+        if balance_ok:
             lamports = balance_raw.get("lamports")
             balance_native = _to_float(lamports)
             if balance_native is not None:
@@ -308,12 +345,16 @@ class RPCWalletSource(WalletSource):
         holding_count = 0
         accounts_raw_legacy = self._post("getTokenAccountsByOwner", [
             address, {"programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"},
-            {"encoding": "jsonParsed"},
+            {"encoding": "jsonParsed", "commitment": FINALITY_CONFIRMED},
         ])
         accounts_raw_t22 = self._post("getTokenAccountsByOwner", [
             address, {"programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"},
-            {"encoding": "jsonParsed"},
+            {"encoding": "jsonParsed", "commitment": FINALITY_CONFIRMED},
         ])
+        accounts_ok = any(
+            isinstance(raw, dict) and isinstance(raw.get("value"), list)
+            for raw in (accounts_raw_legacy, accounts_raw_t22)
+        )
         seen_accounts = set()
         for accounts_raw in (accounts_raw_legacy, accounts_raw_t22):
             if not isinstance(accounts_raw, dict):
@@ -344,25 +385,54 @@ class RPCWalletSource(WalletSource):
         holding_count = len(holdings)
         # Recent signature count filtered to the last 24 hours where blockTime is available.
         tx_count_24h = 0
-        sigs_raw = self._post("getSignaturesForAddress", [address,
-                                                          {"limit": 1000}])
+        sigs_raw = self._post("getSignaturesForAddress", [address, {
+            "limit": 1000,
+            "commitment": FINALITY_CONFIRMED,
+        }])
+        sigs_ok = isinstance(sigs_raw, list)
         now = time.time()
         cutoff = now - 86400
-        if isinstance(sigs_raw, list):
-            has_blocktime = any(isinstance(s, dict) and s.get("blockTime") is not None
-                               for s in sigs_raw)
+        usable_sigs = []
+        if sigs_ok:
+            usable_sigs = [
+                s for s in sigs_raw
+                if isinstance(s, dict)
+                and s.get("err") is None
+                and s.get("confirmationStatus", FINALITY_CONFIRMED)
+                in (FINALITY_CONFIRMED, "finalized")
+            ]
+            has_blocktime = any(s.get("blockTime") is not None for s in usable_sigs)
             if has_blocktime:
                 tx_count_24h = sum(
-                    1 for s in sigs_raw
-                    if isinstance(s, dict) and isinstance(s.get("blockTime"), (int, float))
+                    1 for s in usable_sigs
+                    if isinstance(s.get("blockTime"), (int, float))
                     and s["blockTime"] >= cutoff
                 )
             else:
-                tx_count_24h = len(sigs_raw)
+                tx_count_24h = len(usable_sigs)
+        latest_sig = usable_sigs[0] if usable_sigs else {}
+        latest_signature = latest_sig.get("signature") if isinstance(latest_sig, dict) else None
+        latest_slot = latest_sig.get("slot") if isinstance(latest_sig, dict) else None
+        finality_status = FINALITY_CONFIRMED if sigs_ok and usable_sigs else FINALITY_UNKNOWN
+        if balance_ok and accounts_ok and sigs_ok:
+            data_quality = DATA_QUALITY_OK
+        elif balance_ok or accounts_ok or sigs_ok:
+            data_quality = DATA_QUALITY_DEGRADED
+        else:
+            data_quality = DATA_QUALITY_UNAVAILABLE
+        digest = snapshot_digest(address, balance_native, tx_count_24h, holdings,
+                                 latest_signature, latest_slot)
         accounts_raw = accounts_raw_legacy if isinstance(accounts_raw_legacy, dict) else {}
         return {
             "provider": self.name,
             "address": address,
+            "data_quality": data_quality,
+            "finality_status": finality_status,
+            "provider_ok": data_quality == DATA_QUALITY_OK,
+            "snapshot_digest": digest,
+            "latest_signature": latest_signature,
+            "latest_slot": latest_slot,
+            "block_time": latest_sig.get("blockTime") if isinstance(latest_sig, dict) else None,
             "balance_native": balance_native,
             "balance_usd": None,  # RPC has no USD price; normalizer may fill
             "holding_count": holding_count,
@@ -663,34 +733,132 @@ def _ensure_wallet_table(con):
     CREATE INDEX IF NOT EXISTS idx_wallet_ts ON {WALLET_TABLE}(ts);
     CREATE INDEX IF NOT EXISTS idx_wallet_confidence ON {WALLET_TABLE}(confidence);
     """)
+    # Additive copy-trading quality columns (safe on legacy databases).
+    try:
+        cols = {r[1] for r in con.execute(
+            f"PRAGMA table_info({WALLET_TABLE})").fetchall()}
+        for col, typ in (("data_quality", "TEXT"), ("finality_status", "TEXT"),
+                         ("snapshot_digest", "TEXT"), ("provider_ok", "INTEGER"),
+                         ("latest_signature", "TEXT"), ("latest_slot", "TEXT")):
+            if col not in cols:
+                con.execute(f"ALTER TABLE {WALLET_TABLE} ADD COLUMN {col} {typ}")
+        con.execute(f"CREATE INDEX IF NOT EXISTS idx_wallet_data_quality "
+                    f"ON {WALLET_TABLE}(data_quality)")
+        con.commit()
+    except Exception:
+        pass
 
 
 def _ensure_wallet_baseline_table(con):
-    con.executescript(f"""
-    CREATE TABLE IF NOT EXISTS {WALLET_BASELINES_TABLE} (
-        baseline_id TEXT PRIMARY KEY,
-        address TEXT NOT NULL,
-        chain TEXT NOT NULL DEFAULT 'solana',
-        baseline_ts REAL NOT NULL,
-        holdings_json TEXT,
-        source TEXT,
-        max_age_sec REAL,
-        created_at REAL NOT NULL DEFAULT (unixepoch())
-    );
-    CREATE INDEX IF NOT EXISTS idx_wallet_baseline_address
-        ON {WALLET_BASELINES_TABLE}(address);
-    CREATE INDEX IF NOT EXISTS idx_wallet_baseline_ts
-        ON {WALLET_BASELINES_TABLE}(baseline_ts);
-    """)
+    """Create baseline entities without committing an open caller transaction."""
+    statements = (
+        f"""CREATE TABLE IF NOT EXISTS {WALLET_BASELINES_TABLE} (
+            baseline_id TEXT PRIMARY KEY,
+            address TEXT NOT NULL,
+            chain TEXT NOT NULL DEFAULT 'solana',
+            baseline_ts REAL NOT NULL,
+            holdings_json TEXT,
+            source TEXT,
+            max_age_sec REAL,
+            created_at REAL NOT NULL DEFAULT (unixepoch())
+        )""",
+        f"""CREATE INDEX IF NOT EXISTS idx_wallet_baseline_address
+            ON {WALLET_BASELINES_TABLE}(address)""",
+        f"""CREATE INDEX IF NOT EXISTS idx_wallet_baseline_ts
+            ON {WALLET_BASELINES_TABLE}(baseline_ts)""",
+    )
+    for stmt in statements:
+        try:
+            con.execute(stmt)
+        except Exception:  # pragma: no cover - defensive on legacy schemas
+            pass
     # Additive migration: baseline_ts column on wallet_snapshots (if missing).
     try:
         cols = {r[1] for r in con.execute(
             f"PRAGMA table_info({WALLET_TABLE})").fetchall()}
         if "baseline_ts" not in cols:
             con.execute(f"ALTER TABLE {WALLET_TABLE} ADD COLUMN baseline_ts REAL")
-            con.commit()
     except Exception:
         pass
+def _insert_wallet_snapshot(con, data: dict, snap_id: Optional[str] = None,
+                            now: Optional[float] = None,
+                            write_baseline: bool = True) -> str:
+    """Insert one wallet snapshot on an existing connection.
+
+    The caller owns the transaction.  This lets the copy pipeline persist a
+    signal, its snapshot and its checkpoint atomically.  A failed provider
+    fetch (explicit UNAVAILABLE quality) is recorded for audit but never
+    becomes a wallet baseline.
+    """
+    address = data.get("address")
+    if not address:
+        raise ValueError("address is required")
+    now = time.time() if now is None else float(now)
+    snap_id = snap_id or str(uuid.uuid4())
+    quality = data.get("data_quality")
+    con.execute(
+        f"""INSERT INTO {WALLET_TABLE}
+           (snapshot_id, address, chain, ts, confidence, provider,
+            sources_json, balance_native, balance_usd, holding_count,
+            pnl_24h_usd, pnl_7d_usd, pnl_24h_pct, win_rate, tx_count_24h,
+            labels_json, holdings_json, raw_json, created_at,
+            data_quality, finality_status, snapshot_digest, provider_ok,
+            latest_signature, latest_slot)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?)""",
+        (
+            snap_id,
+            str(address),
+            str(data.get("chain", "solana")),
+            float(data.get("timestamp") or now),
+            str(data.get("confidence", CONFIDENCE_UNKNOWN)),
+            data.get("provider"),
+            None if not data.get("sources") else json.dumps(list(data["sources"])),
+            _to_float(data.get("balance_native")),
+            _to_float(data.get("balance_usd")),
+            int(data.get("holding_count") or 0),
+            _to_float(data.get("pnl_24h_usd")),
+            _to_float(data.get("pnl_7d_usd")),
+            _to_float(data.get("pnl_24h_pct")),
+            _to_float(data.get("win_rate")),
+            int(data.get("tx_count_24h") or 0),
+            None if not data.get("labels") else json.dumps(list(data["labels"])),
+            None if not data.get("holdings") else json.dumps(
+                list(data["holdings"]), default=str),
+            None if data.get("raw") is None else json.dumps(data["raw"], default=str),
+            now,
+            quality,
+            data.get("finality_status"),
+            data.get("snapshot_digest"),
+            1 if data.get("provider_ok") else 0,
+            data.get("latest_signature"),
+            data.get("latest_slot"),
+        ),
+    )
+    # Always ensure the schema exists so audit queries remain valid, but only
+    # create a baseline from usable data.
+    _ensure_wallet_baseline_table(con)
+    if write_baseline and quality != DATA_QUALITY_UNAVAILABLE:
+        existing = con.execute(
+            f"SELECT baseline_id FROM {WALLET_BASELINES_TABLE} "
+            f"WHERE address=? LIMIT 1", (str(address),)
+        ).fetchone()
+        if existing is None:
+            con.execute(
+                f"""INSERT INTO {WALLET_BASELINES_TABLE}
+                   (baseline_id, address, chain, baseline_ts, holdings_json,
+                    source, max_age_sec, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()), str(address), str(data.get("chain", "solana")),
+                    float(data.get("timestamp") or now),
+                    json.dumps(list(data.get("holdings") or []), default=str),
+                    data.get("provider"), None, now,
+                ),
+            )
+    return snap_id
+
+
 def record_wallet_snapshot(intel: WalletIntel | dict,
                            db_path=DEFAULT_DB) -> str:
     """Persist a WalletIntel snapshot.  Returns snapshot_id.
@@ -703,48 +871,10 @@ def record_wallet_snapshot(intel: WalletIntel | dict,
         data = dict(intel)
     else:
         raise ValueError("intel must be WalletIntel or dict")
-    address = data.get("address")
-    if not address:
-        raise ValueError("address is required")
-    now = time.time()
-    snap_id = str(uuid.uuid4())
     con = connect(db_path)
     try:
         _ensure_wallet_table(con)
-        con.execute(
-            f"""INSERT INTO {WALLET_TABLE}
-               (snapshot_id, address, chain, ts, confidence, provider,
-                sources_json, balance_native, balance_usd, holding_count,
-                pnl_24h_usd, pnl_7d_usd, pnl_24h_pct, win_rate, tx_count_24h,
-                labels_json, holdings_json, raw_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                       ?)""",
-            (
-                snap_id,
-                str(address),
-                str(data.get("chain", "solana")),
-                float(data.get("timestamp") or now),
-                str(data.get("confidence", CONFIDENCE_UNKNOWN)),
-                data.get("provider"),
-                None if not data.get("sources") else json.dumps(
-                    list(data["sources"])),
-                _to_float(data.get("balance_native")),
-                _to_float(data.get("balance_usd")),
-                int(data.get("holding_count") or 0),
-                _to_float(data.get("pnl_24h_usd")),
-                _to_float(data.get("pnl_7d_usd")),
-                _to_float(data.get("pnl_24h_pct")),
-                _to_float(data.get("win_rate")),
-                int(data.get("tx_count_24h") or 0),
-                None if not data.get("labels") else json.dumps(
-                    list(data["labels"])),
-                None if not data.get("holdings") else json.dumps(
-                    list(data["holdings"]), default=str),
-                None if data.get("raw") is None else json.dumps(
-                    data["raw"], default=str),
-                now,
-            ),
-        )
+        snap_id = _insert_wallet_snapshot(con, data)
         con.commit()
     finally:
         con.close()
@@ -779,9 +909,10 @@ def latest_wallet_snapshot(address: str, db_path=DEFAULT_DB
     try:
         _ensure_wallet_table(con)
         row = con.execute(
-            f"SELECT * FROM {WALLET_TABLE} WHERE address=? ORDER BY ts DESC "
-            f"LIMIT 1",
-            (str(address),),
+            f"SELECT * FROM {WALLET_TABLE} WHERE address=? "
+            f"AND (data_quality IS NULL OR data_quality != ?) "
+            f"ORDER BY ts DESC LIMIT 1",
+            (str(address), DATA_QUALITY_UNAVAILABLE),
         ).fetchone()
         if row is None:
             return None
@@ -989,6 +1120,12 @@ __all__ = [
     "DEFAULT_WALLET_FETCH_TIMEOUT_SEC",
     "DEFAULT_WALLET_MAX_ACTIVE_SNAPSHOTS",
     "SOL_LAMPORTS",
+    "DATA_QUALITY_OK",
+    "DATA_QUALITY_DEGRADED",
+    "DATA_QUALITY_UNAVAILABLE",
+    "FINALITY_CONFIRMED",
+    "FINALITY_UNKNOWN",
+    "snapshot_digest",
     "_RpcCaller",
     "WalletSource",
     "GMGNWalletSource",

@@ -781,6 +781,54 @@ def _copy_trading_payload() -> dict:
             consensus = consensus_signals(window_sec=300.0, min_wallets=2)
         except Exception:
             consensus = []
+        from ml.ml_base.copy_trading import (
+            get_copy_module_status, copy_observability_snapshot,
+            list_copy_decisions,
+        )
+        module = get_copy_module_status()
+        metrics = copy_observability_snapshot()
+        decisions = list_copy_decisions(limit=100) or []
+        paper = {"available": False, "positions": [], "summary": None}
+        live = {"available": False, "status": "LIVE_DISABLED", "orders": []}
+        try:
+            from ml.ml_base.copy_paper import PaperPositionManager
+            pm = PaperPositionManager()
+            paper = {"available": True, "positions": pm.positions(),
+                     "fills": pm.fills(limit=100), "summary": pm.summary()}
+        except Exception:
+            pass
+        try:
+            from ml.ml_base.copy_live import LiveExecutionAdapter, LiveKillSwitch
+            live_adapter = LiveExecutionAdapter()
+            h = live_adapter.health()
+            live = {
+                "available": True,
+                "status": "LIVE_ARMED" if h["live_ready"] else "LIVE_DISABLED",
+                "reason": ", ".join(h["reasons"]) if h["reasons"] else None,
+                "key_status": h["key_status"],
+                "orders": live_adapter.list_orders(limit=100),
+                "reconciliations": live_adapter.list_reconciliations(limit=100),
+                "kill_switch_active": LiveKillSwitch().is_active(),
+            }
+        except Exception:
+            pass
+        jupiter = {"available": False, "status": "UNKNOWN"}
+        try:
+            from ml.ml_base.jupiter_quote import JupiterQuoteAdapter
+            jh = JupiterQuoteAdapter().health()
+            jupiter = {"available": True,
+                       "status": "OK" if jh.get("last_status") == "OK" else "DEGRADED",
+                       "detail": jh}
+        except Exception:
+            pass
+        latest = signals[0] if signals else None
+        observed_at = latest.get("observed_at") or latest.get("ts") if latest else None
+        lag = None
+        if observed_at:
+            try:
+                lag = max(0.0, time.time() - float(observed_at))
+            except (TypeError, ValueError):
+                lag = None
         return {
             "available": True,
             "summary": summ,
@@ -788,6 +836,20 @@ def _copy_trading_payload() -> dict:
             "watched": watched,
             "consensus": consensus,
             "paper": True,
+            "module_status": module,
+            "mode": "PAPER",
+            "live_status": live["status"],
+            "live": live,
+            "paper_positions": paper,
+            "decisions": decisions,
+            "jupiter": jupiter,
+            "metrics": metrics,
+            "last_event_lag_sec": lag,
+            "activity": signals,
+            "controls": {
+                "can_enable_live": False,
+                "reason": "LIVE requires separate manual activation and reviewed key management",
+            },
         }
     except Exception:  # pragma: no cover - must not break the panel
         return {"available": False}
@@ -1618,6 +1680,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json([])
                 return
             self._json(events)
+        elif route == "/api/copy_trading":
+            self._json(_copy_trading_payload())
         elif route == "/api/state":
             self._json(snapshot())
         elif route == "/api/wallets":
@@ -1711,6 +1775,51 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg, extra = _manage_watchlist(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
+            return
+        elif self.path == "/api/copy_controls":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > 65536:
+                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                return
+            try:
+                payload = json.loads(self.rfile.read(n) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                return
+            action = str(payload.get("action") or "").strip().lower()
+            # Live may never be enabled through the GUI/API.
+            if "live" in action and action not in ("kill_live", "live_kill"):
+                self._json({"ok": False, "msg": "LIVE cannot be enabled from GUI/API"}, 400)
+                return
+            try:
+                from ml.ml_base.copy_trading import (
+                    set_copy_module_status, set_copy_wallet_status)
+                from ml.ml_base.store import DEFAULT_DB
+                if action == "pause_module":
+                    result = set_copy_module_status("PAUSED", reason=str(payload.get("reason") or ""))
+                elif action == "resume_module":
+                    result = set_copy_module_status("ACTIVE", reason=str(payload.get("reason") or ""))
+                elif action == "emergency_stop":
+                    result = set_copy_module_status("EMERGENCY", reason=str(payload.get("reason") or ""))
+                elif action in ("pause_wallet", "resume_wallet"):
+                    result = set_copy_wallet_status(
+                        str(payload.get("address") or "").strip(),
+                        "PAUSED" if action == "pause_wallet" else "ACTIVE")
+                elif action in ("kill_live", "live_kill"):
+                    from ml.ml_base.copy_live import LiveKillSwitch
+                    LiveKillSwitch(db_path=DEFAULT_DB).activate(
+                        str(payload.get("reason") or "gui kill switch"), "gui")
+                    result = {"kill_switch": "ACTIVE"}
+                else:
+                    self._json({"ok": False, "msg": "nieznana akcja copy"}, 400)
+                    return
+            except Exception as e:
+                self._json({"ok": False, "msg": f"błąd kontroli copy: {e}"}, 400)
+                return
+            self._json({"ok": True, "result": result})
             return
         elif self.path == "/api/ai_ask":
             try:
@@ -2192,6 +2301,15 @@ textarea:focus{outline:none;border-color:var(--accent)}
   <section>
     <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
     <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
+    <div class="pad" id="copy_status_card">
+      <div id="copy_status_line">Status: — | Tryb: PAPER | Live: LIVE_DISABLED</div>
+      <div id="copy_metrics_line">Metryki: brak danych</div>
+      <button type="button" data-copy-action="pause_module">Wstrzymaj moduł</button>
+      <button type="button" data-copy-action="resume_module">Wznów moduł</button>
+      <button type="button" data-copy-action="emergency_stop">Stop awaryjny</button>
+      <button type="button" data-copy-action="kill_live">Kill switch Live</button>
+      <span class="hint">Live nie może być włączony z GUI.</span>
+    </div>
     <div class="sc"><table id="copy_signals_table">
       <thead><tr><th>Czas</th><th>Portfel</th><th>Token</th><th>Akcja</th><th>Decyzja</th><th>Powód</th></tr></thead>
       <tbody id="copy_signals_rows"></tbody>
@@ -2644,6 +2762,25 @@ function render(s) {
       ? 'Konsensus: ' + c.map(x => `${x.token} (${x.count} portfeli)`).join(', ')
       : 'Brak konsensusu';
   }
+  if ($('copy_status_line')) {
+    const st = copy.module_status || {};
+    $('copy_status_line').textContent =
+      `Status: ${esc(st.status || 'DEGRADED')} | Tryb: ${esc(copy.mode || 'PAPER')} `
+      + `| Live: ${esc(copy.live_status || 'LIVE_DISABLED')}`
+      + (copy.last_event_lag_sec == null ? '' : ` | opóźnienie: ${Number(copy.last_event_lag_sec).toFixed(1)}s`);
+  }
+  if ($('copy_metrics_line')) {
+    const m = copy.metrics || {};
+    $('copy_metrics_line').textContent = 'Zdarzenia: '
+      + (m.observed_events == null ? '—' : m.observed_events)
+      + ' | Decyzje: ' + Object.values(m.decisions || {}).reduce((a, b) => a + b, 0)
+      + ' | PnL PAPER: ' + ((copy.paper_positions || {}).summary
+        && copy.paper_positions.summary.realized_net_pnl_sol != null
+        ? Number(copy.paper_positions.summary.realized_net_pnl_sol).toFixed(6) : '—');
+  }
+  document.querySelectorAll('[data-copy-action]').forEach(button => {
+    button.onclick = () => copyControl(button.dataset.copyAction);
+  });
 
   const w = s.wallet || {};
   const walletBox = $('wallet_card');
@@ -2740,6 +2877,23 @@ async function action(route) {
   }
   setTimeout(() => { $('msg').textContent = ''; }, 5000);
   refresh();
+}
+
+async function copyControl(action) {
+  const line = $('copy_status_line');
+  if (line) line.textContent = 'Wysyłanie: ' + action;
+  try {
+    const response = await fetch('/api/copy_controls', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-GUI': '1'},
+      body: JSON.stringify({action}),
+    });
+    const result = await response.json();
+    if (line) line.textContent = result.ok ? ('ok: ' + action) : ('błąd: ' + (result.msg || action));
+    if (result.ok) refresh();
+  } catch (e) {
+    if (line) line.textContent = 'brak połączenia';
+  }
 }
 
 async function manageWatchlist(payload) {

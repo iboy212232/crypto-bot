@@ -204,18 +204,56 @@ COPY_CONFIDENCE_MIN = os.getenv("COPY_CONFIDENCE_MIN", "low").strip().lower()
 if COPY_CONFIDENCE_MIN not in ("unknown", "low", "medium", "high"):
     COPY_CONFIDENCE_MIN = "low"
 # auto-copy jest domyślnie wyłączony (paper advisory); włącza się dopiero gdy użytkownik
-# wyraźnie ustawi COPY_AUTO_COPY=1. ZAWSZE advisory - nigdy nie wykonuje prawdziwych transakcji.
+# wyraźnie ustawi COPY_AUTO_COPY=YES. ZAWSZE advisory - nigdy nie wykonuje prawdziwych transakcji.
 COPY_AUTO_COPY = os.getenv("COPY_AUTO_COPY", "").upper() == "YES"
+# Fail-closed freshness windows for copy events and snapshot gaps.
+COPY_MAX_EVENT_AGE_SEC = float(os.getenv("COPY_MAX_EVENT_AGE_SEC", "60"))
+COPY_MAX_SNAPSHOT_GAP_SEC = float(os.getenv("COPY_MAX_SNAPSHOT_GAP_SEC", "900"))
+# Stage 3: decisions are advisory proposals, always gated by Engine risk.
+COPY_DECISION_ENABLED = os.getenv("COPY_DECISION_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+COPY_SIZING_POLICY = os.getenv("COPY_SIZING_POLICY", "FIXED_AMOUNT").strip().upper()
+if COPY_SIZING_POLICY not in ("FIXED_AMOUNT", "SOURCE_RATIO", "PORTFOLIO_PERCENT", "RISK_BASED"):
+    COPY_SIZING_POLICY = "FIXED_AMOUNT"
+COPY_FIXED_SOL = float(os.getenv("COPY_FIXED_SOL", str(TRADE_SOL)))
+COPY_SOURCE_RATIO = float(os.getenv("COPY_SOURCE_RATIO", "0.1"))
+COPY_PORTFOLIO_PERCENT = float(os.getenv("COPY_PORTFOLIO_PERCENT", "0.05"))
+COPY_MAX_QUOTE_AGE_SEC = float(os.getenv("COPY_MAX_QUOTE_AGE_SEC", "10"))
+COPY_MAX_PRICE_IMPACT_PCT = float(os.getenv("COPY_MAX_PRICE_IMPACT_PCT",
+                                            str(MAX_ENTRY_SLIPPAGE_PCT)))
+COPY_MAX_OPEN_POSITIONS = int(os.getenv("COPY_MAX_OPEN_POSITIONS", str(max(1, LIVE_MAX_OPEN))))
+COPY_MAX_TOTAL_EXPOSURE_SOL = float(os.getenv(
+    "COPY_MAX_TOTAL_EXPOSURE_SOL", str(MAX_GLOBAL_EXPOSURE_SOL)))
+COPY_MIN_SOL_RESERVE = float(os.getenv("COPY_MIN_SOL_RESERVE", str(LIVE_MIN_SOL)))
+# Stage 4: Paper fills are simulated from verified quotes. No signing path.
+COPY_PAPER_EXECUTION_ENABLED = os.getenv(
+    "COPY_PAPER_EXECUTION_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+COPY_PAPER_SLIPPAGE_HAIRCUT_BPS = float(
+    os.getenv("COPY_PAPER_SLIPPAGE_HAIRCUT_BPS", "50"))
+COPY_PAPER_DETECTION_LATENCY_SEC = float(
+    os.getenv("COPY_PAPER_DETECTION_LATENCY_SEC", "2"))
+COPY_PAPER_EXECUTION_LATENCY_SEC = float(
+    os.getenv("COPY_PAPER_EXECUTION_LATENCY_SEC", "1"))
+# LIVE copy adapter is code-ready only. It stays disabled unless a user
+# explicitly enables it AND a reviewed key-management/signer is supplied.
+# There is no automatic Paper -> Live switch.
+COPY_LIVE_ENABLED = os.getenv("COPY_LIVE_ENABLED", "").upper() == "YES" \
+    and os.getenv("LIVE_CONFIRM", "").upper() == "YES"
 
 try:  # kopiowanie jest opcjonalne, jego brak nie może wywalić bota
     from ml.ml_base.copy_trading import (
-        CopyTrader, CopyWatchlist,
+        CopyTrader, CopyWatchlist, CopyDecisionEngine,
         LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
     )
     from ml.ml_base.wallet import WalletTracker
+    from ml.ml_base.jupiter_quote import JupiterQuoteAdapter
+    from ml.ml_base.copy_paper import PaperExecutionAdapter, PaperPositionManager
+    from ml.ml_base.copy_live import LiveExecutionAdapter, LiveKillSwitch
 except Exception as e:  # copy trading niedostępne - bot działa bez niego
     log.warning(f"copy trading disabled: {e}")
-    CopyTrader = CopyWatchlist = WalletTracker = None
+    CopyTrader = CopyWatchlist = CopyDecisionEngine = WalletTracker = None
+    JupiterQuoteAdapter = None
+    PaperExecutionAdapter = PaperPositionManager = None
+    LiveExecutionAdapter = LiveKillSwitch = None
     LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
 SOL_MINT = "So11111111111111111111111111111111111111112"
 
@@ -832,6 +870,32 @@ class Engine:
         self.halt_reasons = set()
         self._sol_cache = None
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
+        self._copy_decider = CopyDecisionEngine(
+            risk_authorizer=self.authorize_copy_trade,
+            mode="PAPER", policy=COPY_SIZING_POLICY,
+            fixed_sol=COPY_FIXED_SOL, source_ratio=COPY_SOURCE_RATIO,
+            portfolio_percent=COPY_PORTFOLIO_PERCENT,
+            max_quote_age_sec=COPY_MAX_QUOTE_AGE_SEC,
+            max_price_impact_pct=COPY_MAX_PRICE_IMPACT_PCT,
+            max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
+        ) if CopyDecisionEngine is not None else None
+        self._copy_quote_client = None
+        self._copy_last_decisions = []
+        self._copy_paper = PaperExecutionAdapter(
+            detection_latency_sec=COPY_PAPER_DETECTION_LATENCY_SEC,
+            execution_latency_sec=COPY_PAPER_EXECUTION_LATENCY_SEC,
+            slippage_haircut_bps=COPY_PAPER_SLIPPAGE_HAIRCUT_BPS,
+        ) if PaperExecutionAdapter is not None else None
+        self._copy_paper_positions = PaperPositionManager() \
+            if PaperPositionManager is not None else None
+        # Always constructed without a signer/order provider/submitter.  The
+        # copy tick never invokes it; no real order can be created here.
+        self._copy_live = LiveExecutionAdapter(
+            enabled=COPY_LIVE_ENABLED,
+            max_quote_age_sec=COPY_MAX_QUOTE_AGE_SEC,
+            max_price_impact_pct=COPY_MAX_PRICE_IMPACT_PCT,
+        ) if LiveExecutionAdapter is not None else None
+        self._copy_last_fills = []
         self._copy_prev = {}
         self._copy_last_fx = 0.0
         self._copy_wallet_offset = 0
@@ -1602,6 +1666,84 @@ class Engine:
         return (not self.recovery_required and not self.halted
                 and not self._hard_limit_breached())
 
+    def authorize_copy_trade(self, proposal, mode="PAPER"):
+        """Central Risk Engine gate for Copy Trading proposals.
+
+        This is the ONLY authorisation path for copy entries/exits.  It reuses
+        the existing Engine limits and never raises them.  Missing or unknown
+        data is a rejection, never an approval.
+        """
+        p = dict(proposal or {})
+        reasons = []
+        mode = str(mode or "PAPER").upper()
+        if mode != "PAPER":
+            # Stage 3: no real copy execution; LIVE stays explicitly disabled.
+            return {"approved": False, "reason_codes": ["LIVE_DISABLED"],
+                    "mode": mode, "scope": "copy"}
+        if self.recovery_required or self.halted:
+            reasons.extend(sorted(self.halt_reasons) or ["HALTED"])
+        reasons.extend(sorted(self._current_hard_limit_reasons()))
+        try:
+            amount_sol = float(p.get("amount_sol"))
+        except (TypeError, ValueError):
+            amount_sol = 0.0
+            reasons.append("INVALID_AMOUNT")
+        if amount_sol <= 0:
+            reasons.append("INVALID_AMOUNT")
+        # Copy sizing is SOL-denominated; central USD position cap is enforced
+        # via the same TRADE_SOL * MAX_RISK_MULT ceiling used by the Engine.
+        if amount_sol > TRADE_SOL * MAX_RISK_MULT:
+            reasons.append("MAX_ORDER_SIZE")
+        open_real = self._live_open_count()
+        if open_real >= COPY_MAX_OPEN_POSITIONS:
+            reasons.append("MAX_OPEN_COPY_POSITIONS")
+        exposure_sol = sum(
+            float(v.get("sol_in", v.get("sol_target", 0.0)) or 0.0)
+            for v in self.pos.values() if v.get("real")
+        )
+        if exposure_sol + amount_sol > COPY_MAX_TOTAL_EXPOSURE_SOL:
+            reasons.append("MAX_TOTAL_COPY_EXPOSURE")
+        mint = p.get("token") or p.get("output_mint")
+        if mint and any(v.get("real") and v.get("mint") == mint
+                        for v in self.pos.values()):
+            if p.get("fraction") is None:  # new entry into an existing token
+                reasons.append("EXISTING_TOKEN_POSITION")
+        try:
+            impact = float(p.get("price_impact_pct") or 0.0)
+        except (TypeError, ValueError):
+            impact = float("inf")
+        if abs(impact) > COPY_MAX_PRICE_IMPACT_PCT:
+            reasons.append("MAX_PRICE_IMPACT")
+        try:
+            age_ms = float(p.get("quote_age_ms") or 0)
+        except (TypeError, ValueError):
+            age_ms = float("inf")
+        if age_ms > COPY_MAX_QUOTE_AGE_SEC * 1000:
+            reasons.append("MAX_QUOTE_AGE")
+        if p.get("input_mint") not in (SOL_MINT, p.get("token")) \
+                or p.get("output_mint") not in (SOL_MINT, p.get("token")):
+            reasons.append("MINT_MISMATCH")
+        if p.get("fraction") is None and self.executor is not None:
+            try:
+                if not self._sol_ok(amount_sol + COPY_MIN_SOL_RESERVE):
+                    reasons.append("MIN_SOL_RESERVE")
+            except Exception:
+                reasons.append("MIN_SOL_RESERVE")
+        return {
+            "approved": not reasons,
+            "reason_codes": sorted(set(reasons)),
+            "mode": mode, "scope": "copy",
+            "limits": {
+                "amount_sol": amount_sol,
+                "open_real": open_real,
+                "max_open": COPY_MAX_OPEN_POSITIONS,
+                "exposure_sol": exposure_sol,
+                "max_exposure_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                "max_price_impact_pct": COPY_MAX_PRICE_IMPACT_PCT,
+                "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
+            },
+        }
+
     def _is_live_arm(self, arm):
         return (arm == LIVE_ARM) if LIVE_ARM else (arm == self.champion())
 
@@ -1987,11 +2129,14 @@ class Engine:
         """
         if CopyTrader is None or CopyWatchlist is None:
             return
-        try:
-            tracker = WalletTracker()
-        except Exception as e:
-            log.debug(f"copy_tick: nie można utworzyć WalletTracker: {e}")
-            return
+        # Persistent watcher: cache/circuit-breaker must survive between ticks.
+        tracker = getattr(self, "_copy_tracker", None)
+        if tracker is None:
+            try:
+                tracker = self._copy_tracker = WalletTracker()
+            except Exception as e:
+                log.debug(f"copy_tick: nie można utworzyć WalletTracker: {e}")
+                return
         # Ustawienie opcji kopiowania: auto_copy i minimalna pewność
         auto_copy = COPY_AUTO_COPY  # domyślnie False (papierowy/ advisory)
         min_confidence = COPY_CONFIDENCE_MIN
@@ -2050,24 +2195,61 @@ class Engine:
                         "tx_count_24h": prow.get("tx_count_24h"),
                         "timestamp": prow.get("ts"),
                         "baseline_ts": prow.get("baseline_ts") or prow.get("ts"),
+                        "data_quality": prow.get("data_quality"),
+                        "finality_status": prow.get("finality_status"),
+                        "snapshot_digest": prow.get("snapshot_digest"),
+                        "latest_signature": prow.get("latest_signature"),
+                        "latest_slot": prow.get("latest_slot"),
                     }
                     baseline_ts = prev_row.get("baseline_ts")
             except Exception:
                 prev_row = self._copy_prev.get(addr)
-            # Stale baseline handling is inside detect_copy_signals.
+            # Stale baseline / finality / freshness handling is fail-closed
+            # inside detect_copy_signals.  Signals, snapshot, audit and the
+            # checkpoint are committed together (no half-written state).
             try:
-                signals = self._copy_trader.check_wallet(
-                    current, prev_row, baseline_ts=baseline_ts)
-            except Exception:
+                signals = self._copy_trader.check_wallet_atomic(
+                    current, prev_row, baseline_ts=baseline_ts,
+                    max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
+                    max_snapshot_gap_sec=COPY_MAX_SNAPSHOT_GAP_SEC)
+            except Exception as e:
+                log.debug(f"copy_tick[{addr[:8]}]: atomic batch failed: {e}")
                 signals = []
-            # Persist current snapshot as the new baseline (additive).
-            try:
-                tracker.record(current)
-            except Exception:
-                pass
             self._copy_prev[addr] = current
             if signals:
                 log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
+            if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
+                # Stage 3: every proposal goes through the central Engine risk
+                # gate. No signing, order submission or real execution exists.
+                if self._copy_quote_client is None and JupiterQuoteAdapter is not None:
+                    self._copy_quote_client = JupiterQuoteAdapter()
+                try:
+                    ctx = {
+                        "wallet_status": "ACTIVE",
+                        "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                        "slippage_bps": None,
+                        "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
+                    }
+                    # SELL sizing must be based on the actual Paper position.
+                    positions = {}
+                    if self._copy_paper_positions is not None:
+                        try:
+                            positions = {
+                                p["mint"]: p for p in
+                                self._copy_paper_positions.positions(address=addr)
+                            }
+                        except Exception:
+                            positions = {}
+                    decisions = self._copy_decider.decide_signals(
+                        signals, context=ctx, positions=positions,
+                        quote_client=self._copy_quote_client)
+                    self._copy_last_decisions = decisions
+                    # Stage 4: PAPER only. The adapter has no signer/send path.
+                    if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
+                        self._copy_last_fills = self._copy_paper.execute_decisions(
+                            decisions, context=ctx)
+                except Exception as e:
+                    log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
 
     # --- raport
     def report(self):
