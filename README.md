@@ -66,23 +66,28 @@ W skrócie: **skanuje nowe pule → odsiewa śmieci → testuje kilka strategii
 równolegle na papierze → raportuje, która strategia faktycznie zarabia.**
 
 ```text
-nowe pule (GeckoTerminal + DexScreener, opcjonalnie GMGN)
+nowe pule (GMGN / GeckoTerminal / DexScreener)
         │
         ▼
 tanie filtry: płynność, wiek, sprzedaże, cena
         │
         ▼
-twarde bezpieczeństwo: mint/freeze authority, Token-2022, RugCheck
+twarde bezpieczeństwo: mint/freeze authority, Token-2022, RugCheck (+ GMGN)
         │
         ▼
 4 ramiona strategii → papierowe wejścia (albo LIVE, jeśli włączysz)
+  + tryb adaptacyjny PAPER (PAPER_ADAPTIVE_MODE): wybór/limit ramion i alokacja
+  + copy trading PAPER (sygnały KOL/smart money, tylko symulacja)
         │
         ▼
 zarządzanie wyjściem: target / stop / trailing / czas / zawalenie płynności
         │
         ▼
-raport + pamięć (WARN/PATTERN) + opcjonalna analityka ML
+raport + pamięć (WARN/PATTERN) + skaner z historią odrzuceń + opcjonalna analityka ML
 ```
+
+Dodatkowo: Jito bundles (opcjonalne, przyspieszają lądowanie transakcji), failover RPC
+(Solany), weryfikacja X/Twitter (opcjonalny gate), doradca AI (veto/helper).
 
 Bot **nie jest snajperem**. Nowe pule widzi po `SCAN_SEC` (domyślnie 150 s),
 więc część ruchu już się odbyła. Szybkie jest tylko wyjście z prawdziwych
@@ -102,6 +107,30 @@ Każde ramię gra niezależnie, żeby porównać pomysły na tym samym rynku.
 Wszystkie ramiona zamykają pozycję po maksymalnie 15 minutach. „Champion”
 pojawia się dopiero po `MIN_N=30` transakcjach i dodatniej średniej — wtedy
 LIVE może handlować tylko nim (albo ramieniem wskazanym w `LIVE_ARM`).
+
+### Tryb adaptacyjny (tylko PAPER)
+
+Gdy `PAPER_ADAPTIVE_MODE=true` (domyślnie), bot używa profilu adaptacyjnego
+(`ml/ml_base/adaptive_strategy.py`) do wyboru aktywnych ramion i alokacji
+kapitału między nimi. Może też wejść w stan `WAIT` (brak wejść), jeśli żadne
+ramię nie spełnia kryteriów. Wyłączenie: `PAPER_ADAPTIVE_MODE=false` — wtedy
+grają wszystkie cztery ramiona. Zmienne: `PAPER_ADAPTIVE_ALLOCATION`,
+`PAPER_ADAPTIVE_WAIT`, `PAPER_ADAPTIVE_MAX_ARMS`.
+
+### Copy trading (tylko papier / symulacja)
+
+Bot może śledzić sygnały portfeli KOL/smart money (Stage 11) i zapisywać je
+jako papierowe pozycje. **Nigdy nie wykonuje prawdziwych transakcji** — nawet
+z włączonym auto-copy. Panel WWW ma widok „Copy Trading” z metrykami i
+kontrolami (pauza/wznowienie, stop awaryjny, kill switch LIVE). Konfiguracja
+przez zmienne `COPY_*` (zakomentowane w `.env.example`).
+
+### Panel WWW (UI 2.0)
+
+Panel pod `http://127.0.0.1:8765` ma widoki: Overview, Scanner (audyt
+odrzuceń), Wallets (śledzone portfele), Copy Trading, Security/On-chain
+(wywiad łańcuchowy + inteligencja strategii), Logs, Settings. Wymaga nagłówka
+`X-GUI: 1` dla operacji zapisu. Opcjonalny token autoryzacji: `GUI_AUTH_TOKEN`.
 
 ---
 
@@ -223,8 +252,9 @@ python gui/app.py
 - adres: <http://127.0.0.1:8765>,
 - port zmienisz przez `GUI_PORT`,
 - panel czyta pliki bota i pozwala go uruchomić/zatrzymać,
-- **nie wystawiaj panelu do internetu** — nie ma własnego logowania i może
-  startować bota.
+- widoki: Overview, Scanner, Wallets, Copy Trading, Security/On-chain, Logs, Settings,
+- **nie wystawiaj panelu do internetu** — nie ma własnego logowania (opcjonalnie
+  `GUI_AUTH_TOKEN`) i może startować bota.
 
 ### Zatrzymanie i restart
 
@@ -308,21 +338,50 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `TRADE_USD` | `10` | rozmiar pozycji papierowej |
 | `SCAN_SEC` | `150` | co ile sekund szukać nowych pul |
 | `TICK_SEC` | `30` | co ile sekund aktualizować pozycje |
+| `LIVE_TICK_SEC` | `5` | co ile sekund pilnować prawdziwych pozycji |
+| `OBSERVER_TICK_SEC` | `60` | co ile sekund obserwator odrzuconych tokenów |
+| `REPORT_SEC` | `600` | co ile sekund raport |
 | `MIN_LIQ` | `15000` | minimalna płynność puli (USD) |
 | `MIN_AGE_MIN` | `10` | nie wchodź w pierwsze minuty |
 | `MAX_AGE_H` | `6` | przestań obserwować po 6 h |
 | `MAX_ENTRY_SLIPPAGE_PCT` | `10` | maksymalny modelowany poślizg wejścia |
 | `MAX_RISK_MULT` | `2.0` | maksymalny mnożnik ryzyka |
+| `MAX_POSITION_USD` | `0` | limit pozycji USD (0 = TRADE_USD * MAX_RISK_MULT) |
+| `MAX_POOL_EXPOSURE_SOL` | `0.1` | max ekspozycja na jedną pulę (SOL) |
 | `TRADE_SOL` | `0.05` | rozmiar pozycji LIVE |
 | `LIVE_MAX_OPEN` | `2` | maksymalnie otwartych pozycji LIVE |
 | `MAX_LIVE_LOSS_SOL` | `0.15` | kill switch łącznej straty |
 | `MAX_DAILY_LOSS_SOL` | `0.10` | dzienny limit straty |
 | `MAX_POS_LOSS_SOL` | `0.05` | limit straty na jedną pozycję |
+| `MAX_LIVE_DRAWDOWN_SOL` | `0.10` | kill switch drawdownu od szczytu (SOL) |
+| `HARD_LIMIT_CLOSE_ALL` | `true` | przy limicie zamknij wszystkie pozycje |
+| `LIVE_MIN_SOL` | `0.02` | bufor SOL na opłaty |
+| `LIVE_ARM` | — | puste = champion; albo nazwa ramienia |
+| `MAX_EXIT_SLIPPAGE_BPS` | `1500` | max slippage przy ponawianiu wyjścia (bps) |
+| `ORDER_SLIPPAGE_BPS` | — | puste = auto (RTSE); liczba = sztywny slippage (bps) |
+| `ROUNDTRIP_MIN` | `0.92` | min zwrot round-trip (anty-honeypot) |
+| `MAX_JUPITER_IMPACT_PCT` | `10` | max impact ceny Jupitera (%) |
 | `JUPITER_API_KEY` | — | lepsze limity wycen (opcjonalne) |
+| `JUPITER_RPS` | `1.0` | żądań/s do Jupitera |
 | `SOLANA_RPC` | publiczny | stabilniejszy RPC = mniej błędów |
+| `SOLANA_RPC_FALLBACKS` | — | dodatkowe endpointy (przecinki) |
+| `RPC_FAILOVER_ENABLED` | `true` | failover RPC (tylko odczyt) |
 | `GMGN_API_KEY` | — | bogatsze dane i kontrole (opcjonalne) |
+| `GMGN_PRESET` | `strict` | preset filtrów trenches (safe/smart-money/strict) |
+| `DEXSCREENER_API_KEY` | — | wyższe limity (opcjonalne) |
+| `RUGCHECK_API_KEY` | — | wyższe limity (opcjonalne) |
 | `X_VERIFY_REQUIRED` | `false` | dodatkowy gate weryfikacji X/Twitter |
+| `AI_MODE` | `off` | `off` / `veto` / `helper` |
+| `AI_MAX_INPUT_CHARS` | `6000` | max znaków wejścia do modelu |
 | `DATABASE_URL` | — | wspólna pamięć PostgreSQL (opcjonalnie) |
+| `BOT_INSTANCE_ID` | — | id instancji (gdy współdzielona DB) |
+| `PAPER_ADAPTIVE_MODE` | `true` | automatyczny wybór ramion (tylko PAPER) |
+| `PAPER_ADAPTIVE_ALLOCATION` | `true` | alokacja kapitału między ramionami |
+| `PAPER_ADAPTIVE_WAIT` | `true` | pozwól stanowi WAIT (brak wejść) |
+| `JITO_ENABLED` | `false` | wysyłanie swapów przez Jito (opcjonalne) |
+| `GUI_PORT` | `8765` | port panelu WWW |
+| `GUI_AUTH_TOKEN` | — | opcjonalny token autoryzacji panelu |
+| `GUI_REFRESH_MS` | `3000` | odświeżanie panelu (ms) |
 
 Zasada: **najpierw zmieniaj jedną rzecz, potem patrz na raport.** Zmiana
 pięciu parametrów naraz uniemożliwia zrozumienie, co pomogło.
@@ -369,14 +428,14 @@ Pamięć jest lokalna (SQLite) albo współdzielona (PostgreSQL przez
 Runtime (bez ML):
 
 ```bash
-PYTHONPATH=. python -m unittest tests.test_token_safety tests.test_execution_quality
+PYTHONPATH=. python -m unittest tests.test_token_safety tests.test_execution_quality tests.test_bot_logic
 ```
 
 Windows PowerShell:
 
 ```powershell
 $env:PYTHONPATH="."
-python -m unittest tests.test_token_safety tests.test_execution_quality
+python -m unittest tests.test_token_safety tests.test_execution_quality tests.test_bot_logic
 ```
 
 Pełny zestaw runtime:
