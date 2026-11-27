@@ -99,7 +99,8 @@ class DetectCopySignalsTests(unittest.TestCase):
         self.assertEqual(len(sigs), 1)
         self.assertEqual(sigs[0].action, ACTION_BUY)
         self.assertEqual(sigs[0].token, "mint-A")
-        self.assertAlmostEqual(sigs[0].amount_usd, 10.0)
+        self.assertIsNone(sigs[0].amount_usd)
+        self.assertAlmostEqual(sigs[0].token_amount, 10.0)
 
     def test_disappeared_holding_sell_signal(self):
         cur = make_intel(holdings=[])

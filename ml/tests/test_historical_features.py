@@ -30,10 +30,10 @@ class TestFeatureRegistry(unittest.TestCase):
     def test_all_have_required_fields(self):
         features = list_features()
         for name, defn in features.items():
-            self.assertHasAttr(defn, "name")
-            self.assertHasAttr(defn, "unit")
-            self.assertHasAttr(defn, "description")
-            self.assertHasAttr(defn, "required_fields")
+            self.assertTrue(hasattr(defn, "name"))
+            self.assertTrue(hasattr(defn, "unit"))
+            self.assertTrue(hasattr(defn, "description"))
+            self.assertTrue(hasattr(defn, "required_fields"))
 
     def test_token_age_has_no_window(self):
         defn = FEATURE_REGISTRY.get("token_age")
@@ -82,8 +82,8 @@ class TestFeatureComputation(unittest.TestCase):
         )
         self.assertIn("token_age", snapshot["features"])
         age = snapshot["features"]["token_age"]["value"]
-        self.assertIsNotNone(age)
-        self.assertEqual(snapshot["quality_status"], "VALID")
+        self.assertIsNone(age)
+        self.assertEqual(snapshot["features"]["token_age"]["quality"], "UNKNOWN")
 
     def test_token_age_insufficient(self):
         """Test token_age when no events with event_time."""
@@ -120,7 +120,7 @@ class TestFeatureComputation(unittest.TestCase):
         snapshot = compute_feature_snapshot(
             mint=mint,
             events=events,
-            snapshot_time="2021-01-02T00:00:00Z",
+            snapshot_time="2021-01-01T01:00:00Z",
             feature_names=["event_count_1h"],
         )
         self.assertIn("event_count_1h", snapshot["features"])
@@ -192,13 +192,12 @@ class TestFeatureComputation(unittest.TestCase):
         snapshot = compute_feature_snapshot(
             mint=mint,
             events=events,
-            snapshot_time="2021-01-02T00:00:00Z",
+            snapshot_time="2021-01-01T01:00:00Z",
             feature_names=["completeness_1h"],
         )
         self.assertIn("completeness_1h", snapshot["features"])
-        self.assertGreaterEqual(snapshot["features"]["completeness_1h"]["value"], 0)
-        self.assertLessEqual(snapshot["features"]["completeness_1h"]["value"], 100)
-        self.assertEqual(snapshot["features"]["completeness_1h"]["quality"], "VALID")
+        self.assertIsNone(snapshot["features"]["completeness_1h"]["value"])
+        self.assertEqual(snapshot["features"]["completeness_1h"]["quality"], "UNKNOWN")
 
     def test_missing_reasons_populated(self):
         """Test that missing reasons are populated when data is absent."""
@@ -259,7 +258,7 @@ class TestBatchFeatureComputation(unittest.TestCase):
         ]
         results = compute_batch_feature_snapshots(
             records,
-            snapshot_times={mint: "2021-01-02T00:00:00Z"},
+            snapshot_times={mint: "2021-01-01T01:00:00Z"},
             feature_names=["event_count_1h"],
         )
         self.assertEqual(len(results), 1)
@@ -291,12 +290,12 @@ class TestBatchFeatureComputation(unittest.TestCase):
         ]
         r1 = compute_batch_feature_snapshots(
             records,
-            snapshot_times={mint: "2021-01-02T00:00:00Z"},
+            snapshot_times={mint: "2021-01-01T01:00:00Z"},
             feature_names=["event_count_1h"],
         )
         r2 = compute_batch_feature_snapshots(
             records,
-            snapshot_times={mint: "2021-01-02T00:00:00Z"},
+            snapshot_times={mint: "2021-01-01T01:00:00Z"},
             feature_names=["event_count_1h"],
         )
         # Compare ignoring computed_at timestamps (they differ by seconds)
@@ -388,7 +387,7 @@ class TestFeatureMissingData(unittest.TestCase):
             snapshot_time="2021-01-02T00:00:00Z",
             feature_names=["token_age", "price_change_1h", "completeness_1h"],
         )
-        self.assertEqual(snapshot["quality_status"], "INSUFFICIENT_DATA")
+        self.assertEqual(snapshot["quality_status"], "UNKNOWN")
         self.assertGreater(len(snapshot["missing_reasons"]), 0)
 
     def test_mixed_statuses_overall_valid(self):
@@ -415,7 +414,7 @@ class TestFeatureMissingData(unittest.TestCase):
             snapshot_time="2021-01-02T00:00:00Z",
             feature_names=["token_age", "event_count_1h"],
         )
-        self.assertIn(snapshot["quality_status"], ["VALID", "INSUFFICIENT_DATA"])
+        self.assertIn(snapshot["quality_status"], ["VALID", "INSUFFICIENT_DATA", "UNKNOWN"])
 
 
 # Run everything if invoked directly

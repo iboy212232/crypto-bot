@@ -198,7 +198,9 @@ class Jupiter:
             raise JupiterError(f"/order: brak inAmount/outAmount ({str(o)[:200]})")
         o["_fee_bps"] = int(o.get("feeBps") or 0)
         o["_router"] = o.get("router") or "?"
-        o["_impact"] = _pct(o.get("priceImpactPct") if o.get("priceImpactPct") is not None else o.get("priceImpact"))
+        # V2 priceImpact is already in percentage points; priceImpactPct is a
+        # deprecated decimal ratio and must NOT be read as a percentage.
+        o["_impact"] = _pct(o.get("priceImpact"))
         return o
 
     def quote(self, inp, out, amount, slippage_bps=None):
@@ -206,6 +208,7 @@ class Jupiter:
         o = self.order(inp, out, amount, slippage_bps=slippage_bps)
         return dict(in_amount=o["_in"], out_amount=o["_out"], router=o["_router"],
                     fee_bps=o["_fee_bps"], impact_pct=o["_impact"],
+                    impact_unit="pct_points" if o["_impact"] is not None else None,
                     out_per_in=(o["_out"] / o["_in"] if o["_in"] else 0.0))
 
     def check_entry(self, mint, sol_amount):
@@ -224,9 +227,17 @@ class Jupiter:
             back = self.quote(mint, SOL, buy["out_amount"])
             rt = back["out_amount"] / lamports
             impact = buy["impact_pct"]
+            # V2 `priceImpact` is in percentage points. Legacy callers/tests
+            # may still pass a decimal ratio; the marker distinguishes them.
+            impact_pct = None
+            if impact is not None:
+                if buy.get("impact_unit") == "pct_points":
+                    impact_pct = abs(impact)
+                else:
+                    impact_pct = abs(impact) * 100.0
             impact_ok = (
-                impact is not None
-                and abs(impact) * 100 <= MAX_JUPITER_IMPACT_PCT
+                impact_pct is not None
+                and impact_pct <= MAX_JUPITER_IMPACT_PCT
             )
             ok = rt >= ROUNDTRIP_MIN and impact_ok
             if rt < ROUNDTRIP_MIN:
@@ -235,7 +246,7 @@ class Jupiter:
                 reason = "brak price impact w wycenie Jupitera"
             elif not impact_ok:
                 reason = (
-                    f"Jupiter price impact {abs(impact) * 100:.1f}% "
+                    f"Jupiter price impact {impact_pct:.1f}% "
                     f"> {MAX_JUPITER_IMPACT_PCT:.1f}%"
                 )
             else:
@@ -395,6 +406,26 @@ class Jupiter:
                     execution_ms=round((time.perf_counter() - started) * 1000, 1),
                     output_delta_pct=round((actual_out / quote_out - 1) * 100, 4)
                     if quote_out else None)
+
+    # --- Wygodne wrappery używane przez dex_bot.py (LIVE).
+    # Nie dodają podpisywania ani nowego mechanizmu kluczy: wywołują wyłącznie
+    # istniejący ``swap`` po uprzedniej autoryzacji ryzyka w Engine.
+    def buy_sol(self, mint, sol_amount, slippage_bps=None):
+        """Kup token za dokładną kwotę SOL (lamporty z raw units)."""
+        try:
+            lamports = int(float(sol_amount) * 1e9)
+        except (TypeError, ValueError):
+            raise JupiterError("sol_amount nie jest liczbą")
+        if lamports <= 0:
+            raise JupiterError("sol_amount musi być > 0")
+        return self.swap(SOL, mint, lamports, slippage_bps=slippage_bps)
+
+    def sell_all(self, mint, slippage_bps=None):
+        """Sprzedaj całe saldo tokena; brak salda = jawny błąd, nie fikcyjny fill."""
+        amount = self.token_balance(mint)
+        if amount <= 0:
+            raise JupiterError(f"brak salda {mint} do sprzedaży")
+        return self.swap(mint, SOL, int(amount), slippage_bps=slippage_bps)
 
     # --- RPC (tylko odczyt)
     def _rpc(self, method, params):

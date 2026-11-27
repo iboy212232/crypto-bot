@@ -86,6 +86,12 @@ class DBConnection:
         cur.execute(_adapt_sql(sql, self.backend), params or ())
         return cur
 
+    def executemany(self, sql, seq_of_params):
+        cur = self.cursor()
+        adapted = _adapt_sql(sql, self.backend)
+        cur.executemany(adapted, seq_of_params)
+        return cur
+
     def executescript(self, sql):
         if self.backend == "postgres":
             cur = self.cursor()
@@ -289,6 +295,41 @@ CREATE TABLE IF NOT EXISTS adaptive_profiles (
   rolled_back_at REAL,
   rollback_reason TEXT
 );
+CREATE TABLE IF NOT EXISTS scan_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  mint TEXT,
+  pool TEXT,
+  symbol TEXT,
+  stage TEXT NOT NULL,
+  reason TEXT,
+  security TEXT,
+  age_min REAL,
+  liq_usd REAL,
+  vol_5m REAL,
+  txns INTEGER,
+  price REAL,
+  arm TEXT,
+  created_at REAL NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_scan_events_ts ON scan_events(ts);
+CREATE INDEX IF NOT EXISTS idx_scan_events_stage ON scan_events(stage);
+CREATE INDEX IF NOT EXISTS idx_scan_events_mint ON scan_events(mint);
+CREATE TABLE IF NOT EXISTS scan_cycles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  duration REAL,
+  pools_fetched INTEGER,
+  unique_tokens INTEGER,
+  evaluated INTEGER,
+  rejected INTEGER,
+  shortlisted INTEGER,
+  entered INTEGER,
+  provider_used TEXT,
+  error TEXT,
+  created_at REAL NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_scan_cycles_ts ON scan_cycles(ts);
 CREATE TABLE IF NOT EXISTS strategy_manifests (
   manifest_id TEXT PRIMARY KEY,
   strategy_id TEXT NOT NULL,
