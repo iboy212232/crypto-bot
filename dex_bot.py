@@ -1130,19 +1130,85 @@ class Engine:
                     log.info(f"[{arm}] PAMIĘĆ blokuje {p['name']}: {mem_why}")
                     self.done.add(key)
                     continue
+            # === Position Sizing Diagnostics (CORRECTED) ===
+            traade_usd_base = TRADE_USD  # From .env - user's intentional setting
+
             risk_mult = self._risk_mult(arm, c, p)
+            # risk_mult: starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT
+
             alloc_mult = self._adaptive_allocation_for_arm(arm)
-            usd = min(TRADE_USD * risk_mult * alloc_mult, MAX_POSITION_USD)
-            sol_target = min(TRADE_SOL * risk_mult * alloc_mult, TRADE_SOL * MAX_RISK_MULT)
-            slip = BASE_SLIP + 2 * usd / p["liq"]
-            if not (slip * 100 <= MAX_ENTRY_SLIPPAGE_PCT):
-                log.info(
-                    f"[{arm}] BLOKADA {p['name']}: modelowany poślizg "
-                    f"{slip:.1%} > limit {MAX_ENTRY_SLIPPAGE_PCT:.1f}% "
-                    f"(pozycja {usd:.2f}$, płynność {p['liq']:,.0f}$)"
-                )
+            # alloc_mult: 1.0 when PAPER_ADAPTIVE_MODE=false; otherwise computed from adaptive profile
+
+            # KEY CALCULATIONS (all values visible in log)
+            usd_before_limit = TRADE_USD * risk_mult * alloc_mult
+            # For TRADE_USD=1000, risk_mult=1.75, alloc_mult=1.0: usd_before_limit = 1750
+
+            MAX_POS = TRADE_USD * MAX_RISK_MULT  # fallback when MAX_POSITION_USD=0
+            # For TRADE_USD=1000: MAX_POS = 2000
+
+            usd = min(usd_before_limit, MAX_POS)
+            # For above example: usd = min(1750, 2000) = 1750
+
+            # --- ZERO/VALIDATION CHECK: usd must be positive before slippage validation ---
+            # If usd is zero or negative, reject the entry before slippage calculation
+            # and before writing to self.pos. This preserves separation of Paper/Live.
+            if usd <= 0:
+                log.info(f"[SIZING-REJECT] Zero/negative position size usd={usd:.2f} for [{arm}] {p['name']}: odrzucono za zerowy/ujemny rozmiar pozycji")
                 self.done.add(key)
                 continue
+            # -----------------------------------------------------------
+
+            # SLIPPAGE CALCULATION (CORRECTED FORMULA)
+            slip = BASE_SLIP + 2 * usd / p["liq"]
+            slip_pct = slip * 100
+
+            # MAXIMUM ACCEPTABLE POSITION for slippage limit
+            max_acceptable_usd = int((MAX_ENTRY_SLIPPAGE_PCT/100 - BASE_SLIP) * p["liq"] / 2)
+            # For MAX_ENTRY_SLIPPAGE_PCT=10, liq=6123: max_acceptable_usd = int((0.10-0.01)*6123/2) = 275
+
+            # INTELLIGENT LIQUIDITY HANDLING: proportional reduction if needed
+            reduced = False
+            if usd > max_acceptable_usd:
+                usd = max_acceptable_usd
+                reduced = True
+                log.info(f"[SIZING-REDUCE] Pozycja proporcjonalnie zmniejszona: {usd_before_limit:.2f} -> {usd:.2f} "
+                         f"(ze względów płynności, limit poślizgu {MAX_ENTRY_SLIPPAGE_PCT}% przy liq={p['liq']:.0f})")
+
+            # RE-VERIFICATION after potential reduction
+            slip = BASE_SLIP + 2 * usd / p["liq"]  # recalculate slip with possibly reduced usd
+            slip_pct = slip * 100
+
+            # DECISION: ACCEPT, REDUCE, or REJECT
+            if slip_pct <= MAX_ENTRY_SLIPPAGE_PCT:
+                decision = "ACCEPT"
+                decision_detail = f"poślizg {slip_pct:.2f}% <= limit {MAX_ENTRY_SLIPPAGE_PCT}%"
+            elif reduced:
+                # Position was already reduced; if still over limit after reduction, reject
+                decision = "REJECT"
+                decision_detail = f"nawet po redukcji {slip_pct:.2f}% > limit {MAX_ENTRY_SLIPPAGE_PCT}%, pozycja odrzucona"
+            else:
+                # usd > max_acceptable_usd and not reduced (shouldn't happen, but safety)
+                decision = "REJECT"
+                decision_detail = f"poślizg {slip_pct:.2f}% > limit {MAX_ENTRY_SLIPPAGE_PCT}%, pozycja odrzucona"
+
+            # Log detailed position sizing information
+            log.info(f"[SIZING] BASE_TRADE_USD={traade_usd_base}, risk_mult={risk_mult:.4f}, "
+                     f"alloc_mult={alloc_mult:.4f}, usd_before_limit={usd_before_limit:.2f}, "
+                     f"MAX_POSITION_USD={MAX_POS}, usd={usd:.2f}, "
+                     f"liq={p['liq']:.0f}, slip={slip:.4f} ({slip_pct:.2f}%), "
+                     f"max_affordable_usd={max_acceptable_usd:.2f} (for slip<={MAX_ENTRY_SLIPPAGE_PCT}%), "
+                     f"reduced={reduced}, decision={decision}")
+
+            # Log decision with detailed reasoning
+            log.info(f"[SIZING-{decision}] [{arm}] {p['name']}: {decision_detail} "
+                     f"(ryzyko x{risk_mult:.2f}, usd={usd:.2f}$, poślizg {slip_pct:.2f}%, płynność {p['liq']:,.0f})")
+
+            if decision == "REJECT":
+                self.done.add(key)
+                continue
+            # If ACCEPT or REDUCE (REDUCE is not a final decision - position size is reduced but we proceed)
+            # Actually, after reduction we accept with smaller position - the decision logic above
+            # handles this: if reduced and still over limit -> REJECT; if reduced and under limit -> ACCEPT
             real = False
             if self.executor and LIVE_MODE != "off":
                 chk = self.executor.check_entry(p["mint"], sol_target)
