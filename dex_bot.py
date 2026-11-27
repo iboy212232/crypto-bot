@@ -37,7 +37,7 @@ Uruchom:  python dex_bot.py
 # 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
 # 9. Engine - champion, report, statystyki (_arm_stats)
 # 10. Kopiowanie sygnałów (copy_tick)
-import os, json, csv, time, logging, statistics, random, threading
+import os, json, csv, time, logging, statistics, random, threading, uuid
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import requests
@@ -1422,6 +1422,7 @@ class Engine:
             # For TRADE_USD=1000: MAX_POS = 2000
 
             usd = min(usd_before_limit, MAX_POS)
+            sol_target = min(TRADE_SOL * risk_mult * alloc_mult, TRADE_SOL * MAX_RISK_MULT)
             # For above example: usd = min(1750, 2000) = 1750
 
             # --- ZERO/VALIDATION CHECK: usd must be positive before slippage validation ---
@@ -1665,7 +1666,13 @@ class Engine:
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             size_usd = pos.get("usd") or TRADE_USD
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
-            row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+            row = dict(trade_id=str(uuid.uuid4()), ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+                       pool=pos.get("pool"),
+                       entry_ts=int(pos.get("t0") or self.now()),
+                       entry_price=pos.get("entry"),
+                       exit_price=exit_p,
+                       qty=pos.get("qty"),
+                       usd=size_usd,
                        pnl_usd=round(pnl, 4), pnl_pct=round(pnl / size_usd * 100, 2),
                        reason=reason, hold_min=round(held, 1))
             self._write_trade(row)

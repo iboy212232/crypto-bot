@@ -200,15 +200,32 @@ def _resolve_pool_from_mint(mint):
     return pool, None
 
 
-def fetch_ohlcv(mint="", pool=""):
-    """Read-only GeckoTerminal minute candles for a pool.
+def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100, timeframe="minute", aggregate=1):
+    """Read-only GeckoTerminal candles for a pool.
 
-    Returns ``{"candles": [...], "stale": bool, "error": str|None}``.  On
-    failure it never synthesises zero candles; a stale cached series is
-    returned when available.
+    Supports minute/hour/day timeframes and a ``before`` timestamp (unix
+    seconds) for historical ranges.  Returns
+    ``{"candles": [...], "stale": bool, "error": str|None}``.  On failure it
+    never synthesises zero candles; a stale cached series is returned when
+    available.
     """
     mint = (mint or "").strip()
     pool = (pool or "").strip()
+    timeframe = (timeframe or "minute").strip().lower()
+    if timeframe not in ("minute", "hour", "day"):
+        timeframe = "minute"
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 100
+    limit = max(1, min(limit, 1000))
+    try:
+        aggregate = int(aggregate)
+    except (TypeError, ValueError):
+        aggregate = 1
+    if aggregate < 1:
+        aggregate = 1
+
     if not mint and not pool:
         return {"candles": [], "stale": False, "error": "missing mint or pool"}
     if mint and not _valid_base58(mint):
@@ -221,30 +238,39 @@ def fetch_ohlcv(mint="", pool=""):
         if not pool:
             return {"candles": [], "stale": False, "error": err or "pool not found"}
 
+    if before is None:
+        before = before_timestamp
+    cache_key = (pool, timeframe, aggregate, limit, before)
     now = time.time()
     with _OHLCV_LOCK:
-        cached = _OHLCV_CACHE.get(pool)
-        if cached and now - cached["ts"] < OHLCV_CACHE_TTL:
-            return {"candles": list(cached["candles"]), "stale": False, "error": None}
+        cached = _OHLCV_CACHE.get(cache_key)
+        if not isinstance(cached, dict) and before is None and (timeframe, aggregate, limit) == ("minute", 1, 100):
+            cached = _OHLCV_CACHE.get(pool)
+        if isinstance(cached, dict) and now - cached.get("ts", 0) < OHLCV_CACHE_TTL:
+            return {"candles": list(cached.get("candles", [])), "stale": False, "error": None}
 
     ok, err = _ohlcv_rate_ok()
     if not ok:
-        if cached:
-            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        if isinstance(cached, dict):
+            return {"candles": list(cached.get("candles", [])), "stale": True, "error": None}
         return {"candles": [], "stale": False, "error": err}
 
-    status, data, err = _geckoterminal_get(
-        f"/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1&limit=100"
-    )
+    path = f"/networks/solana/pools/{pool}/ohlcv/{timeframe}?aggregate={aggregate}&limit={limit}"
+    if before is not None:
+        try:
+            path += f"&before_timestamp={int(before)}"
+        except (TypeError, ValueError):
+            pass
+    status, data, err = _geckoterminal_get(path)
     if err or status != 200 or not isinstance(data, dict):
-        if cached:
-            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        if isinstance(cached, dict):
+            return {"candles": list(cached.get("candles", [])), "stale": True, "error": None}
         return {"candles": [], "stale": False, "error": err or f"HTTP {status}"}
 
     raw_list = (((data.get("data") or {}).get("attributes") or {}).get("ohlcv_list"))
     if not isinstance(raw_list, list):
-        if cached:
-            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        if isinstance(cached, dict):
+            return {"candles": list(cached.get("candles", [])), "stale": True, "error": None}
         return {"candles": [], "stale": False, "error": "no candles"}
 
     parsed = []
@@ -265,15 +291,16 @@ def fetch_ohlcv(mint="", pool=""):
         seen_ts.add(ts)
         parsed.append([ts, op, hi, lo, cl, vol])
     if not parsed:
-        if cached:
-            return {"candles": list(cached["candles"]), "stale": True, "error": None}
+        if isinstance(cached, dict):
+            return {"candles": list(cached.get("candles", [])), "stale": True, "error": None}
         return {"candles": [], "stale": False, "error": "no candles"}
 
     parsed.sort(key=lambda c: c[0])
     with _OHLCV_LOCK:
-        _OHLCV_CACHE[pool] = {"ts": time.time(), "candles": parsed}
+        _OHLCV_CACHE[cache_key] = {"ts": time.time(), "candles": parsed}
+        if before is None and (timeframe, aggregate, limit) == ("minute", 1, 100):
+            _OHLCV_CACHE[pool] = {"ts": time.time(), "candles": parsed}
     return {"candles": parsed, "stale": False, "error": None}
-
 
 def get_ohlcv(*args, **kwargs):
     return fetch_ohlcv(*args, **kwargs)
@@ -431,9 +458,14 @@ def ts_label(ts):
         return ""
 
 
-def paper_row(r):
-    return dict(ts=num(r.get("ts")), time=ts_label(r.get("ts")),
+def paper_row(r, trade_id=None):
+    return dict(trade_id=trade_id if trade_id is not None else (r.get("trade_id") or None),
+                ts=num(r.get("ts")), time=ts_label(r.get("ts")),
                 arm=r.get("arm", ""), name=r.get("name", ""),
+                mint=r.get("mint", ""), pool=r.get("pool", ""),
+                entry_ts=num(r.get("entry_ts")), exit_ts=num(r.get("ts")),
+                entry_price=num(r.get("entry_price")), exit_price=num(r.get("exit_price")),
+                qty=num(r.get("qty")), usd=num(r.get("usd")),
                 pnl_pct=num(r.get("pnl_pct")), pnl_usd=num(r.get("pnl_usd")),
                 reason=r.get("reason", ""), hold_min=num(r.get("hold_min")))
 
@@ -480,7 +512,12 @@ def snapshot():
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
 
-    paper = [paper_row(r) for r in read_csv(TRADES_FILE) if r.get("arm")]
+    paper = []
+    for _idx, _r in enumerate(read_csv(TRADES_FILE)):
+        if not _r.get("arm"):
+            continue
+        _row = paper_row(_r, trade_id=(_r.get("trade_id") or (_idx + 1)))
+        paper.append(_row)
     live = [live_row(r) for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")]
     paper.sort(key=lambda trade: trade["ts"], reverse=True)
     live.sort(key=lambda trade: trade["ts"], reverse=True)
@@ -1194,13 +1231,15 @@ def _trade_history_payload(filters=None, **kwargs):
         if outcome == "loss" and not (float(r.get("pnl_pct") or 0) <= 0):
             continue
         out.append({
-            "trade_id": idx + 1,
+            "trade_id": r.get("trade_id") or (idx + 1),
             "position_id": f"{r.get('pool')}|{r.get('arm')}" if r.get("pool") else None,
-            "entry_time": None,
+            "entry_time": r.get("entry_ts"),
             "exit_time": r.get("ts"),
-            "entry_price": None,
-            "exit_price": None,
-            "quantity": None,
+            "entry_price": r.get("entry_price"),
+            "exit_price": r.get("exit_price"),
+            "quantity": r.get("qty"),
+            "size_usd": r.get("usd"),
+            "pool": r.get("pool"),
             "fees": None,
             "realized_pnl": r.get("pnl_usd"),
             "realized_pnl_pct": r.get("pnl_pct"),
@@ -1235,6 +1274,167 @@ def _trade_history_payload(filters=None, **kwargs):
         },
     }
 
+
+def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None, before=None, mint=None, ts=None, **kwargs):
+    """Read-only chart payload for a closed paper/LIVE trade."""
+    if isinstance(trade_id, dict):
+        kwargs = {**trade_id, **kwargs}
+        trade_id = kwargs.pop("trade_id", None)
+    mode = str(kwargs.get("mode", mode) or mode or "paper").lower()
+    source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
+    rows = read_csv(source_file)
+    selected = None
+    # Resolve by durable trade_id first.
+    if trade_id is not None:
+        tid_str = str(trade_id).strip()
+        for i, r in enumerate(rows):
+            if str(r.get("trade_id") or "").strip() == tid_str and tid_str != "":
+                selected = i
+                break
+        # Legacy fallback: old CSV rows without trade_id may be addressed by 1-based row number.
+        if selected is None:
+            try:
+                ti = int(trade_id)
+            except (TypeError, ValueError):
+                ti = None
+            if ti is not None:
+                for i, r in enumerate(rows):
+                    if str(r.get("trade_id") or "").strip() == "" and (i + 1) == ti:
+                        selected = i
+                        break
+    # Resolve by mint + exit ts.
+    if selected is None and (mint or ts is not None):
+        for i, r in enumerate(rows):
+            if mint and str(r.get("mint") or "") != str(mint):
+                continue
+            if ts is not None and str(r.get("ts") or "") != str(ts):
+                continue
+            selected = i
+            break
+    # Resolve by mint only (latest).
+    if selected is None and mint:
+        for i in range(len(rows) - 1, -1, -1):
+            if str(rows[i].get("mint") or "") == str(mint):
+                selected = i
+                break
+    if selected is None:
+        return {"available": False, "msg": "brak transakcji", "mode": mode}
+
+    r = rows[selected]
+    tid = r.get("trade_id") or (selected + 1)
+    def _ts(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    def _num(v):
+        try:
+            x = float(v)
+            return x if x == x and abs(x) != float("inf") else None
+        except (TypeError, ValueError):
+            return None
+
+    exit_ts = _ts(r.get("ts") or r.get("exit_ts") or r.get("exit_time"))
+    entry_ts = _ts(r.get("entry_ts") or r.get("entry_time") or r.get("t0"))
+    if entry_ts is None and exit_ts is not None:
+        hm = _num(r.get("hold_min"))
+        if hm is not None:
+            entry_ts = exit_ts - hm * 60.0
+    entry_price = _num(r.get("entry_price") or r.get("entry") or r.get("ref"))
+    exit_price = _num(r.get("exit_price") or r.get("exit") or r.get("price"))
+    qty = _num(r.get("qty") or r.get("quantity"))
+    size_usd = _num(r.get("usd") or r.get("size_usd"))
+    pool = r.get("pool")
+    mint_val = r.get("mint")
+    arm = r.get("arm")
+    name = r.get("name")
+    reason = r.get("reason")
+    hold_min = _num(r.get("hold_min"))
+    pnl_usd = _num(r.get("pnl_usd"))
+    pnl_pct = _num(r.get("pnl_pct"))
+
+    # Interval handling.
+    tf = str(interval or kwargs.get("interval") or kwargs.get("timeframe") or "minute").lower()
+    aliases = {"1m": "minute", "5m": "minute", "15m": "minute", "1h": "hour", "1d": "day",
+               "minute": "minute", "hour": "hour", "day": "day"}
+    timeframe = aliases.get(tf, "minute")
+    aggregate = 1
+    if tf in ("5m",):
+        aggregate = 5
+    elif tf in ("15m",):
+        aggregate = 15
+
+    # Determine fetch range to cover the whole trade.
+    if limit is None:
+        limit = kwargs.get("limit")
+    if limit is None:
+        if entry_ts is not None and exit_ts is not None:
+            dur = max(0.0, exit_ts - entry_ts)
+        else:
+            dur = 0.0
+        if timeframe == "minute":
+            bars = int(dur / 60.0) + 120
+        elif timeframe == "hour":
+            bars = int(dur / 3600.0) + 48
+        else:
+            bars = int(dur / 86400.0) + 14
+        limit = max(60, min(bars, 1000))
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 100
+    limit = max(1, min(limit, 1000))
+
+    before_ts = before
+    if before_ts is None:
+        before_ts = kwargs.get("before")
+    if before_ts is None and exit_ts is not None:
+        before_ts = int(exit_ts) + (60 if timeframe == "minute" else 3600 if timeframe == "hour" else 86400)
+
+    chart = None
+    if mint_val or pool:
+        try:
+            chart = fetch_ohlcv(mint=mint_val or "", pool=pool or "", before=before_ts,
+                                limit=limit, timeframe=timeframe, aggregate=aggregate)
+        except Exception:
+            chart = {"candles": [], "stale": True, "error": "chart unavailable"}
+
+    trade = {
+        "trade_id": tid,
+        "mode": mode,
+        "arm": arm,
+        "name": name,
+        "mint": mint_val,
+        "pool": pool,
+        "entry_time": entry_ts,
+        "exit_time": exit_ts,
+        "entry_price": entry_price,
+        "exit_price": exit_price,
+        "quantity": qty,
+        "size_usd": size_usd,
+        "realized_pnl": pnl_usd,
+        "realized_pnl_pct": pnl_pct,
+        "reason": reason,
+        "hold_min": hold_min,
+    }
+
+    return {
+        "available": True,
+        "mode": mode,
+        "trade_id": tid,
+        "trade": trade,
+        "identity": {"mint": mint_val, "pool": pool, "arm": arm, "name": name},
+        "chart": chart,
+        "interval": timeframe,
+        "entry_marker": {"price": entry_price, "ts": entry_ts},
+        "exit_marker": {"price": exit_price, "ts": exit_ts, "reason": reason},
+        "details": trade,
+    }
+
+# Backwards-friendly aliases.
+_trade_history_chart_payload = _trade_chart_payload
+_closed_trade_chart_payload = _trade_chart_payload
+_history_chart_payload = _trade_chart_payload
 
 def _strategy_intelligence_payload() -> dict:
     """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
@@ -1645,7 +1845,26 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             mint = (qs.get("mint") or [""])[0]
             pool = (qs.get("pool") or [""])[0]
-            self._json(fetch_ohlcv(mint=mint, pool=pool))
+            before_raw = (qs.get("before_timestamp") or qs.get("before") or [None])[0]
+            before = None
+            if before_raw not in (None, ""):
+                try:
+                    before = int(float(before_raw))
+                except (TypeError, ValueError):
+                    before = None
+            limit_raw = (qs.get("limit") or [None])[0]
+            try:
+                limit = int(limit_raw) if limit_raw not in (None, "") else 100
+            except (TypeError, ValueError):
+                limit = 100
+            timeframe = (qs.get("interval") or qs.get("timeframe") or ["minute"])[0]
+            agg_raw = (qs.get("aggregate") or ["1"])[0]
+            try:
+                aggregate = int(agg_raw)
+            except (TypeError, ValueError):
+                aggregate = 1
+            self._json(fetch_ohlcv(mint=mint, pool=pool, before=before, limit=limit,
+                                   timeframe=timeframe, aggregate=aggregate))
         elif route == "/api/scanner":
             qs = parse_qs(urlparse(self.path).query)
             limit_raw = (qs.get("limit") or ["50"])[0]
@@ -1725,6 +1944,49 @@ class Handler(BaseHTTPRequestHandler):
                 "mode": (qs.get("mode") or ["paper"])[0],
             }
             self._json(_trade_history_payload(filters))
+        elif route in ("/api/trade-chart", "/api/trade_chart", "/api/trades/chart",
+                      "/api/trade-history/chart", "/api/trade_history/chart"):
+            qs = parse_qs(urlparse(self.path).query)
+            trade_id = (qs.get("trade_id") or qs.get("id") or qs.get("trade") or [None])[0]
+            mode = (qs.get("mode") or ["paper"])[0]
+            interval = (qs.get("interval") or qs.get("timeframe") or [None])[0]
+            limit_raw = (qs.get("limit") or [None])[0]
+            try:
+                limit = int(limit_raw) if limit_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                limit = None
+            mint = (qs.get("mint") or qs.get("token") or [None])[0]
+            ts = (qs.get("ts") or qs.get("exit_ts") or qs.get("exit_time") or [None])[0]
+            before_raw = (qs.get("before_timestamp") or qs.get("before") or [None])[0]
+            before = None
+            if before_raw not in (None, ""):
+                try:
+                    before = int(float(before_raw))
+                except (TypeError, ValueError):
+                    before = None
+            self._json(_trade_chart_payload(trade_id=trade_id, mode=mode, interval=interval,
+                                            limit=limit, before=before, mint=mint, ts=ts))
+        elif route.startswith("/api/trades/") and route.endswith("/chart"):
+            qs = parse_qs(urlparse(self.path).query)
+            part = route[len("/api/trades/"):-len("/chart")].strip("/")
+            part = unquote(part).strip()
+            mode = (qs.get("mode") or ["paper"])[0]
+            interval = (qs.get("interval") or qs.get("timeframe") or [None])[0]
+            self._json(_trade_chart_payload(trade_id=part or None, mode=mode, interval=interval,
+                                            mint=(qs.get("mint") or [None])[0],
+                                            ts=(qs.get("ts") or [None])[0]))
+        elif route.startswith("/api/trade-history/") and route.endswith("/chart"):
+            qs = parse_qs(urlparse(self.path).query)
+            part = route[len("/api/trade-history/"):-len("/chart")].strip("/")
+            part = unquote(part).strip()
+            self._json(_trade_chart_payload(trade_id=part or None, mode=(qs.get("mode") or ["paper"])[0],
+                                            interval=(qs.get("interval") or [None])[0]))
+        elif route.startswith("/api/trade_history/") and route.endswith("/chart"):
+            qs = parse_qs(urlparse(self.path).query)
+            part = route[len("/api/trade_history/"):-len("/chart")].strip("/")
+            part = unquote(part).strip()
+            self._json(_trade_chart_payload(trade_id=part or None, mode=(qs.get("mode") or ["paper"])[0],
+                                            interval=(qs.get("interval") or [None])[0]))
         else:
             self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
 
@@ -1869,6 +2131,7 @@ HTML = r"""<!doctype html>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
 [hidden]{display:none !important}
+tr.paper-row.selected{background:var(--active)}
 body{margin:0;background:var(--bg);color:var(--txt);
      font:12px/1.4 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
      display:grid;grid-template-columns:56px 1fr;grid-template-rows:44px 1fr;min-height:100vh}
@@ -2230,9 +2493,19 @@ textarea:focus{outline:none;border-color:var(--accent)}
   <section class="span2" id="position_chart_card" style="margin-top:12px">
     <h2>Wykres pozycji (PAPER)</h2>
     <div class="pad">
-      <div id="position_chart_status" class="hint">Kliknij wiersz w Otwarte pozycje.</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+        <div id="position_chart_status" class="hint" style="flex:1">Kliknij wiersz w Otwarte pozycje lub Ostatnie transakcje (papier).</div>
+        <select id="chart_interval" style="background:#0b0d12;color:#e6e9ef;border:1px solid var(--line);border-radius:6px;padding:4px">
+          <option value="minute">1m</option>
+          <option value="5m">5m</option>
+          <option value="15m">15m</option>
+          <option value="hour">1h</option>
+          <option value="day">1d</option>
+        </select>
+      </div>
       <svg id="position_chart" viewBox="0 0 800 220" preserveAspectRatio="none"
            style="width:100%;height:220px;background:#0b0d12;border:1px solid var(--line);border-radius:8px"></svg>
+      <div id="position_chart_details" class="hint" style="margin-top:6px"></div>
     </div>
   </section>
 </main>
@@ -2696,15 +2969,23 @@ function render(s) {
   });
 
   const paperTrades = sortedTrades(s.paper.trades, 'paper');
-  setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr>
+  setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr class="paper-row" data-trade-id="${esc(t.trade_id ?? '')}" data-mint="${esc(t.mint || '')}" data-pool="${esc(t.pool || '')}" data-entry-ts="${t.entry_ts ?? ''}" data-exit-ts="${t.exit_ts ?? t.ts ?? ''}" data-entry="${t.entry_price ?? ''}" data-exit="${t.exit_price ?? ''}" data-name="${esc(t.name || '')}" data-arm="${esc(t.arm || '')}" data-reason="${esc(t.reason || '')}" data-hold="${t.hold_min ?? ''}" style="cursor:pointer">
     <td>${esc(t.time)}</td>
     <td><span class="b p">${esc(t.arm)}</span></td>
     <td>${esc(t.name)}</td>
     <td class="num ${cls(t.pnl_pct)}">${pct(t.pnl_pct)}</td>
     <td class="num ${cls(t.pnl_usd)}">${t.pnl_usd >= 0 ? '+' : ''}${nstr(t.pnl_usd, 2)}$</td>
     <td>${reasonBadge(t.reason)}</td>
-    <td class="num">${t.hold_min.toFixed(0)} min</td>
+    <td class="num">${(t.hold_min === null || t.hold_min === undefined || isNaN(t.hold_min)) ? "-" : Number(t.hold_min).toFixed(0) + " min"}</td>
   </tr>`).join('') : empty(7, 'brak zamkniętych transakcji'));
+
+  document.querySelectorAll('#paper .paper-row').forEach(row => {
+    row.onclick = () => {
+      document.querySelectorAll('#paper .paper-row').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+      loadTradeChart(row.dataset.tradeId, $('chart_interval') ? $('chart_interval').value : 'minute');
+    };
+  });
 
   const liveTrades = sortedTrades(s.live.trades, 'live');
   setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
@@ -2988,6 +3269,8 @@ const scReload = $('sc_reload');
 if (scReload) scReload.onclick = () => loadScanner(true);
 const scMore = $('sc_more');
 if (scMore) scMore.onclick = () => loadScanner(false);
+const chartIv = $('chart_interval');
+if (chartIv) chartIv.addEventListener('change', () => { if (currentTradeChartId) loadTradeChart(currentTradeChartId, chartIv.value); });
 const scQ = $('sc_q');
 if (scQ) scQ.addEventListener('change', () => { scannerQ = scQ.value.trim(); loadScanner(true); });
 
@@ -3101,6 +3384,176 @@ function renderPositionChart(svg, candles, entry, last, name) {
     t.setAttribute('x', x + 6); t.setAttribute('y', y + 4);
     t.setAttribute('fill', '#e6e9ef'); t.setAttribute('font-size', '10');
     t.textContent = 'last ' + last.toPrecision(4);
+    svg.appendChild(t);
+  }
+}
+
+let currentTradeChartId = null;
+async function loadTradeChart(tradeId, interval) {
+  if (!tradeId) return;
+  currentTradeChartId = tradeId;
+  const iv = interval || ($('chart_interval') ? $('chart_interval').value : 'minute');
+  const status = $('position_chart_status');
+  const svg = $('position_chart');
+  const details = $('position_chart_details');
+  if (!svg) return;
+  status.textContent = 'Ladowanie wykresu transakcji...';
+  status.className = 'hint';
+  svg.innerHTML = '';
+  if (details) details.textContent = '';
+  const params = new URLSearchParams();
+  params.set('trade_id', tradeId);
+  params.set('mode', 'paper');
+  params.set('interval', iv);
+  try {
+    const r = await fetch('/api/trade-chart?' + params.toString(), {cache: 'no-store'});
+    const j = await r.json();
+    if (!j || j.available === false || (j.chart && j.chart.error)) {
+      const err = (j && j.chart && j.chart.error) ? j.chart.error : (j && j.msg ? j.msg : 'blad');
+      status.textContent = 'Wykres niedostepny: ' + err;
+      status.className = 'hint neg';
+      svg.innerHTML = '<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>';
+      return;
+    }
+    const candles = (j.chart && j.chart.candles) ? j.chart.candles : [];
+    if (!candles.length) {
+      status.textContent = 'Wykres niedostepny: brak swiec.';
+      status.className = 'hint neg';
+      svg.innerHTML = '<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>';
+      if (details) details.textContent = 'Brak danych historycznych dla tego zakresu.';
+      return;
+    }
+    renderTradeChart(svg, candles, j);
+    const t = j.trade || {};
+    status.textContent = (t.name || '') + ' - ' + candles.length + ' swiec' + (j.chart.stale ? ' (stale)' : '');
+    status.className = 'hint ' + (j.chart.stale ? 'dim' : 'pos');
+    if (details) {
+      const parts = [];
+      if (t.arm) parts.push('strategia: ' + t.arm);
+      if (t.entry_time) parts.push('wejscie: ' + new Date(t.entry_time * 1000).toLocaleString());
+      if (t.exit_time) parts.push('wyjscie: ' + new Date(t.exit_time * 1000).toLocaleString());
+      if (t.entry_price != null) parts.push('cena wejscia: ' + Number(t.entry_price).toPrecision(4));
+      if (t.exit_price != null) parts.push('cena wyjscia: ' + Number(t.exit_price).toPrecision(4));
+      if (t.quantity != null) parts.push('ilosc: ' + Number(t.quantity).toPrecision(4));
+      if (t.size_usd != null) parts.push('USD: ' + Number(t.size_usd).toFixed(2));
+      if (t.realized_pnl != null) parts.push('PnL: ' + Number(t.realized_pnl).toFixed(4) + ' USD (' + Number(t.realized_pnl_pct).toFixed(2) + '%)');
+      if (t.reason) parts.push('powod: ' + t.reason);
+      if (t.hold_min != null) parts.push('czas: ' + Number(t.hold_min).toFixed(0) + ' min');
+      details.textContent = parts.join(' | ');
+    }
+  } catch (e) {
+    status.textContent = 'Wykres niedostepny: brak polaczenia.';
+    status.className = 'hint neg';
+    svg.innerHTML = '<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>';
+  }
+}
+
+function renderTradeChart(svg, candles, payload) {
+  const w = Math.max(320, svg.clientWidth || 800);
+  const h = 220;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.innerHTML = '';
+  const margin = {left: 8, right: 8, top: 12, bottom: 18};
+  const plotW = w - margin.left - margin.right;
+  const plotH = h - margin.top - margin.bottom;
+  const trade = payload.trade || {};
+  const entryPrice = Number(trade.entry_price || payload.entry_marker && payload.entry_marker.price || 0);
+  const exitPrice = Number(trade.exit_price || payload.exit_marker && payload.exit_marker.price || 0);
+  const entryTs = Number(trade.entry_time || (payload.entry_marker && payload.entry_marker.ts) || 0);
+  const exitTs = Number(trade.exit_time || (payload.exit_marker && payload.exit_marker.ts) || 0);
+
+  const times = candles.map(c => c[0]);
+  let tMin = times.length ? times[0] : entryTs;
+  let tMax = times.length ? times[times.length-1] : exitTs;
+  if (entryTs > 0) { tMin = Math.min(tMin, entryTs); tMax = Math.max(tMax, entryTs); }
+  if (exitTs > 0) { tMin = Math.min(tMin, exitTs); tMax = Math.max(tMax, exitTs); }
+
+  const lows = candles.map(c => c[3]);
+  const highs = candles.map(c => c[2]);
+  let minP = lows.length ? Math.min(...lows) : entryPrice;
+  let maxP = highs.length ? Math.max(...highs) : entryPrice;
+  if (entryPrice > 0) { minP = Math.min(minP, entryPrice); maxP = Math.max(maxP, entryPrice); }
+  if (exitPrice > 0) { minP = Math.min(minP, exitPrice); maxP = Math.max(maxP, exitPrice); }
+  const pad = (maxP - minP) * 0.08 || Math.max(Math.abs(maxP) * 0.01, 1e-12);
+  minP -= pad; maxP += pad;
+
+  const xFor = (t) => tMax === tMin ? margin.left + plotW / 2 : margin.left + (t - tMin) / (tMax - tMin) * plotW;
+  const yFor = (p) => margin.top + (maxP - p) / (maxP - minP) * plotH;
+
+  if (entryPrice > 0) {
+    const y = yFor(entryPrice);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', margin.left); line.setAttribute('x2', w - margin.right);
+    line.setAttribute('y1', y); line.setAttribute('y2', y);
+    line.setAttribute('stroke', '#5b8cff'); line.setAttribute('stroke-dasharray', '4 4');
+    svg.appendChild(line);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', margin.left + 2); t.setAttribute('y', y - 3);
+    t.setAttribute('fill', '#93b4ff'); t.setAttribute('font-size', '10');
+    t.textContent = 'BUY ' + entryPrice.toPrecision(4);
+    svg.appendChild(t);
+  }
+  if (exitPrice > 0) {
+    const y = yFor(exitPrice);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', margin.left); line.setAttribute('x2', w - margin.right);
+    line.setAttribute('y1', y); line.setAttribute('y2', y);
+    line.setAttribute('stroke', '#f59e0b'); line.setAttribute('stroke-dasharray', '4 4');
+    svg.appendChild(line);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', margin.left + 2); t.setAttribute('y', y + 12);
+    t.setAttribute('fill', '#fbbf24'); t.setAttribute('font-size', '10');
+    t.textContent = 'SELL ' + exitPrice.toPrecision(4);
+    svg.appendChild(t);
+  }
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const t = c[0], o = c[1], h = c[2], l = c[3], cl = c[4];
+    const x = xFor(t);
+    const nextT = i + 1 < candles.length ? candles[i + 1][0] : t + 60;
+    const halfW = Math.max(1, Math.min(6, (xFor(nextT) - x) * 0.35));
+    const wick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    wick.setAttribute('x1', x); wick.setAttribute('x2', x);
+    wick.setAttribute('y1', yFor(h)); wick.setAttribute('y2', yFor(l));
+    wick.setAttribute('stroke', cl >= o ? '#4ade80' : '#f87171');
+    svg.appendChild(wick);
+    const body = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    const top = yFor(Math.max(o, cl));
+    const bottom = yFor(Math.min(o, cl));
+    body.setAttribute('x', x - halfW);
+    body.setAttribute('y', top);
+    body.setAttribute('width', halfW * 2);
+    body.setAttribute('height', Math.max(1, bottom - top));
+    body.setAttribute('fill', cl >= o ? '#4ade80' : '#f87171');
+    body.setAttribute('opacity', '0.85');
+    svg.appendChild(body);
+  }
+
+  if (entryTs > 0) {
+    const x = xFor(entryTs);
+    const y = entryPrice > 0 ? yFor(entryPrice) : margin.top + plotH / 2;
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', 5);
+    circle.setAttribute('fill', '#5b8cff');
+    svg.appendChild(circle);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', x + 6); t.setAttribute('y', y - 6);
+    t.setAttribute('fill', '#93b4ff'); t.setAttribute('font-size', '10');
+    t.textContent = 'BUY';
+    svg.appendChild(t);
+  }
+  if (exitTs > 0) {
+    const x = xFor(exitTs);
+    const y = exitPrice > 0 ? yFor(exitPrice) : margin.top + plotH / 2;
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', 5);
+    circle.setAttribute('fill', '#f59e0b');
+    svg.appendChild(circle);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', x + 6); t.setAttribute('y', y + 14);
+    t.setAttribute('fill', '#fbbf24'); t.setAttribute('font-size', '10');
+    t.textContent = 'SELL';
     svg.appendChild(t);
   }
 }
