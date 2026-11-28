@@ -1,15 +1,48 @@
+name: ${COMPOSE_PROJECT_NAME:-cryptobot}
+
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: cryptobot
-      POSTGRES_USER: cryptobot
-      POSTGRES_PASSWORD: CHANGE_ME_BEFORE_INSTALL
+      POSTGRES_DB: ${POSTGRES_DB:-cryptobot}
+      POSTGRES_USER: ${POSTGRES_USER:-cryptobot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
     volumes:
-      - /DATA/AppData/cryptobot/postgres:/var/lib/postgresql/data
+      # Istniejący bind mount pozostaje nienaruszony: zmiana na named volume
+      # wymaga osobnej zgody i migracji danych (opis w dokumentacji deploymentu).
+      - /DATA/AppData/cryptobot/postgres-new:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cryptobot -d cryptobot"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cryptobot} -d ${POSTGRES_DB:-cryptobot}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    init: true
+    environment:
+      # Hasło pozostaje poza repozytorium; puste = brak autoryzacji w sieci projektu.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --save '' --appendonly no --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --save '' --appendonly no
+        fi
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+          else
+            redis-cli ping | grep -q PONG
+          fi
       interval: 5s
       timeout: 3s
       retries: 10
@@ -22,8 +55,18 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      LIVE_MODE: off
-      DATABASE_URL: postgresql://cryptobot:CHANGE_ME_BEFORE_INSTALL@db:5432/cryptobot
+      LIVE_MODE: "off"
+      TZ: Europe/Warsaw
+      # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
+      # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
+      DATABASE_URL: ${DATABASE_URL:-}
+      MARKET_DATA_DATABASE_URL: ${MARKET_DATA_DATABASE_URL:-}
+      # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
+      # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
+      CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      # Przyszły kontrat klienta Redis; obecny kod nie odczytuje tej zmiennej.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       DEX_STATE_FILE: /app/data/dex_state.json
       DEX_TRADES_FILE: /app/data/dex_trades.csv
       DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
@@ -32,6 +75,8 @@ services:
       DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
     volumes:
       - /DATA/AppData/cryptobot/data:/app/data
+    # Celowo brak zależności od Redis: obecny bot go nie używa, więc awaria
+    # Redis nie może blokować startu bota.
     depends_on:
       db:
         condition: service_healthy
@@ -46,20 +91,31 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      LIVE_MODE: off
-      DATABASE_URL: postgresql://cryptobot:CHANGE_ME_BEFORE_INSTALL@db:5432/cryptobot
+      LIVE_MODE: "off"
+      TZ: Europe/Warsaw
+      # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
+      # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
+      DATABASE_URL: ${DATABASE_URL:-}
+      MARKET_DATA_DATABASE_URL: ${MARKET_DATA_DATABASE_URL:-}
+      # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
+      # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
+      CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      # Przyszły kontrat klienta Redis; obecny kod nie odczytuje tej zmiennej.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       DEX_STATE_FILE: /app/data/dex_state.json
       DEX_TRADES_FILE: /app/data/dex_trades.csv
       DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
       DEX_MEMORY_STATE: /app/data/dex_memory.json
       DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
       DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
+      # 0.0.0.0 wewnątrz kontenera jest celowe; adres hosta kontroluje GUI_BIND_ADDRESS.
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
     volumes:
       - /DATA/AppData/cryptobot/data:/app/data
     ports:
-      - "8765:8765"
+      - "${GUI_BIND_ADDRESS:-127.0.0.1}:8765:8765"
     # Share the bot's process namespace so the panel detects the running bot
     # and will not start a duplicate against the same state.
     pid: "service:bot"
