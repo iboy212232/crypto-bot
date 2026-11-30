@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import live_gate
+import trade_retention
 from paper_trades import PaperTradeSchemaError, append_paper_trade, load_paper_trades
 
 try:
@@ -157,6 +158,8 @@ LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
 # Audyt decyzji LIVE (BLOCKED/WAIT/ABANDONED/NEEDS_REVIEW...). Domyślnie obok historii LIVE.
 LIVE_DECISIONS_FILE = os.getenv("DEX_LIVE_DECISIONS_FILE") or os.path.join(
     os.path.dirname(LIVE_TRADES_FILE), "dex_live_decisions.jsonl")
+# Retencja zamkniętych transakcji (dni); 0 = nie usuwaj. Dotyczy plików paper i LIVE CSV.
+TRADE_RETENTION_DAYS = trade_retention.parse_retention_days(os.getenv("TRADE_RETENTION_DAYS", "0"))
 # Minimum SOL na opłaty, poniżej którego nie próbujemy sprzedawać.
 LIVE_MIN_EXIT_SOL = float(os.getenv("LIVE_MIN_EXIT_SOL", "0.005"))
 LIVE_EXIT_RECHECK_SEC = float(os.getenv("LIVE_EXIT_RECHECK_SEC", "60"))
@@ -2611,9 +2614,16 @@ def main():
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
     next_scan = next_tick = next_report = next_live = next_copy = next_adaptive = 0.0
+    next_retention = 0.0
     while True:
         try:
             t = time.time()
+            if TRADE_RETENTION_DAYS > 0 and t >= next_retention:   # dobowa retencja CSV
+                trade_retention.prune_configured(
+                    [TRADES_FILE, LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
+                    log=lambda r: log.warning(f"[RETENCJA] {r['path']}: usunięto {r['removed']}, "
+                                              f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
+                next_retention = t + 86400.0
             if t >= next_scan:
                 eng.scan(src)
                 next_scan = t + SCAN_SEC
