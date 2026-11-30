@@ -3,9 +3,7 @@
 Testy statyczne (AST + ``inspect.signature``) i testy ``swap`` na atrapach.
 Żadnej sieci i żadnych środków.
 
-Znane naruszenia (błąd B0, naprawa w etapie L2) są wyliczone jawnie i mają testy
-``expectedFailure``. Po naprawie zestaw zgłosi "unexpected success" - wtedy
-należy usunąć wpis z KNOWN_VIOLATIONS i dekorator.
+Błąd B0 (sell_all) naprawiony: brak znanych naruszeń.
 """
 
 import ast
@@ -25,10 +23,7 @@ CALLERS = ("dex_bot.py", "live_check.py")
 RECEIVERS = {"ex", "executor", "self.executor"}
 # dex_bot nazywa ``ex`` także pulę wątków w LiveSource.
 THREAD_POOL_METHODS = {"map", "submit", "shutdown"}
-KNOWN_VIOLATIONS = {
-    ("dex_bot.py", "sell_all"): "nie wiąże się z sygnaturą",
-    ("live_check.py", "sell_all"): "argument pozycyjny trafia w slippage_bps",
-}
+KNOWN_VIOLATIONS = {}
 
 
 def executor_calls(filename):
@@ -75,17 +70,14 @@ class CallSignatureTests(unittest.TestCase):
                     found[(name, call.func.attr)] = problem
         self.assertEqual(found, KNOWN_VIOLATIONS)
 
-    @unittest.expectedFailure
     def test_b0_dex_bot_sell_matches_signature(self):
         self.assertEqual([violation(c) for c in executor_calls("dex_bot.py")
                           if c.func.attr == "sell_all"], [None])
 
-    @unittest.expectedFailure
     def test_b0_live_check_sell_does_not_pass_amount_as_slippage(self):
         self.assertEqual([violation(c) for c in executor_calls("live_check.py")
                           if c.func.attr == "sell_all"], [None])
 
-    @unittest.expectedFailure
     def test_b0_engine_sell_reaches_swap_on_the_real_class(self):
         executor = jupiter_exec.Jupiter(None)
         result = {"out_amount": 10**7, "sig": "s", "in_amount": 100}
@@ -97,13 +89,13 @@ class CallSignatureTests(unittest.TestCase):
             engine = dex_bot.Engine(persist=False, executor=executor)
             engine._live_sell({"mint": "m", "name": "t", "arm": "momentum_fast",
                                "real_qty": 100, "sol_in": 0.01}, "stop")
-        swap.assert_called_once()
+        swap.assert_called_once_with("m", jupiter_exec.SOL, 100, slippage_bps=None)
 
     def test_every_signature_used_by_callers_is_pinned(self):
         """Zmiana sygnatury w jupiter_exec musi być świadoma."""
         expected = {
             "buy_sol": "(self, mint, sol_amount, slippage_bps=None)",
-            "sell_all": "(self, mint, slippage_bps=None)",
+            "sell_all": "(self, mint, amount=None, slippage_bps=None)",
             "swap": "(self, inp, out, amount, slippage_bps=None)",
             "quote": "(self, inp, out, amount, slippage_bps=None)",
             "token_balance": "(self, mint)",

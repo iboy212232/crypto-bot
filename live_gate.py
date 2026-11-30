@@ -6,9 +6,6 @@ i przeglądu kodu.
 
 Blokada dotyczy wyłącznie kupna. Zarządzanie istniejącymi pozycjami LIVE
 (wycena, uzgadnianie, próby sprzedaży, limity strat) działa jak dotąd.
-
-UWAGA (błąd B0, nienaprawiony): ``dex_bot`` woła ``Jupiter.sell_all`` z
-niezgodną sygnaturą, więc automatyczna sprzedaż LIVE się nie powiedzie.
 """
 
 LIVE_ENTRIES_APPROVED = False

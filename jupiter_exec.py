@@ -454,9 +454,10 @@ class Jupiter:
             raise JupiterNotSent("sol_amount musi być > 0")
         return self.swap(SOL, mint, lamports, slippage_bps=slippage_bps)
 
-    def sell_all(self, mint, slippage_bps=None):
-        """Sprzedaj całe saldo tokena; brak salda = jawny błąd, nie fikcyjny fill."""
-        amount = self.token_balance(mint)
+    def sell_all(self, mint, amount=None, slippage_bps=None):
+        """Sprzedaj ``amount`` tokena (domyślnie całe saldo); brak salda = jawny błąd."""
+        if amount is None:
+            amount = self.token_balance(mint)
         if amount <= 0:
             raise JupiterNotSent(f"brak salda {mint} do sprzedaży")
         return self.swap(mint, SOL, int(amount), slippage_bps=slippage_bps)

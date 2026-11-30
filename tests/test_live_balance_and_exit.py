@@ -239,13 +239,15 @@ class SaleOutcomeTests(LiveTestCase):
         self.assertNotIn("sell_unresolved", position)
 
 
-class KnownDefectB0Tests(LiveTestCase):
-    """B0 nienaprawiony: z prawdziwą klasą Jupiter sprzedaż nie dochodzi do swapa."""
+class RealExecutorSaleTests(LiveTestCase):
+    """Regresja B0: z prawdziwą klasą Jupiter sprzedaż dochodzi do swapa dokładnie raz."""
 
-    def test_real_executor_sale_sends_nothing_and_is_not_retried(self):
+    def test_real_executor_sale_reaches_swap_once(self):
         executor = jupiter_exec.Jupiter(None)
-        for name, value in (("token_balance", 1000), ("sol_balance", 10**9),
-                            ("quote", {"out_amount": 1_000_000}), ("swap", None)):
+        values = (("token_balance", 1000), ("sol_balance", 10**9),
+                  ("quote", {"out_amount": 1_000_000}),
+                  ("swap", {"out_amount": 1_000_000, "sig": "s", "router": "r"}))
+        for name, value in values:
             patcher = patch.object(executor, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -255,10 +257,9 @@ class KnownDefectB0Tests(LiveTestCase):
         for _ in range(3):
             self.clock += 5
             engine.live_tick()
-        executor.swap.assert_not_called()
-        self.assertEqual(engine.pos[KEY]["sell_tries"], 1)
-        self.assertEqual(engine.pos[KEY]["sell_unresolved"]["status"], "needs_review")
-        self.assertEqual(engine.live_net, 0.0)
+        executor.swap.assert_called_once()
+        self.assertEqual(executor.swap.call_args.args[:2], ("mint", jupiter_exec.SOL))
+        self.assertNotIn("sell_unresolved", engine.pos.get(KEY, {}))
 
     def hold_for(self, engine):
         engine.pos[KEY] = live_position()
