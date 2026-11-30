@@ -84,14 +84,16 @@ class LiveBuySafetyTests(unittest.TestCase):
                 raise AssertionError("swap must not be submitted")
 
         engine = dex_bot.Engine(persist=False, executor=Executor())
-        engine.pos["pool|momentum_fast"] = {"sol_target": 0.01, "name": "token"}
-        with patch.object(dex_bot, "record_execution"):
-            result = engine._live_buy(
-                "pool|momentum_fast", {"mint": "mint", "name": "token"}
-            )
+        candidate = {"sol_target": 0.01, "name": "token", "real": False}
+        # Bramka L0 otwarta w teście, żeby sprawdzić dalszą ścieżkę _live_buy.
+        with patch.object(dex_bot, "record_execution") as telemetry, \
+             patch.object(dex_bot.live_gate, "LIVE_ENTRIES_APPROVED", True):
+            status, _ = engine._live_buy(candidate, {"mint": "mint", "name": "token"})
+        self.assertEqual(telemetry.call_args.args[0]["outcome"], "pre_balance_unavailable")
 
-        self.assertFalse(result)
-        self.assertFalse(engine.pos["pool|momentum_fast"].get("real"))
+        self.assertEqual(status, "WAIT")
+        self.assertFalse(candidate["real"])
+        self.assertEqual(engine.pos, {})
 
 
 if __name__ == "__main__":

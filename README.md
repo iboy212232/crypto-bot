@@ -453,6 +453,10 @@ PYTHONPATH=. python -m unittest discover -s ml/tests
 
 Testy nie są dowodem rentowności. Sprawdzają logikę i zachowanie kodu.
 
+Stały schemat `dex_trades.csv` i bezpieczna migracja starego nagłówka:
+[`docs/PAPER_TRADES_CSV_SCHEMA.md`](docs/PAPER_TRADES_CSV_SCHEMA.md)
+(`python paper_trades.py --file dex_trades.csv --dry-run`).
+
 ---
 
 ## 12. Docker / CasaOS (opcjonalnie)
@@ -466,6 +470,11 @@ docker compose logs -f bot
 docker compose logs -f webui
 docker compose down          # dane zostają w katalogach hosta
 ```
+
+Konfiguracja PostgreSQL + Redis, wymagane zmienne i runbook backup/restore:
+[`docs/DOCKER_POSTGRES_REDIS_DEPLOYMENT.md`](docs/DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
+W Dockerze panel domyślnie wiąże się z `127.0.0.1`; dostęp z LAN wymaga jawnego
+ustawienia `GUI_BIND_ADDRESS`.
 
 CasaOS: zbuduj oba obrazy i zaimportuj `casaos-compose.yml`.
 

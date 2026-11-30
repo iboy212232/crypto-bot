@@ -406,6 +406,9 @@ class LiveRiskGateTests(unittest.TestCase):
                     patch.object(engine, "_is_live_arm", return_value=True),
                     patch.object(engine, "_sol_ok", return_value=True),
                     patch.object(engine, "_live_buy") as live_buy,
+                    patch.object(engine, "_live_audit") as audit,
+                    patch.object(dex_bot.live_gate, "LIVE_ENTRIES_APPROVED", True),
+                    patch("dex_bot.ai_advisor", None),
                     patch.object(engine, "_record_ml_decision"),
                     patch("dex_bot.TRADE_USD", 10.0),
                     patch("dex_bot.MAX_POSITION_USD", 20.0),
@@ -417,8 +420,11 @@ class LiveRiskGateTests(unittest.TestCase):
                 ):
                     engine._entries("pool-1", pool())
                 live_buy.assert_not_called()
-                self.assertTrue(engine.pos)
-                self.assertFalse(any(pos["real"] for pos in engine.pos.values()))
+                # Zablokowane wejście LIVE nie tworzy pozycji PAPER.
+                self.assertEqual(engine.pos, {})
+                self.assertEqual({c.args[0] for c in audit.call_args_list}, {"BLOCKED"})
+                self.assertEqual({c.args[3] for c in audit.call_args_list},
+                                 {"risk_limit_or_halt"})
 
 
 class ChampionTests(unittest.TestCase):

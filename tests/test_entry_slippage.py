@@ -5,6 +5,12 @@ import dex_bot
 
 
 class EntrySlippageTests(unittest.TestCase):
+    def setUp(self):
+        # Lokalny profil adaptacyjny (baza) zawęża ramiona; test ma być niezależny od niego.
+        p = patch("dex_bot.PAPER_ADAPTIVE_MODE", False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_blocks_entry_when_modeled_slippage_exceeds_limit(self):
         engine = dex_bot.Engine(persist=False)
         pool = {
@@ -97,12 +103,19 @@ class EntrySlippageTests(unittest.TestCase):
             patch.object(engine, "_is_live_arm", return_value=True),
             patch.object(engine, "_sol_ok", return_value=True),
             patch.object(engine, "_live_buy") as live_buy,
+            patch.object(engine, "_live_audit") as audit,
+            patch.object(dex_bot.live_gate, "LIVE_ENTRIES_APPROVED", True),
+            patch("dex_bot.ai_advisor", None),
             patch.object(engine, "_record_ml_decision"),
         ):
             engine._entries("pool", pool)
 
         live_buy.assert_not_called()
-        self.assertTrue(engine.pos)
+        # Zablokowane wejście LIVE nie tworzy pozycji PAPER.
+        self.assertEqual(engine.pos, {})
+        self.assertTrue(audit.call_args_list)
+        self.assertTrue(all(c.args[3].startswith("pool_exposure")
+                            for c in audit.call_args_list), audit.call_args_list)
 
 
 if __name__ == "__main__":

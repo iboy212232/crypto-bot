@@ -49,6 +49,11 @@ if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy
 ENV_FILE = os.path.join(ROOT, ".env")
 
 try:
+    import paper_trades
+except Exception:  # pragma: no cover - moduł jest w repo; brak = pusta historia PAPER
+    paper_trades = None
+
+try:
     from rpc_manager import RpcManager as _RpcManager
 except Exception:  # pragma: no cover - optional
     _RpcManager = None
@@ -451,6 +456,33 @@ def read_csv(name):
     return rows
 
 
+_paper_cache = {}
+
+
+def read_paper_rows(name):
+    """Historia PAPER przez paper_trades.load_paper_trades, z cache po (mtime, size).
+
+    Zwraca listę słowników w kanonicznym schemacie; każdy ma klucz ``_ordinal``
+    (numer niepustego wiersza pliku), który służy jako id starych rekordów.
+    Wiersze niepoprawne są pomijane; ich liczba jest w ``_paper_errors``.
+    """
+    if paper_trades is None:
+        return [], []
+    p = path(name)
+    try:
+        st = os.stat(p)
+    except OSError:
+        return [], []
+    key = (p, st.st_mtime_ns, st.st_size)
+    cached = _paper_cache.get(key)
+    if cached is None:
+        res = paper_trades.load_paper_trades(p)
+        cached = ([dict(r, _ordinal=o) for r, o in zip(res.rows, res.ordinals)], res.errors)
+        _paper_cache.clear()
+        _paper_cache[key] = cached
+    return cached
+
+
 def ts_label(ts):
     try:
         return datetime.fromtimestamp(int(ts)).strftime("%m-%d %H:%M")
@@ -512,12 +544,9 @@ def snapshot():
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
 
-    paper = []
-    for _idx, _r in enumerate(read_csv(TRADES_FILE)):
-        if not _r.get("arm"):
-            continue
-        _row = paper_row(_r, trade_id=(_r.get("trade_id") or (_idx + 1)))
-        paper.append(_row)
+    paper_rows, paper_errors = read_paper_rows(TRADES_FILE)
+    paper = [paper_row(_r, trade_id=(_r.get("trade_id") or _r["_ordinal"]))
+             for _r in paper_rows]
     live = [live_row(r) for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")]
     paper.sort(key=lambda trade: trade["ts"], reverse=True)
     live.sort(key=lambda trade: trade["ts"], reverse=True)
@@ -539,6 +568,7 @@ def snapshot():
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         return_pct=round(total_pnl / demo_start * 100, 2) if demo_start else None,
+        invalid_rows=len(paper_errors),
         trades=paper,
     )
 
@@ -1208,7 +1238,10 @@ def _trade_history_payload(filters=None, **kwargs):
             return None
 
     source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
-    rows = read_csv(source_file)
+    if mode != "live":
+        rows, paper_errors = read_paper_rows(source_file)
+    else:
+        rows, paper_errors = [r for r in read_csv(source_file) if r.get("arm")], []
     out = []
     for idx, r in enumerate(rows):
         if not r.get("arm"):
@@ -1231,7 +1264,7 @@ def _trade_history_payload(filters=None, **kwargs):
         if outcome == "loss" and not (float(r.get("pnl_pct") or 0) <= 0):
             continue
         out.append({
-            "trade_id": r.get("trade_id") or (idx + 1),
+            "trade_id": r.get("trade_id") or r.get("_ordinal") or (idx + 1),
             "position_id": f"{r.get('pool')}|{r.get('arm')}" if r.get("pool") else None,
             "entry_time": r.get("entry_ts"),
             "exit_time": r.get("ts"),
@@ -1253,6 +1286,9 @@ def _trade_history_payload(filters=None, **kwargs):
             "raw": r,
         })
 
+    # Najnowsze najpierw (exit_time malejąco), dopiero potem paginacja.
+    # Sort jest stabilny, więc transakcje z tym samym czasem zachowują kolejność pliku.
+    out.sort(key=lambda t: _ts(t.get("exit_time")) or 0.0, reverse=True)
     total = len(out)
     page = out[offset:offset + limit]
     pnls = [float(r.get("pnl_usd") or 0) for r in out]
@@ -1272,6 +1308,7 @@ def _trade_history_payload(filters=None, **kwargs):
             "realized_pnl": round(total_pnl, 6),
             "win_rate": round(100 * wins / total, 1) if total else None,
         },
+        "invalid_rows": len(paper_errors),
     }
 
 
@@ -1282,7 +1319,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         trade_id = kwargs.pop("trade_id", None)
     mode = str(kwargs.get("mode", mode) or mode or "paper").lower()
     source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
-    rows = read_csv(source_file)
+    rows = read_paper_rows(source_file)[0] if mode != "live" else read_csv(source_file)
     selected = None
     # Resolve by durable trade_id first.
     if trade_id is not None:
@@ -1299,7 +1336,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
                 ti = None
             if ti is not None:
                 for i, r in enumerate(rows):
-                    if str(r.get("trade_id") or "").strip() == "" and (i + 1) == ti:
+                    if str(r.get("trade_id") or "").strip() == "" and r.get("_ordinal", i + 1) == ti:
                         selected = i
                         break
     # Resolve by mint + exit ts.

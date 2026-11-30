@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import jupiter_exec
+import live_gate
 from execution_quality import record
 from solders.hash import Hash
 from solders.keypair import Keypair
@@ -24,6 +25,8 @@ class ExecutionQualityTests(unittest.TestCase):
             self.assertEqual([row["side"] for row in rows], ["buy", "sell"])
             self.assertEqual(rows[0]["execution_ms"], 123.4)
 
+    # Test metadanych swapa: bramka L0 otwarta tylko tutaj, bez sieci.
+    @patch.object(live_gate, "LIVE_ENTRIES_APPROVED", True)
     def test_jupiter_execute_result_compares_actual_output_to_quote(self):
         kp = Keypair()
         instruction = transfer(TransferParams(
@@ -52,6 +55,8 @@ class ExecutionQualityTests(unittest.TestCase):
         self.assertEqual(result["output_delta_pct"], -5.0)
         self.assertGreaterEqual(result["execution_ms"], 0)
 
+    # Test metadanych swapa: bramka L0 otwarta tylko tutaj, bez sieci.
+    @patch.object(live_gate, "LIVE_ENTRIES_APPROVED", True)
     def test_jito_result_is_marked_as_quote_estimate_not_actual_fill(self):
         kp = Keypair()
         instruction = transfer(TransferParams(

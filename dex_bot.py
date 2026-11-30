@@ -42,6 +42,9 @@ import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import requests
 
+import live_gate
+from paper_trades import PaperTradeSchemaError, append_paper_trade, load_paper_trades
+
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -151,6 +154,12 @@ LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
 LIVE_TICK_SEC = float(os.getenv("LIVE_TICK_SEC", "5"))
 MAX_EXIT_SLIPPAGE_BPS = int(os.getenv("MAX_EXIT_SLIPPAGE_BPS", "1500"))
 LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
+# Audyt decyzji LIVE (BLOCKED/WAIT/ABANDONED/NEEDS_REVIEW...). Domyślnie obok historii LIVE.
+LIVE_DECISIONS_FILE = os.getenv("DEX_LIVE_DECISIONS_FILE") or os.path.join(
+    os.path.dirname(LIVE_TRADES_FILE), "dex_live_decisions.jsonl")
+# Minimum SOL na opłaty, poniżej którego nie próbujemy sprzedawać.
+LIVE_MIN_EXIT_SOL = float(os.getenv("LIVE_MIN_EXIT_SOL", "0.005"))
+LIVE_EXIT_RECHECK_SEC = float(os.getenv("LIVE_EXIT_RECHECK_SEC", "60"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("dexbot")
@@ -869,6 +878,11 @@ class Engine:
         self.recovery_required = False
         self.halt_reasons = set()
         self._sol_cache = None
+        # Kupna LIVE o nieustalonym wyniku. To NIE są pozycje: nie są wyceniane ani
+        # sprzedawane, blokują nowe wejścia LIVE do ręcznego rozstrzygnięcia.
+        self.live_review = {}
+        self._state_unreadable = False
+        self._live_wait_seen = {}
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_decider = CopyDecisionEngine(
             risk_authorizer=self.authorize_copy_trade,
@@ -911,6 +925,8 @@ class Engine:
             if not isinstance(s, dict) or "pos" not in s or "done" not in s:
                 raise ValueError("brak wymaganych pól stanu")
             self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
+            self.live_review = dict(s.get("live_review") or {})
+            self._mark_interrupted_live_operations()
             self.live_peak = float(s.get("live_peak", self.live_peak))
             self.day_loss = float(s.get("day_loss", self.day_loss))
             self.halted = bool(s.get("halted", self.halted))
@@ -948,18 +964,30 @@ class Engine:
             log.error(f"state load failed: {e}; recovery required")
             self.recovery_required = True
             self.halted = True
+            # Nie nadpisujemy pliku, którego nie umiemy odczytać: mogą w nim być pozycje.
+            self._state_unreadable = True
+        # Historia PAPER: każdy wiersz walidowany osobno. Błędny rekord nie
+        # przerywa odczytu i nie kasuje poprawnych wierszy wokół niego.
         try:
-            with open(TRADES_FILE, newline="", encoding="utf-8") as fh:
-                for r in csv.DictReader(fh):
-                    r["pnl_pct"], r["pnl_usd"] = float(r["pnl_pct"]), float(r["pnl_usd"])
-                    self.trades.append(r)
-        except Exception:
-            pass
+            res = load_paper_trades(TRADES_FILE)
+            for r in res.rows:
+                r = dict(r)
+                r["pnl_pct"], r["pnl_usd"] = float(r["pnl_pct"]), float(r["pnl_usd"])
+                self.trades.append(r)
+            if res.errors:
+                log.warning(f"historia PAPER: pominięto {len(res.errors)} niepoprawnych "
+                            f"wierszy z {TRADES_FILE}; pierwsze: {res.errors[:3]}")
+        except Exception as e:
+            log.error(f"historia PAPER nie została wczytana: {e}")
 
     def _save(self):
         """Zapisuje pozycje, historię i stan limitów LIVE, jeśli trwałość jest włączona."""
         if not self.persist:
-            return
+            return True
+        if self._state_unreadable:
+            log.error(f"state save skipped: {STATE_FILE} nie został odczytany i nie jest "
+                      "nadpisywany; napraw plik i uruchom bota ponownie")
+            return False
         done = sorted(self.done)
         if len(done) > 5000:                        # stan nie może rosnąć bez końca
             done = done[-5000:]
@@ -968,7 +996,8 @@ class Engine:
                    "live_peak": self.live_peak, "day_loss": self.day_loss,
                    "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
                    "day": self.day.isoformat(),
-                   "recovery_required": self.recovery_required}
+                   "recovery_required": self.recovery_required,
+                   "live_review": self.live_review}
         tmp = STATE_FILE + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -976,23 +1005,34 @@ class Engine:
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(tmp, STATE_FILE)
+            return True
         except Exception as e:
             log.error(f"state save failed: {e}")
             try:
                 os.remove(tmp)
             except OSError:
                 pass
+            return False
 
     def _write_trade(self, row):
+        """Paper: zapis wyłącznie według stałego schematu z paper_trades.
+
+        Przy niezgodnym nagłówku appender odmawia zapisu zamiast dopisywać
+        rekord pod niewłaściwe kolumny. Wtedy rekord trafia do pliku
+        `<TRADES_FILE>.unwritten.jsonl`, żeby transakcja nie przepadła, a pętla
+        bota działa dalej. Live ma własny, niezmieniony writer.
+        """
         self.trades.append(row)
         if not self.persist:
             return
-        new = not os.path.exists(TRADES_FILE)
-        with open(TRADES_FILE, "a", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=list(row))
-            if new:
-                w.writeheader()
-            w.writerow(row)
+        try:
+            append_paper_trade(TRADES_FILE, row)
+        except PaperTradeSchemaError as e:
+            log.error(f"paper: zapis odrzucony ({e}); rekord odłożony do pliku "
+                      f"{TRADES_FILE}.unwritten.jsonl - wymagana migracja")
+            with open(f"{TRADES_FILE}.unwritten.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"error": str(e), "row": row}, ensure_ascii=False,
+                                    default=str) + "\n")
 
     def _write_live(self, row):
         new = not os.path.exists(LIVE_TRADES_FILE)
@@ -1489,63 +1529,146 @@ class Engine:
             # If ACCEPT or REDUCE (REDUCE is not a final decision - position size is reduced but we proceed)
             # Actually, after reduction we accept with smaller position - the decision logic above
             # handles this: if reduced and still over limit -> REJECT; if reduced and under limit -> ACCEPT
-            real = False
+            # Decyzja LIVE (tryb live + ramię dopuszczone do LIVE) nigdy nie staje się
+            # pozycją PAPER. Pozostałe ramiona i tryby off/quote grają na papierze.
+            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
             if self.executor and LIVE_MODE != "off":
                 chk = self.executor.check_entry(p["mint"], sol_target)
                 log.info(f"[{arm}] Jupiter {p['name']}: {chk}")
                 if not chk["ok"]:
                     self.done.add(key)
+                    if live_decision:
+                        self._live_audit("BLOCKED", key, p, "jupiter_check_entry", check=str(chk))
                     continue
-                real = (LIVE_MODE == "live" and self._is_live_arm(arm)
-                        and self._live_risk_ok()
-                        and self._live_open_count() < LIVE_MAX_OPEN
-                        and not any(
-                            pos.get("real") and pos.get("pool") == pool
-                            for pos in self.pos.values()
-                        )
-                        and self._sol_ok(sol_target))
-                if real:
-                    pool_exposure_sol = sum(
-                        float(pos.get("sol_in", pos.get("sol_target", 0)))
-                        for pos in self.pos.values()
-                        if pos.get("real") and pos.get("pool") == pool
-                    )
-                    if not (pool_exposure_sol + sol_target <= MAX_POOL_EXPOSURE_SOL):
-                        log.info(
-                            f"[{arm}] BLOKADA live {p['name']}: ekspozycja puli "
-                            f"{pool_exposure_sol + sol_target:.4f} SOL > "
-                            f"limit {MAX_POOL_EXPOSURE_SOL:.4f} SOL"
-                        )
-                        real = False
-                    if real:
-                        global_exposure_sol = sum(
-                            float(pos.get("sol_in", pos.get("sol_target", 0.0)))
-                            for pos in self.pos.values()
-                            if pos.get("real")
-                        )
-                        if not (global_exposure_sol + sol_target <= MAX_GLOBAL_EXPOSURE_SOL):
-                            log.info(
-                                f"[{arm}] BLOKADA live {p['name']}: globalna ekspozycja "
-                                f"{global_exposure_sol + sol_target:.4f} SOL > "
-                                f"limit {MAX_GLOBAL_EXPOSURE_SOL:.4f} SOL"
-                            )
-                            real = False
-                if real and ai_advisor and not ai_advisor.allow(p):
-                    log.info(f"[AI] {p['name']}: weto doradcy, pomijam prawdziwe wejście [{arm}]")
-                    real = False
             entry = p["price"] * (1 + slip)
-            self.pos[key] = dict(pool=pool, arm=arm, name=p["name"], mint=p["mint"], ref=p["price"],
-                                 entry=entry, qty=usd * (1 - FEE) / entry, peak=p["price"],
-                                 t0=self.now(), liq0=p["liq"], real=False, usd=usd, risk=risk_mult,
-                                 sol_target=sol_target,
-                                 mem=dict(liq=p["liq"], age=p["age"], pc_m5=p["pc_m5"], pc_h1=p["pc_h1"]))
+            position = dict(pool=pool, arm=arm, name=p["name"], mint=p["mint"], ref=p["price"],
+                            entry=entry, qty=usd * (1 - FEE) / entry, peak=p["price"],
+                            t0=self.now(), liq0=p["liq"], real=False, usd=usd, risk=risk_mult,
+                            sol_target=sol_target,
+                            mem=dict(liq=p["liq"], age=p["age"], pc_m5=p["pc_m5"], pc_h1=p["pc_h1"]))
+            if live_decision:
+                self._live_entry(key, p, position)
+                continue
+            self.pos[key] = position
             self.done.add(key)
-            if real:
-                self._live_buy(key, p)
-            if not self.pos[key].get("real"):
-                self._record_ml_decision(self.pos[key], p)
+            self._record_ml_decision(self.pos[key], p)
             log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
                      f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
+
+    # --- wejścia LIVE
+    def _live_audit(self, status, key, p, reason, **extra):
+        """Trwały ślad decyzji LIVE: BLOCKED, WAIT, PENDING, FILLED, ABANDONED,
+        NEEDS_REVIEW, EXIT_BLOCKED, EXIT_UNBLOCKED."""
+        record = dict(ts=self.now(), status=status, key=key, arm=key.rsplit("|", 1)[-1],
+                      mint=p.get("mint"), name=p.get("name"), reason=reason, **extra)
+        level = log.error if status == "NEEDS_REVIEW" else log.warning
+        level(f"[LIVE] {status} {record['arm']} {record['name']}: {reason}")
+        if not self.persist:
+            return
+        try:
+            with open(LIVE_DECISIONS_FILE, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as e:
+            log.error(f"[LIVE] nie mogę zapisać audytu decyzji: {e}")
+
+    def _live_entry_blocker(self, pool, p, sol_target):
+        """None, gdy wolno kupować. Inaczej (status, powód): BLOCKED jest ostateczne
+        dla tej puli i ramienia, WAIT (przejściowe) będzie ocenione ponownie."""
+        if not live_gate.live_entries_allowed():
+            return "BLOCKED", "l0_gate: " + live_gate.BLOCK_REASON
+        if not self.executor:
+            return "BLOCKED", "no_executor"
+        if self._state_unreadable:
+            return "BLOCKED", "state_unreadable"
+        if not self._live_risk_ok():
+            return "BLOCKED", "risk_limit_or_halt"
+        if self.live_review:
+            return "BLOCKED", "unresolved_live_review"
+        real = [pos for pos in self.pos.values() if pos.get("real")]
+        if any(pos.get("sell_unresolved") for pos in real):
+            return "BLOCKED", "unresolved_live_sell"
+        if self._live_open_count() >= LIVE_MAX_OPEN:
+            return "WAIT", "live_max_open"
+        same_pool = [pos for pos in real if pos.get("pool") == pool]
+        if same_pool:
+            return "BLOCKED", "pool_already_live"
+        if not (sol_target <= MAX_POOL_EXPOSURE_SOL):
+            return "BLOCKED", (f"pool_exposure: {sol_target:.4f} SOL > "
+                               f"limit {MAX_POOL_EXPOSURE_SOL:.4f} SOL")
+        exposure = sum(float(pos.get("sol_in", pos.get("sol_target", 0.0))) for pos in real)
+        if not (exposure + sol_target <= MAX_GLOBAL_EXPOSURE_SOL):
+            return "WAIT", (f"global_exposure: {exposure + sol_target:.4f} SOL > "
+                            f"limit {MAX_GLOBAL_EXPOSURE_SOL:.4f} SOL")
+        if not self._sol_ok(sol_target):
+            return "WAIT", "sol_balance_insufficient_or_unreadable"
+        if ai_advisor and not ai_advisor.allow(p):
+            return "BLOCKED", "ai_veto"
+        return None
+
+    def _live_decide(self, status, key, p, reason, **extra):
+        """Zapisuje decyzję bez pozycji; WAIT raportuje raz na zmianę powodu."""
+        if status == "WAIT":
+            kind = reason.split(":", 1)[0]
+            if self._live_wait_seen.get(key) == kind:
+                return
+            self._live_wait_seen[key] = kind
+        else:
+            self.done.add(key)
+            self._live_wait_seen.pop(key, None)
+        self._live_audit(status, key, p, reason, **extra)
+
+    def _live_entry(self, key, p, position):
+        """Pozycja LIVE powstaje wyłącznie po udanym kupnie. Nigdy PAPER."""
+        blocker = self._live_entry_blocker(position["pool"], p, position["sol_target"])
+        if blocker:
+            self._live_decide(blocker[0], key, p, blocker[1])
+            return blocker[0]
+        # Zamiar trafia na dysk PRZED wysłaniem; bez tego nie kupujemy.
+        self.live_review[key] = dict(status="pending", since=self.now(), position=position,
+                                     mint=position["mint"], name=position["name"])
+        self.done.add(key)
+        if not self._save():
+            del self.live_review[key]
+            self.done.discard(key)
+            self._live_decide("WAIT", key, p, "intent_not_persisted")
+            return "WAIT"
+        self._live_audit("PENDING", key, p, "buy_intent", sol=position["sol_target"])
+        try:
+            status, detail = self._live_buy(position, p)
+        except Exception as e:  # nieznany wynik nigdy nie jest "nic się nie stało"
+            log.exception("[LIVE] nieoczekiwany błąd kupna")
+            status, detail = "NEEDS_REVIEW", {"reason": "unexpected_error",
+                                              "error_type": type(e).__name__}
+        reason = detail.pop("reason", status.lower())
+        if status == "NEEDS_REVIEW":
+            self.live_review[key].update(status="needs_review", reason=reason, **detail)
+            self._live_audit(status, key, p, reason, **detail)
+        else:
+            del self.live_review[key]
+            if status == "FILLED":
+                self.pos[key] = position
+                self._live_audit(status, key, p, reason, **detail)
+            else:
+                if status == "WAIT":
+                    self.done.discard(key)
+                self._live_decide(status, key, p, reason, **detail)
+        self._save()
+        return status
+
+    def _mark_interrupted_live_operations(self):
+        """Po restarcie: operacja przerwana w trakcie ma nieznany wynik."""
+        for key, item in self.live_review.items():
+            if item.get("status") == "pending":
+                item["status"] = "needs_review"
+                item["reason"] = "interrupted_during_buy"
+                self._live_audit("NEEDS_REVIEW", key, item, "interrupted_during_buy")
+        for key, pos in self.pos.items():
+            pending = pos.get("sell_unresolved")
+            if pending and pending.get("status") == "pending":
+                pending["status"] = "needs_review"
+                self._live_audit("NEEDS_REVIEW", key, pos, "interrupted_during_sell")
 
     def _record_ml_decision(self, pos, pool):
         """Store decision-time features without affecting entry authorization."""
@@ -1852,9 +1975,15 @@ class Engine:
                 champ, best = arm, avg
         return champ
 
-    def _live_buy(self, key, p):
-        """Kupuje raz. Po błędzie NIE ponawia (transakcja mogła dojść) - tylko sprawdza saldo."""
-        ex, pos = self.executor, self.pos[key]
+    def _live_buy(self, pos, p):
+        """Kupuje raz, bez ponawiania. Uzupełnia ``pos`` tylko po udanym kupnie.
+
+        Zwraca (status, szczegóły): FILLED, BLOCKED, WAIT (nic nie wysłano),
+        ABANDONED (potwierdzona porażka) albo NEEDS_REVIEW (wynik nieznany).
+        """
+        if not live_gate.live_entries_allowed():
+            return "BLOCKED", {"reason": "l0_gate: " + live_gate.BLOCK_REASON}
+        ex = self.executor
         amount = pos.get("sol_target", TRADE_SOL)
         try:
             before = ex.token_balance(p["mint"])      # ile tokenów było przed zakupem
@@ -1862,7 +1991,7 @@ class Engine:
             self._record_execution("buy", pos, {}, "pre_balance_unavailable",
                                    error_type=type(e).__name__)
             log.error(f"[LIVE] nie mogę sprawdzić salda przed kupnem ({p['name']}): {e}")
-            return False
+            return "WAIT", {"reason": "pre_balance_unavailable"}
         try:
             res = ex.buy_sol(p["mint"], amount)
             pos.update(real=True, real_qty=int(res["out_amount"]),
@@ -1873,33 +2002,63 @@ class Engine:
             self._record_execution("buy", pos, res, "confirmed")
             self._sol_cache = None
             log.warning(f"[LIVE] KUPNO {p['name']} za {pos['sol_in']:.4f} SOL | {res['sig']}")
-            return True
+            return "FILLED", {"reason": "confirmed", "sig": res["sig"]}
         except Exception as e:
+            outcome = getattr(e, "outcome", "unknown")
+            error = type(e).__name__
             log.error(f"[LIVE] kupno nieudane ({p['name']}): {e}")
+            if outcome in ("not_sent", "onchain_failed"):
+                self._record_execution("buy", pos, {}, outcome, error_type=error)
+                return "ABANDONED", {"reason": outcome, "error_type": error}
             time.sleep(2)
+            # Saldo to tylko wskazówka dla operatora: nie dowodzi ani porażki
+            # (spóźnione potwierdzenie), ani przynależności tokenów do tej próby.
             try:
-                bal = ex.token_balance(p["mint"])
+                delta = str(ex.token_balance(p["mint"]) - before)
             except Exception as e2:
-                self._record_execution("buy", pos, {}, "balance_check_unavailable",
-                                       error_type=type(e2).__name__)
                 log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
-                return False
-            if bal > before:                         # np. spóźnione potwierdzenie / timeout
-                pos.update(real=True, real_qty=bal - before, sol_in=amount, sol_value=amount, sol_peak=0.0,
-                           live_sig=None, live_router=None, live_fee_bps=None)
-                self._record_execution("buy", pos, {}, "recovered_by_balance",
-                                       error_type=type(e).__name__)
-                self._sol_cache = None
-                log.warning(f"[LIVE] transakcja jednak weszła, saldo {bal} (raw)")
-                return True
-            self._record_execution("buy", pos, {}, "no_balance_change",
-                                   error_type=type(e).__name__)
-            return False                             # zostaje jako pozycja papierowa
+                delta = None
+            self._record_execution("buy", pos, {}, "ambiguous", error_type=error)
+            return "NEEDS_REVIEW", {"reason": "ambiguous_buy", "error_type": error,
+                                    "token_balance_delta": delta}
+
+    def _exit_fee_ok(self, key, pos):
+        """Czy jest z czego opłacić sprzedaż. Bez SOL nie próbujemy; sprawdzamy
+        ponownie co LIVE_EXIT_RECHECK_SEC i wznawiamy po doładowaniu."""
+        blocked = pos.get("exit_blocked")
+        now = self.now()
+        if blocked and now < blocked.get("next_check", 0):
+            return False
+        try:
+            reason = (None if self.executor.sol_balance() / 1e9 >= LIVE_MIN_EXIT_SOL
+                      else "insufficient_fee_balance")
+        except Exception:
+            reason = "balance_unreadable"
+        if reason is None:
+            if pos.pop("exit_blocked", None):
+                self._live_audit("EXIT_UNBLOCKED", key, pos, "fee_balance_ok")
+            return True
+        if not blocked or blocked.get("reason") != reason:
+            self._live_audit("EXIT_BLOCKED", key, pos, reason, required_sol=LIVE_MIN_EXIT_SOL)
+        pos["exit_blocked"] = {"reason": reason, "next_check": now + LIVE_EXIT_RECHECK_SEC}
+        return False
+
+    def _sell_needs_review(self, key, pos, why, **extra):
+        state = pos.setdefault("sell_unresolved", {"since": self.now()})
+        first = state.get("status") != "needs_review" or state.get("why") != why
+        state.update(status="needs_review", why=why, **extra)
+        if first:
+            self._live_audit("NEEDS_REVIEW", key, pos, why, **extra)
 
     def _live_sell(self, pos, reason):
         """Sprzedaje i zwraca (sol_out, pnl_sol). None = sprzedaż się nie udała."""
         ex = self.executor
-        sol_before = None
+        key = f"{pos.get('pool')}|{pos.get('arm')}"
+        if pos.get("sell_unresolved"):
+            return None     # poprzednia sprzedaż ma nieznany wynik: żadnego ponawiania
+        if not self._exit_fee_ok(key, pos):
+            return None
+        sol_before, submitted = None, False
         try:
             sol_before = ex.sol_balance()
         except Exception:
@@ -1916,6 +2075,14 @@ class Engine:
             tries = int(pos.get("sell_tries", 0))
             pos["sell_tries"] = tries + 1
             slip = min(200 * 2 ** tries, MAX_EXIT_SLIPPAGE_BPS) if tries else None
+            # Zamiar na dysk PRZED wysłaniem: po awarii nie zgadujemy i nie ponawiamy.
+            pos["sell_unresolved"] = {"status": "pending", "since": self.now(),
+                                      "reason": reason, "qty": str(qty)}
+            if not self._save():
+                del pos["sell_unresolved"]
+                log.error(f"[LIVE] {pos['name']}: nie mogę zapisać zamiaru sprzedaży, nie wysyłam")
+                return None
+            submitted = True
             res = ex.sell_all(pos["mint"], qty, slippage_bps=slip)
             got = res["out_amount"] / 1e9
             pnl = got - pos.get("sol_in", TRADE_SOL)
@@ -1934,11 +2101,18 @@ class Engine:
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
                 log.error("[LIVE] limit straty osiągnięty, nowe prawdziwe wejścia wyłączone")
             pos["_live_sold"] = True
+            del pos["sell_unresolved"]
             return got, pnl
         except Exception as e:
             self._record_execution("sell", pos, {}, "ambiguous_or_failed",
                                    error_type=type(e).__name__, reason=reason)
             log.error(f"[LIVE] sprzedaż nieudana ({pos['name']}): {e}")
+            if not submitted:
+                return None
+            if getattr(e, "outcome", "unknown") in ("not_sent", "onchain_failed"):
+                pos.pop("sell_unresolved", None)     # udowodnione: można ponowić
+                self._save()
+                return None
             # Sprzedaż mogła dojść on-chain mimo błędu klienta: jeśli tokenów już
             # nie ma, rozliczamy na podstawie różnicy salda SOL zamiast pełnej straty.
             try:
@@ -1969,7 +2143,10 @@ class Engine:
                         pass
                     self._sol_cache = None
                     log.warning(f"[LIVE] sprzedaż rozliczona po saldzie {got:+.4f} SOL (błąd klienta)")
+                    pos.pop("sell_unresolved", None)
                     return got, pnl
+            self._sell_needs_review(key, pos, "ambiguous_sell", error_type=type(e).__name__)
+            self._save()
             return None
 
     @staticmethod
@@ -2005,6 +2182,10 @@ class Engine:
 
     def _live_missing(self, key, pos):
         """Tokeny zniknęły z portfela (ręczna sprzedaż / rug / błędny mint)."""
+        if pos.get("sell_unresolved"):
+            # Najpewniej zniknęły przez tę sprzedaż: straty 100% nie wolno zmyślać.
+            self._sell_needs_review(key, pos, "tokens_gone_after_unresolved_sell")
+            return
         log.error(f"[LIVE] {pos['name']}: tokeny zniknęły z portfela, zamykam jako stratę")
         sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
         # Księgujemy stratę tylko gdy pozycja nie była już rozliczona jako udana sprzedaż.
@@ -2026,6 +2207,12 @@ class Engine:
 
     def reconcile(self):
         """Po restarcie: dopasowuje stan do faktycznego salda portfela."""
+        for key, item in self.live_review.items():
+            log.error(f"[LIVE] do ręcznego sprawdzenia (kupno): {key} {item.get('name')} "
+                      f"- {item.get('reason')}")
+        for key, pos in self.pos.items():
+            if pos.get("sell_unresolved"):
+                log.error(f"[LIVE] do ręcznego sprawdzenia (sprzedaż): {key} {pos.get('name')}")
         if LIVE_MODE != "live" or not self.executor:
             if any(p.get("real") for p in self.pos.values()):
                 log.warning("[LIVE] otwarte prawdziwe pozycje, ale LIVE_MODE != \"live\" - "
@@ -2095,7 +2282,7 @@ class Engine:
         if not reason:
             return
         if self._live_sell(pos, reason) is None:
-            return                      # sprzedaż nieudana, próbujemy w następnym ticku
+            return      # brak sprzedaży; ponowienie tylko, gdy jest bezpieczne (_live_sell)
         self._close_position(key, pos, w.get("p"), reason, held)
 
     def live_tick(self):
@@ -2383,6 +2570,25 @@ def _start_rejection_observer():
     return observer
 
 
+def _log_live_readiness(executor):
+    """Gotowość do NOWYCH wejść. Nie przerywa startu: istniejące pozycje muszą być
+    obsługiwane także przy niskim saldzie (wejścia blokuje ``Engine._sol_ok``)."""
+    try:
+        bal = executor.sol_balance() / 1e9
+    except Exception as e:
+        log.error(f"[LIVE] nie mogę odczytać salda ({e}); nowe wejścia wstrzymane do udanego "
+                  "odczytu, istniejące pozycje są obsługiwane")
+        return
+    log.warning(f"TRYB LIVE | portfel {executor.pub} | saldo {bal:.4f} SOL | "
+                f"{TRADE_SOL} SOL/pozycja | limit straty {MAX_LIVE_LOSS_SOL} SOL")
+    if bal < TRADE_SOL + LIVE_MIN_SOL:
+        log.error(f"[LIVE] za mało SOL na nowe wejścia: {bal:.4f}, potrzeba min. "
+                  f"{TRADE_SOL + LIVE_MIN_SOL:.4f}; istniejące pozycje są obsługiwane")
+    if bal < LIVE_MIN_EXIT_SOL:
+        log.error(f"[LIVE] za mało SOL na opłaty sprzedaży (< {LIVE_MIN_EXIT_SOL}); "
+                  "doładuj portfel - sprzedaże są wstrzymane")
+
+
 def main():
     """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
@@ -2392,11 +2598,10 @@ def main():
         if LIVE_MODE == "live":
             if os.getenv("LIVE_CONFIRM", "").upper() != "YES":
                 raise SystemExit("LIVE_MODE=live wymaga LIVE_CONFIRM=YES (świadoma zgoda na realne środki)")
-            bal = executor.sol_balance() / 1e9
-            log.warning(f"TRYB LIVE | portfel {executor.pub} | saldo {bal:.4f} SOL | "
-                        f"{TRADE_SOL} SOL/pozycja | limit straty {MAX_LIVE_LOSS_SOL} SOL")
-            if bal < TRADE_SOL + LIVE_MIN_SOL:
-                raise SystemExit(f"Za mało SOL: {bal:.4f}, potrzeba min. {TRADE_SOL + LIVE_MIN_SOL:.4f}")
+            _log_live_readiness(executor)
+    if LIVE_MODE == "live" and not live_gate.live_entries_allowed():
+        log.error(f"[LIVE] {live_gate.BLOCK_REASON}. Istniejące pozycje są nadal obsługiwane, "
+                  "ale automatyczna sprzedaż ma znany błąd (B0) - nadzoruj je ręcznie.")
     eng, src = Engine(executor=executor), LiveSource()
     eng.reconcile()
     _start_rejection_observer()

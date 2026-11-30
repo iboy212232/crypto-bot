@@ -41,6 +41,7 @@ try:
 except ImportError:
     pass
 
+import live_gate
 from jupiter_exec import Jupiter, JupiterError, load_keypair, SOL, ROUNDTRIP_MIN
 
 USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -196,6 +197,9 @@ def check_state(ex):
 
 def check_trade(ex, amount):
     section("7. PRAWDZIWA transakcja testowa")
+    if not live_gate.live_entries_allowed():
+        report(False, "transakcja testowa zablokowana", live_gate.BLOCK_REASON)
+        return
     if not ex.pub:
         report(False, "portfel", "brak klucza")
         return

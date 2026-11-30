@@ -7,6 +7,12 @@ import dex_bot
 
 
 class BotCaptureTests(unittest.TestCase):
+    def setUp(self):
+        # Lokalny profil adaptacyjny (baza) zawęża ramiona; test ma być niezależny od niego.
+        p = patch("dex_bot.PAPER_ADAPTIVE_MODE", False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_bot_capture_uses_feature_mapper_without_loading_training_stack(self):
         engine = dex_bot.Engine(now=lambda: 123.0, persist=False)
         position = {"arm": "momentum_fast", "mint": "mint", "name": "token"}

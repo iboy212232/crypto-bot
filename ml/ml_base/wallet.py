@@ -78,6 +78,16 @@ FINALITY_UNKNOWN = "unknown"
 
 WALLET_TABLE = "wallet_snapshots"
 WALLET_BASELINES_TABLE = "wallet_baselines"
+# Deduplikacja: ostatni stan portfela (mały rekord) i dziennik zmian bez listy tokenów.
+WALLET_STATE_TABLE = "wallet_snapshot_state"
+WALLET_CHANGES_TABLE = "wallet_snapshot_changes"
+# Pola, które mogą się zmieniać przy tej samej zawartości portfela.
+_ACTIVITY_FIELDS = ("balance_native", "balance_usd", "tx_count_24h", "latest_signature",
+                    "latest_slot", "pnl_24h_usd", "pnl_7d_usd", "pnl_24h_pct", "win_rate",
+                    "snapshot_digest")
+# Zmiana któregoś z tych pól sama w sobie trafia do dziennika zmian
+# (snapshot_digest i slot są pochodnymi i nie wystarczają).
+_LOGGED_FIELDS = tuple(f for f in _ACTIVITY_FIELDS if f != "snapshot_digest")
 
 # Known data sources
 SOURCE_WALLET = "wallet"
@@ -700,6 +710,183 @@ def wallet_for_decision(address: str, chain: str = "solana",
     return result
 
 
+def snapshot_dedupe_enabled() -> bool:
+    """``WALLET_SNAPSHOT_DEDUPE=false`` przywraca zapis pełnej migawki przy każdym odczycie."""
+    import os
+    return os.getenv("WALLET_SNAPSHOT_DEDUPE", "true").strip().lower() not in ("0", "false", "no")
+
+
+def holdings_key(holdings, data_quality=None, finality_status=None, provider=None,
+                 confidence=None, labels=None) -> str:
+    """Skrót tego, co wymaga nowej pełnej migawki: zawartość portfela i jakość danych.
+
+    Kolejność pozycji nie ma znaczenia; liczy się każdy (mint, amount, decimals).
+    """
+    items = sorted(
+        [str(h.get("mint")), str(h.get("amount")), str(h.get("decimals"))]
+        if isinstance(h, dict) else [str(h), "", ""]
+        for h in (holdings or []))
+    payload = json.dumps(
+        [items, data_quality, finality_status, provider, confidence,
+         sorted(str(x) for x in (labels or []))],
+        separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _ensure_wallet_dedupe_tables(con):
+    """Małe nowe tabele. Bez ``executescript``: nie zatwierdza transakcji wywołującego."""
+    con.execute(f"""CREATE TABLE IF NOT EXISTS {WALLET_STATE_TABLE} (
+        address TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL, content_key TEXT NOT NULL,
+        first_seen_ts REAL NOT NULL, last_seen_ts REAL NOT NULL,
+        observations INTEGER NOT NULL DEFAULT 1,
+        balance_native REAL, balance_usd REAL, tx_count_24h INTEGER,
+        latest_signature TEXT, latest_slot TEXT, pnl_24h_usd REAL, pnl_7d_usd REAL,
+        pnl_24h_pct REAL, win_rate REAL, snapshot_digest TEXT)""")
+    con.execute(f"""CREATE TABLE IF NOT EXISTS {WALLET_CHANGES_TABLE} (
+        change_id TEXT PRIMARY KEY, address TEXT NOT NULL, snapshot_id TEXT NOT NULL,
+        ts REAL NOT NULL, balance_native REAL, balance_usd REAL, tx_count_24h INTEGER,
+        latest_signature TEXT, latest_slot TEXT, pnl_24h_usd REAL, pnl_7d_usd REAL,
+        pnl_24h_pct REAL, win_rate REAL, snapshot_digest TEXT)""")
+    con.execute(f"CREATE INDEX IF NOT EXISTS idx_wsc_address_ts "
+                f"ON {WALLET_CHANGES_TABLE}(address, ts)")
+
+
+def _activity_values(data: dict) -> dict:
+    slot = data.get("latest_slot")
+    return {
+        "balance_native": _to_float(data.get("balance_native")),
+        "balance_usd": _to_float(data.get("balance_usd")),
+        "tx_count_24h": int(data.get("tx_count_24h") or 0),
+        "latest_signature": data.get("latest_signature"),
+        "latest_slot": None if slot is None else str(slot),
+        "pnl_24h_usd": _to_float(data.get("pnl_24h_usd")),
+        "pnl_7d_usd": _to_float(data.get("pnl_7d_usd")),
+        "pnl_24h_pct": _to_float(data.get("pnl_24h_pct")),
+        "win_rate": _to_float(data.get("win_rate")),
+        "snapshot_digest": data.get("snapshot_digest"),
+    }
+
+
+def _latest_usable_row(con, address, columns="*"):
+    return con.execute(
+        f"SELECT {columns} FROM {WALLET_TABLE} WHERE address=? "
+        f"AND (data_quality IS NULL OR data_quality != ?) ORDER BY ts DESC LIMIT 1",
+        (str(address), DATA_QUALITY_UNAVAILABLE),
+    ).fetchone()
+
+
+def _content_key_of_row(row) -> str:
+    """Klucz istniejącej (np. sprzed aktualizacji) migawki."""
+    row = dict(row)
+    return holdings_key(_json_list(row.get("holdings_json")), row.get("data_quality"),
+                        row.get("finality_status"), row.get("provider"),
+                        row.get("confidence"), _json_list(row.get("labels_json")))
+
+
+def _save_state(con, address, snapshot_id, key, first_seen, last_seen, observations, values):
+    columns = ("address", "snapshot_id", "content_key", "first_seen_ts", "last_seen_ts",
+               "observations", *_ACTIVITY_FIELDS)
+    updates = ", ".join(f"{c}=excluded.{c}" for c in columns[1:])
+    con.execute(
+        f"INSERT INTO {WALLET_STATE_TABLE} ({', '.join(columns)}) "
+        f"VALUES ({', '.join('?' * len(columns))}) "
+        f"ON CONFLICT(address) DO UPDATE SET {updates}",
+        (address, snapshot_id, key, first_seen, last_seen, observations,
+         *(values[f] for f in _ACTIVITY_FIELDS)))
+
+
+def _current_state(con, address: str) -> Optional[dict]:
+    """Bieżący stan portfela: ostatnio widziana zawartość i czas tego odczytu.
+
+    Zwykle to mały rekord stanu. Do dużej tabeli sięgamy tylko po wiersze nowsze
+    niż stan (dopisane np. przez starszą wersję), a pełne wyszukanie robimy
+    jedynie wtedy, gdy stanu jeszcze nie ma. ``from_row`` oznacza stan
+    odtworzony z wiersza migawki (jeszcze nieutrwalony).
+    """
+    state = con.execute(f"SELECT * FROM {WALLET_STATE_TABLE} WHERE address=?",
+                        (address,)).fetchone()
+    row = None
+    if state is not None:
+        state = dict(state)
+        # INDEXED BY: przegląd po czasie dotyka tylko nowych wierszy, a nie całej
+        # historii portfela z wielomegabajtowymi listami tokenów.
+        hint = (" INDEXED BY idx_wallet_ts"
+                if getattr(con, "backend", "sqlite") == "sqlite" else "")
+        newer = con.execute(
+            f"SELECT snapshot_id FROM {WALLET_TABLE}{hint} WHERE ts > ? AND address=? "
+            f"AND (data_quality IS NULL OR data_quality != ?) ORDER BY ts DESC LIMIT 1",
+            (state["last_seen_ts"], address, DATA_QUALITY_UNAVAILABLE)).fetchone()
+        if newer is not None:
+            row = con.execute(f"SELECT * FROM {WALLET_TABLE} WHERE snapshot_id=?",
+                              (newer[0],)).fetchone()
+        elif con.execute(f"SELECT 1 FROM {WALLET_TABLE} WHERE snapshot_id=?",
+                         (state["snapshot_id"],)).fetchone() is not None:
+            return dict(state, from_row=False)
+    if row is None:
+        row = _latest_usable_row(con, address)
+    if row is None:
+        return None
+    row = dict(row)
+    ts = float(row["ts"])
+    return dict({f: row.get(f) for f in _ACTIVITY_FIELDS}, address=address,
+                snapshot_id=row["snapshot_id"], content_key=_content_key_of_row(row),
+                first_seen_ts=ts, last_seen_ts=ts, observations=1, from_row=True)
+
+
+def _deduplicate(con, address, data, key, observed, current) -> Optional[str]:
+    """Gdy zawartość się nie zmieniła: odświeża stan i zwraca id istniejącej migawki.
+
+    Zwraca None, gdy trzeba zapisać nową pełną migawkę. Wywoływane w transakcji
+    zapisu wywołującego.
+    """
+    if current is None or current["content_key"] != key:
+        return None
+    snapshot_id = current["snapshot_id"]
+    if observed <= current["last_seen_ts"]:
+        return snapshot_id          # powtórzenie lub spóźniony odczyt: nic nie cofamy
+    values = _activity_values(data)
+    if any(values[f] != current.get(f) for f in _LOGGED_FIELDS):
+        columns = ("change_id", "address", "snapshot_id", "ts", *_ACTIVITY_FIELDS)
+        con.execute(
+            f"INSERT INTO {WALLET_CHANGES_TABLE} ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' * len(columns))})",
+            (str(uuid.uuid4()), address, snapshot_id, observed,
+             *(values[f] for f in _ACTIVITY_FIELDS)))
+    _save_state(con, address, snapshot_id, key, current["first_seen_ts"], observed,
+                int(current["observations"]) + 1, values)
+    return snapshot_id
+
+
+def _with_current_state(row: dict, state: dict) -> dict:
+    """Nakłada bieżący stan na migawkę: ``ts`` to czas ostatniego odczytu,
+    ``first_seen_ts`` to czas zapisania zawartości."""
+    row["first_seen_ts"] = row.get("ts")
+    row.update({f: state[f] for f in _ACTIVITY_FIELDS}, ts=state["last_seen_ts"])
+    return row
+
+
+def _current_snapshot(con, address: str) -> Optional[dict]:
+    if not snapshot_dedupe_enabled():
+        # Wyłączona deduplikacja: jak dawniej, z uwzględnieniem istniejącego stanu.
+        row = _latest_usable_row(con, address)
+        if row is None:
+            return None
+        row = dict(row)
+        state = con.execute(f"SELECT * FROM {WALLET_STATE_TABLE} WHERE address=?",
+                            (address,)).fetchone()
+        if state is not None:
+            state = dict(state)
+            if state["snapshot_id"] == row["snapshot_id"] and state["last_seen_ts"] >= row["ts"]:
+                return _with_current_state(row, state)
+        return dict(row, first_seen_ts=row.get("ts"))
+    state = _current_state(con, address)
+    if state is None:
+        return None
+    row = con.execute(f"SELECT * FROM {WALLET_TABLE} WHERE snapshot_id=?",
+                      (state["snapshot_id"],)).fetchone()
+    return None if row is None else _with_current_state(dict(row), state)
+
+
 # ---------------------------------------------------------------------------
 # SQLite persistence (additive)
 # ---------------------------------------------------------------------------
@@ -789,13 +976,31 @@ def _insert_wallet_snapshot(con, data: dict, snap_id: Optional[str] = None,
     signal, its snapshot and its checkpoint atomically.  A failed provider
     fetch (explicit UNAVAILABLE quality) is recorded for audit but never
     becomes a wallet baseline.
+
+    When the wallet content is unchanged no new full row is written: the small
+    per-wallet state is refreshed (and activity changes are logged), and the id
+    of the existing snapshot is returned.  The caller's transaction must be a
+    write transaction so concurrent writers cannot both insert.
     """
     address = data.get("address")
     if not address:
         raise ValueError("address is required")
     now = time.time() if now is None else float(now)
-    snap_id = snap_id or str(uuid.uuid4())
     quality = data.get("data_quality")
+    observed = float(data.get("timestamp") or now)
+    key = current = None
+    if snapshot_dedupe_enabled() and quality != DATA_QUALITY_UNAVAILABLE:
+        _ensure_wallet_dedupe_tables(con)
+        key = holdings_key(
+            data.get("holdings"), quality, data.get("finality_status"), data.get("provider"),
+            str(data.get("confidence", CONFIDENCE_UNKNOWN)), data.get("labels"))
+        current = _current_state(con, str(address))
+        existing_id = (None if snap_id
+                       else _deduplicate(con, str(address), data, key, observed, current))
+        if existing_id is not None:
+            _ensure_baseline_for(con, str(address), data, now, write_baseline)
+            return existing_id
+    snap_id = snap_id or str(uuid.uuid4())
     con.execute(
         f"""INSERT INTO {WALLET_TABLE}
            (snapshot_id, address, chain, ts, confidence, provider,
@@ -810,7 +1015,7 @@ def _insert_wallet_snapshot(con, data: dict, snap_id: Optional[str] = None,
             snap_id,
             str(address),
             str(data.get("chain", "solana")),
-            float(data.get("timestamp") or now),
+            observed,
             str(data.get("confidence", CONFIDENCE_UNKNOWN)),
             data.get("provider"),
             None if not data.get("sources") else json.dumps(list(data["sources"])),
@@ -835,8 +1040,24 @@ def _insert_wallet_snapshot(con, data: dict, snap_id: Optional[str] = None,
             data.get("latest_slot"),
         ),
     )
+    if key is not None:
+        # Spóźniona, starsza migawka trafia do historii, ale nie staje się bieżącym
+        # stanem - wtedy utrwalamy dotychczasowy (mógł być odtworzony z wiersza).
+        if current is None or observed >= current["last_seen_ts"]:
+            _save_state(con, str(address), snap_id, key, observed, observed, 1,
+                        _activity_values(data))
+        elif current["from_row"]:
+            _save_state(con, str(address), current["snapshot_id"], current["content_key"],
+                        current["first_seen_ts"], current["last_seen_ts"],
+                        current["observations"], current)
+    _ensure_baseline_for(con, str(address), data, now, write_baseline)
+    return snap_id
+
+
+def _ensure_baseline_for(con, address: str, data: dict, now: float, write_baseline: bool):
     # Always ensure the schema exists so audit queries remain valid, but only
     # create a baseline from usable data.
+    quality = data.get("data_quality")
     _ensure_wallet_baseline_table(con)
     if write_baseline and quality != DATA_QUALITY_UNAVAILABLE:
         existing = con.execute(
@@ -856,14 +1077,14 @@ def _insert_wallet_snapshot(con, data: dict, snap_id: Optional[str] = None,
                     data.get("provider"), None, now,
                 ),
             )
-    return snap_id
 
 
 def record_wallet_snapshot(intel: WalletIntel | dict,
                            db_path=DEFAULT_DB) -> str:
-    """Persist a WalletIntel snapshot.  Returns snapshot_id.
+    """Persist a WalletIntel observation.  Returns the snapshot_id holding it.
 
-    Additive only: never deletes or modifies existing rows.
+    Snapshot rows are never modified or deleted here (see
+    ``prune_wallet_snapshots``).
     """
     if isinstance(intel, WalletIntel):
         data = intel.to_dict()
@@ -874,6 +1095,16 @@ def record_wallet_snapshot(intel: WalletIntel | dict,
     con = connect(db_path)
     try:
         _ensure_wallet_table(con)
+        if snapshot_dedupe_enabled():
+            _ensure_wallet_dedupe_tables(con)
+            con.commit()
+        # Blokada zapisu przed odczytem ostatniego stanu: dwóch piszących nie
+        # zapisze tej samej zawartości dwa razy.
+        if getattr(con, "backend", "sqlite") == "sqlite":
+            con.execute("BEGIN IMMEDIATE")
+        else:  # pragma: no cover - PostgreSQL
+            con.execute("SELECT pg_advisory_xact_lock(hashtext(?))",
+                        (str(data.get("address")),))
         snap_id = _insert_wallet_snapshot(con, data)
         con.commit()
     finally:
@@ -908,15 +1139,8 @@ def latest_wallet_snapshot(address: str, db_path=DEFAULT_DB
     con = connect(db_path)
     try:
         _ensure_wallet_table(con)
-        row = con.execute(
-            f"SELECT * FROM {WALLET_TABLE} WHERE address=? "
-            f"AND (data_quality IS NULL OR data_quality != ?) "
-            f"ORDER BY ts DESC LIMIT 1",
-            (str(address), DATA_QUALITY_UNAVAILABLE),
-        ).fetchone()
-        if row is None:
-            return None
-        return dict(row)
+        _ensure_wallet_dedupe_tables(con)
+        return _current_snapshot(con, str(address))
     finally:
         con.close()
 
@@ -942,6 +1166,17 @@ def wallet_summary(db_path=DEFAULT_DB, period: Optional[float] = None) -> dict:
             f"SELECT * FROM {WALLET_TABLE}{where} ORDER BY ts DESC LIMIT 1",
             params,
         ).fetchone()
+        latest = dict(latest) if latest else None
+        # Portfel bez zmian zawartości ma nowszy stan niż najnowsza migawka.
+        _ensure_wallet_dedupe_tables(con)
+        head = con.execute(
+            f"SELECT s.address, s.last_seen_ts FROM {WALLET_STATE_TABLE} s "
+            f"ORDER BY s.last_seen_ts DESC LIMIT 1").fetchone()
+        if head is not None and (latest is None or head[1] > latest["ts"]) \
+                and (period is None or head[1] > params[0]):
+            current = _current_snapshot(con, head[0])
+            if current is not None:
+                latest = current
         return {
             "total": total,
             "by_confidence": by_confidence,
@@ -949,8 +1184,118 @@ def wallet_summary(db_path=DEFAULT_DB, period: Optional[float] = None) -> dict:
             "medium_confidence_count": by_confidence.get(CONFIDENCE_MEDIUM, 0),
             "low_confidence_count": by_confidence.get(CONFIDENCE_LOW, 0),
             "unknown_confidence_count": by_confidence.get(CONFIDENCE_UNKNOWN, 0),
-            "latest": dict(latest) if latest else None,
+            "latest": latest,
         }
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------------------
+# Retention (explicit only; nothing calls it automatically)
+# ---------------------------------------------------------------------------
+
+MIN_RETENTION_SEC = 3600.0
+
+
+def prune_wallet_snapshots(older_than_sec: float, db_path=DEFAULT_DB, apply: bool = False,
+                           keep_per_address: int = 2, keep_signal_rows: bool = True,
+                           batch_size: int = 100, max_batches: Optional[int] = None,
+                           pause_sec: float = 0.0, now: Optional[float] = None) -> dict:
+    """Delete old snapshot history.  Dry run unless ``apply`` is True.
+
+    Never deleted: baselines; per wallet the newest ``keep_per_address`` rows,
+    the newest usable row, the row referenced by the current state and the
+    first row ever; with ``keep_signal_rows`` also every row whose digest a
+    copy signal refers to.  Work is done in short transactions, so it can be
+    stopped and resumed and does not block the bot for long.  Freed pages are
+    reused by SQLite; the file does not shrink.
+    """
+    if older_than_sec < MIN_RETENTION_SEC:
+        raise ValueError(f"older_than_sec must be at least {MIN_RETENTION_SEC:.0f}")
+    if keep_per_address < 1 or batch_size < 1:
+        raise ValueError("keep_per_address and batch_size must be positive")
+    cutoff = (time.time() if now is None else float(now)) - float(older_than_sec)
+    con = connect(db_path)
+    try:
+        _ensure_wallet_table(con)
+        _ensure_wallet_dedupe_tables(con)
+        con.commit()
+        has_signals = bool(con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='copy_signals'"
+        ).fetchone()) if getattr(con, "backend", "sqlite") == "sqlite" else True
+
+        def protected_ids():
+            keep = set()
+            for (address,) in con.execute(
+                    f"SELECT DISTINCT address FROM {WALLET_TABLE}").fetchall():
+                for query, params in (
+                    (f"SELECT snapshot_id FROM {WALLET_TABLE} WHERE address=? "
+                     f"ORDER BY ts DESC LIMIT ?", (address, keep_per_address)),
+                    (f"SELECT snapshot_id FROM {WALLET_TABLE} WHERE address=? "
+                     f"ORDER BY ts ASC LIMIT 1", (address,))):
+                    keep.update(r[0] for r in con.execute(query, params).fetchall())
+                row = _latest_usable_row(con, address, "snapshot_id")
+                if row is not None:
+                    keep.add(row[0])
+            keep.update(r[0] for r in con.execute(
+                f"SELECT snapshot_id FROM {WALLET_STATE_TABLE}").fetchall())
+            if keep_signal_rows and has_signals:
+                keep.update(r[0] for r in con.execute(
+                    f"SELECT w.snapshot_id FROM {WALLET_TABLE} w "
+                    f"WHERE w.ts < ? AND w.snapshot_digest IN "
+                    f"(SELECT snapshot_digest FROM copy_signals "
+                    f"WHERE snapshot_digest IS NOT NULL)", (cutoff,)).fetchall())
+            return keep
+
+        old_ids = [r[0] for r in con.execute(
+            f"SELECT snapshot_id FROM {WALLET_TABLE} WHERE ts < ? ORDER BY ts",
+            (cutoff,)).fetchall()]
+        keep = protected_ids()
+        candidates = [i for i in old_ids if i not in keep]
+        old_changes = con.execute(
+            f"SELECT COUNT(*) FROM {WALLET_CHANGES_TABLE} WHERE ts < ?", (cutoff,)).fetchone()[0]
+        report = {"applied": bool(apply), "cutoff_ts": cutoff, "old_rows": len(old_ids),
+                  "protected_old_rows": len(old_ids) - len(candidates),
+                  "candidates": len(candidates), "old_changes": old_changes,
+                  "deleted_rows": 0, "deleted_changes": 0, "batches": 0, "complete": not apply}
+        if not apply:
+            con.rollback()
+            return report
+        con.commit()
+        sqlite_backend = getattr(con, "backend", "sqlite") == "sqlite"
+        for start in range(0, len(candidates), batch_size):
+            if max_batches is not None and report["batches"] >= max_batches:
+                return report
+            batch = candidates[start:start + batch_size]
+            if sqlite_backend:
+                con.execute("BEGIN IMMEDIATE")
+            # Ochronę sprawdzamy ponownie pod blokadą zapisu: bot mógł coś dopisać.
+            marks = ",".join("?" * len(batch))
+            still = {r[0] for r in con.execute(
+                f"SELECT snapshot_id FROM {WALLET_STATE_TABLE} "
+                f"WHERE snapshot_id IN ({marks})", batch).fetchall()}
+            if keep_signal_rows and has_signals:
+                still.update(r[0] for r in con.execute(
+                    f"SELECT snapshot_id FROM {WALLET_TABLE} WHERE snapshot_id IN ({marks}) "
+                    f"AND snapshot_digest IN (SELECT snapshot_digest FROM copy_signals "
+                    f"WHERE snapshot_digest IS NOT NULL)", batch).fetchall())
+            doomed = [i for i in batch if i not in still]
+            if doomed:
+                cur = con.execute(
+                    f"DELETE FROM {WALLET_TABLE} WHERE snapshot_id IN "
+                    f"({','.join('?' * len(doomed))}) AND ts < ?", (*doomed, cutoff))
+                report["deleted_rows"] += max(cur.rowcount, 0)
+            con.commit()
+            report["batches"] += 1
+            if pause_sec:
+                time.sleep(pause_sec)
+        if sqlite_backend:
+            con.execute("BEGIN IMMEDIATE")
+        cur = con.execute(f"DELETE FROM {WALLET_CHANGES_TABLE} WHERE ts < ?", (cutoff,))
+        report["deleted_changes"] = max(cur.rowcount, 0)
+        con.commit()
+        report["complete"] = True
+        return report
     finally:
         con.close()
 
@@ -1143,6 +1488,11 @@ __all__ = [
     "load_wallet_snapshot",
     "latest_wallet_snapshot",
     "wallet_summary",
+    "WALLET_STATE_TABLE",
+    "WALLET_CHANGES_TABLE",
+    "holdings_key",
+    "snapshot_dedupe_enabled",
+    "prune_wallet_snapshots",
     "WalletTracker",
     "WalletIntelTracker",
     "WalletTrackerAlias",

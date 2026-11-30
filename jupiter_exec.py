@@ -40,6 +40,8 @@ from solders.keypair import Keypair
 from solders.message import to_bytes_versioned
 from solders.transaction import VersionedTransaction
 
+import live_gate
+
 log = logging.getLogger("jupiter")
 
 SOL = "So11111111111111111111111111111111111111112"
@@ -71,7 +73,24 @@ JITO_TIP_ACCOUNTS = [
 
 
 class JupiterError(RuntimeError):
-    """Błąd Jupitera/RPC. Nigdy nie zawiera klucza ani podpisu."""
+    """Błąd Jupitera/RPC. Nigdy nie zawiera klucza ani podpisu.
+
+    ``outcome`` mówi, co wiadomo o transakcji. Domyślnie "unknown": mogła dojść.
+    """
+
+    outcome = "unknown"
+
+
+class JupiterNotSent(JupiterError):
+    """Błąd przed jakimkolwiek wysłaniem: transakcja na pewno nie powstała w sieci."""
+
+    outcome = "not_sent"
+
+
+class JupiterTxFailed(JupiterError):
+    """Łańcuch potwierdził (confirmed/finalized), że transakcja się nie powiodła."""
+
+    outcome = "onchain_failed"
 
 
 def load_keypair():
@@ -322,11 +341,12 @@ class Jupiter:
                 res = self._rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
                 vals = (res or {}).get("value") or []
                 st = vals[0] if vals else None
-                if st:
+                # Błąd widziany tylko jako "processed" może zniknąć z forkiem,
+                # więc rozstrzygamy dopiero po confirmed/finalized.
+                if st and st.get("confirmationStatus") in ("confirmed", "finalized"):
                     if st.get("err"):
-                        raise JupiterError(f"tx failed on-chain: {st['err']}")
-                    if st.get("confirmationStatus") in ("confirmed", "finalized"):
-                        return True
+                        raise JupiterTxFailed(f"tx failed on-chain: {st['err']}")
+                    return True
             except JupiterError:
                 raise
             except Exception:
@@ -335,26 +355,37 @@ class Jupiter:
         return False
 
     def swap(self, inp, out, amount, slippage_bps=None):
+        # Ostatnia zapora: żadne kupno (SOL na wejściu), niezależnie od wywołującego.
+        # Sprzedaż (token -> SOL) przechodzi.
+        if inp == SOL and not live_gate.live_entries_allowed():
+            raise JupiterNotSent(live_gate.BLOCK_REASON)
         if not self.kp:
-            raise JupiterError("brak portfela (tryb quote)")
+            raise JupiterNotSent("brak portfela (tryb quote)")
         started = time.perf_counter()
-        o = self.order(inp, out, amount, taker=self.pub, slippage_bps=slippage_bps)
-        tx_b64 = o.get("transaction")
-        if not tx_b64:
-            raise JupiterError(f"/order nie zbudował transakcji [{o['_router']}] "
-                               f"kod {o.get('errorCode')}: {o.get('errorMessage')}")
+        # Do tego miejsca włącznie nic nie trafia do sieci: każdy błąd to "not_sent".
         try:
-            tx = VersionedTransaction.from_bytes(base64.b64decode(tx_b64))
+            o = self.order(inp, out, amount, taker=self.pub, slippage_bps=slippage_bps)
+            tx_b64 = o.get("transaction")
+            if not tx_b64:
+                raise JupiterNotSent(f"/order nie zbudował transakcji [{o['_router']}] "
+                                     f"kod {o.get('errorCode')}: {o.get('errorMessage')}")
+            try:
+                tx = VersionedTransaction.from_bytes(base64.b64decode(tx_b64))
+            except Exception as e:
+                raise JupiterNotSent(f"nie mogę zdekodować transakcji: {e}")
+            signed = self._sign(tx)
+            signed_b64 = base64.b64encode(bytes(signed)).decode()
+        except JupiterNotSent:
+            raise
         except Exception as e:
-            raise JupiterError(f"nie mogę zdekodować transakcji: {e}")
-        signed = self._sign(tx)
-        signed_b64 = base64.b64encode(bytes(signed)).decode()
+            raise JupiterNotSent(str(e)) from e
         try:
             swap_sig = str(signed.signatures[0]) if signed.signatures else None
         except Exception:
             swap_sig = None
         rid = o.get("requestId")
 
+        jito_attempted = False
         # --- ścieżka Jito bundle (opcjonalna, szybsze lądowanie) ---
         router_low = (o.get("_router") or "").lower()
         if JITO_ENABLED and swap_sig and router_low not in ("jupiterz",):
@@ -362,6 +393,7 @@ class Jupiter:
             try:
                 bh = self.latest_blockhash()
                 tip_b64 = self._tip_tx_b64(bh)
+                jito_attempted = True
                 bundle_id = self._jito_submit([signed_b64, tip_b64])
             except Exception as e:
                 log.warning(f"[JITO] submit nieudany, fallback /execute: {e}")
@@ -382,7 +414,9 @@ class Jupiter:
 
         # --- ścieżka standardowa /execute ---
         if not rid:
-            raise JupiterError(f"/order nie zwrócił requestId [{o['_router']}]")
+            # Po nieudanym zgłoszeniu do Jito bundle mógł jednak dotrzeć.
+            error = JupiterError if jito_attempted else JupiterNotSent
+            raise error(f"/order nie zwrócił requestId [{o['_router']}]")
         # /execute ma własny bucket limitów i liczy się czas życia kwotingu -
         # nie dodajemy tu throttle, żeby nie postarzać transakcji.
         # retries=1: ponowienie po timeoucie/5xx mogłoby wysłać transakcję drugi raz.
@@ -415,16 +449,16 @@ class Jupiter:
         try:
             lamports = int(float(sol_amount) * 1e9)
         except (TypeError, ValueError):
-            raise JupiterError("sol_amount nie jest liczbą")
+            raise JupiterNotSent("sol_amount nie jest liczbą")
         if lamports <= 0:
-            raise JupiterError("sol_amount musi być > 0")
+            raise JupiterNotSent("sol_amount musi być > 0")
         return self.swap(SOL, mint, lamports, slippage_bps=slippage_bps)
 
     def sell_all(self, mint, slippage_bps=None):
         """Sprzedaj całe saldo tokena; brak salda = jawny błąd, nie fikcyjny fill."""
         amount = self.token_balance(mint)
         if amount <= 0:
-            raise JupiterError(f"brak salda {mint} do sprzedaży")
+            raise JupiterNotSent(f"brak salda {mint} do sprzedaży")
         return self.swap(mint, SOL, int(amount), slippage_bps=slippage_bps)
 
     # --- RPC (tylko odczyt)

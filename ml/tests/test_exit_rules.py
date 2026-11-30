@@ -5,6 +5,13 @@ import dex_bot
 
 
 class ExitRuleTests(unittest.TestCase):
+    def setUp(self):
+        # Bez tego zamknięcia testowe trafiają do prawdziwej pamięci strategii
+        # (dex_memory.jsonl i tabele memory_*), której używa bot.
+        patcher = patch.object(dex_bot, "memory", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def paper_position(self):
         return {
             "arm": "momentum_fast", "name": "paper-token", "mint": "mint",

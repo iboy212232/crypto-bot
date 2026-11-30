@@ -4,19 +4,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gui import app
+from paper_trades import PAPER_TRADE_FIELDS
 
 
 class TradeChartTests(unittest.TestCase):
     def _make_csv(self, rows):
+        """Fixtures always use the fixed paper contract, never rows[0].keys()."""
         d = Path(tempfile.mkdtemp())
         f = d / "trades.csv"
         import csv
         if rows:
             with open(f, "w", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+                w = csv.DictWriter(fh, fieldnames=list(PAPER_TRADE_FIELDS))
                 w.writeheader()
                 for r in rows:
-                    w.writerow(r)
+                    w.writerow({name: r.get(name, "") for name in PAPER_TRADE_FIELDS})
         return f
 
     def test_trade_chart_payload_loads_chart(self):
