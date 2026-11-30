@@ -377,6 +377,14 @@ def init_schema(conn):
             "ALTER TABLE decision_audits ADD COLUMN regime_version INTEGER",
             "ALTER TABLE decision_audits ADD COLUMN regime_snapshot_id TEXT",
             "ALTER TABLE decision_audits ADD COLUMN mode TEXT NOT NULL DEFAULT 'PAPER'",
+            # Starsze bazy powstały przed tymi kolumnami; bez nich shadow_metrics pada.
+            "ALTER TABLE shadow_predictions ADD COLUMN model_id TEXT",
+            "ALTER TABLE shadow_predictions ADD COLUMN model_version TEXT",
+            "ALTER TABLE shadow_predictions ADD COLUMN schema_version INTEGER",
+            "ALTER TABLE shadow_predictions ADD COLUMN regime TEXT",
+            "ALTER TABLE shadow_predictions ADD COLUMN uncertainty REAL",
+            "ALTER TABLE shadow_predictions ADD COLUMN probability_positive REAL",
+            "ALTER TABLE shadow_predictions ADD COLUMN prediction_timestamp REAL",
         ):
             try:
                 conn.execute(stmt)
