@@ -11,6 +11,8 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
+
 from .schema import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, SCHEMA_VERSION
 from .store import DEFAULT_DB, connect
 
@@ -63,6 +65,46 @@ def chronological_split(frame):
     return train, test
 
 
+def grouped_time_folds(frame, folds=5):
+    """Walidacja po mincie, w czasie: każdy fold testowy ma mints nieobecne w trenowaniu."""
+    import numpy as np
+
+    first_seen = frame.groupby("mint")["ts"].min().sort_values(kind="stable")
+    chunks = np.array_split(np.array(list(first_seen.index)), folds + 1)
+    for i in range(1, folds + 1):
+        train_mints = set(np.concatenate(chunks[:i]))
+        test_mints = set(chunks[i])
+        yield (frame[frame.mint.isin(train_mints)], frame[frame.mint.isin(test_mints)])
+
+
+def _fit_candidate(train_frame, feature_columns):
+    """Model dopasowany do metryki (MAE), bez cech pustych w danych treningowych."""
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import HistGradientBoostingRegressor
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder
+
+    prep = ColumnTransformer([
+        ("numeric", Pipeline([("imputer", SimpleImputer(
+            strategy="median", keep_empty_features=True))]), feature_columns),
+        ("categorical", Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("onehot", OneHotEncoder(handle_unknown="ignore"))]), CATEGORICAL_COLUMNS),
+    ])
+    model = Pipeline([("features", prep), ("model", HistGradientBoostingRegressor(
+        loss="absolute_error", max_iter=200, learning_rate=0.05, min_samples_leaf=20,
+        random_state=42))])
+    model.fit(train_frame[feature_columns + CATEGORICAL_COLUMNS],
+              train_frame["target"].astype(float))
+    return model
+
+
+def _usable_features(frame):
+    """Cechy, które mają choć jedną wartość w danych; pusta kolumna nie jest sygnałem."""
+    return [c for c in FEATURE_COLUMNS if frame[c].notna().any()]
+
+
 def train(db_path=DEFAULT_DB, output_dir=None):
     """Fit a research candidate only when data gates and baseline beat pass."""
     import numpy as np
@@ -80,55 +122,54 @@ def train(db_path=DEFAULT_DB, output_dir=None):
     if len(test_frame) < MIN_TEST_ROWS or test_mints < MIN_TEST_MINTS:
         raise ValueError("Holdout too small; collect more independent tokens.")
 
-    # Load optional training dependencies only after data gates pass.
-    from sklearn.compose import ColumnTransformer
-    from sklearn.ensemble import RandomForestRegressor
-    from sklearn.impute import SimpleImputer
     from sklearn.metrics import mean_absolute_error
-    from sklearn.pipeline import Pipeline
-    from sklearn.preprocessing import OneHotEncoder
 
-    columns = FEATURE_COLUMNS + CATEGORICAL_COLUMNS
-    x_train, y_train = train_frame[columns], train_frame["target"].astype(float)
-    x_test, y_test = test_frame[columns], test_frame["target"].astype(float)
-    numeric = Pipeline([("imputer", SimpleImputer(strategy="median", keep_empty_features=True))])
-    categorical = Pipeline([
-        ("imputer", SimpleImputer(strategy="most_frequent")),
-        ("onehot", OneHotEncoder(handle_unknown="ignore")),
-    ])
-    prep = ColumnTransformer([
-        ("numeric", numeric, FEATURE_COLUMNS),
-        ("categorical", categorical, CATEGORICAL_COLUMNS),
-    ])
-    model = Pipeline([
-        ("features", prep),
-        ("model", RandomForestRegressor(
-            n_estimators=300, min_samples_leaf=4, max_features=0.8,
-            random_state=42, n_jobs=-1,
-        )),
-    ])
-    model.fit(x_train, y_train)
-    predictions = model.predict(x_test)
-    mae = float(mean_absolute_error(y_test, predictions))
+    features = _usable_features(frame)
+    model = _fit_candidate(train_frame, features)
+    mae = float(mean_absolute_error(
+        test_frame["target"].astype(float), model.predict(test_frame[features + CATEGORICAL_COLUMNS])))
     baseline = float(mean_absolute_error(
-        y_test, np.repeat(y_train.median(), len(y_test))
-    ))
+        test_frame["target"].astype(float),
+        np.repeat(train_frame["target"].median(), len(test_frame))))
+
+    # Druga, stabilniejsza miara: walidacja po mincie w czasie (nie tylko jeden holdout).
+    gains = []
+    for fold_train, fold_test in grouped_time_folds(frame):
+        if len(fold_test) == 0 or len(fold_train) < MIN_ROWS:
+            continue
+        fold_model = _fit_candidate(fold_train, features)
+        fold_mae = mean_absolute_error(
+            fold_test["target"].astype(float),
+            fold_model.predict(fold_test[features + CATEGORICAL_COLUMNS]))
+        fold_base = mean_absolute_error(
+            fold_test["target"].astype(float),
+            np.repeat(fold_train["target"].median(), len(fold_test)))
+        gains.append(float(fold_base - fold_mae))
+    folds_won = sum(1 for g in gains if g > 0)
+    cv_mean_gain = float(np.mean(gains)) if gains else float("-inf")
+
     report = {
         "created_at": time.time(), "rows": len(frame), "unique_mints": mint_count,
         "train_rows": len(train_frame), "test_rows": len(test_frame),
         "train_mints": int(train_frame["mint"].nunique()), "test_mints": test_mints,
+        "features_used": features, "features_dropped_empty": [
+            c for c in FEATURE_COLUMNS if c not in features],
         "mae": mae, "baseline_mae": baseline,
+        "cv_folds": len(gains), "cv_folds_won": folds_won, "cv_mean_gain": cv_mean_gain,
         "candidate_only": True, "auto_deploy": False,
     }
     if not mae < baseline:
         raise ValueError("Candidate rejected: MAE did not beat baseline. " + json.dumps(report))
+    if not (gains and cv_mean_gain > 0 and folds_won * 2 > len(gains)):
+        raise ValueError("Candidate rejected: no stable edge across mint-grouped folds. "
+                         + json.dumps(report))
 
     output = Path(output_dir or DEFAULT_MODEL_DIR)
     output.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     import joblib
     joblib.dump({
-        "model": model, "features": FEATURE_COLUMNS,
+        "model": model, "features": features,
         "categorical": CATEGORICAL_COLUMNS, "schema_version": SCHEMA_VERSION,
         "report": report,
     }, output / f"candidate_{stamp}.joblib")
