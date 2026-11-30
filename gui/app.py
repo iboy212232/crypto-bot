@@ -317,7 +317,7 @@ ohlcv = fetch_ohlcv
 fetch_position_ohlcv = fetch_ohlcv
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
-TRADES_FILE = os.getenv("DEX_TRADES_FILE", "dex_trades.csv")
+# Historia PAPER jest w ledgerze (baza), nie w CSV; LIVE nadal w CSV.
 LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
 MEMORY_FILE = os.getenv("DEX_MEMORY_STATE", "dex_memory.json")
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
@@ -456,31 +456,22 @@ def read_csv(name):
     return rows
 
 
-_paper_cache = {}
+def read_paper_rows(_name=None):
+    """Historia PAPER z ledgera (tylko odczyt). Zwraca (wiersze, błędy).
 
-
-def read_paper_rows(name):
-    """Historia PAPER przez paper_trades.load_paper_trades, z cache po (mtime, size).
-
-    Zwraca listę słowników w kanonicznym schemacie; każdy ma klucz ``_ordinal``
-    (numer niepustego wiersza pliku), który służy jako id starych rekordów.
-    Wiersze niepoprawne są pomijane; ich liczba jest w ``_paper_errors``.
+    Wiersze mają ten sam kształt co dawny CSV, plus ``trade_id``. Brak ledgera
+    to pusta historia, a panel dalej działa.
     """
-    if paper_trades is None:
-        return [], []
-    p = path(name)
     try:
-        st = os.stat(p)
-    except OSError:
-        return [], []
-    key = (p, st.st_mtime_ns, st.st_size)
-    cached = _paper_cache.get(key)
-    if cached is None:
-        res = paper_trades.load_paper_trades(p)
-        cached = ([dict(r, _ordinal=o) for r, o in zip(res.rows, res.ordinals)], res.errors)
-        _paper_cache.clear()
-        _paper_cache[key] = cached
-    return cached
+        from ml.ml_base.trade_repository import SqliteTradeRepository, default_ledger_path
+        path_ = default_ledger_path()
+        if not path_.is_file():
+            return [], []
+        with SqliteTradeRepository(path_, read_only=True) as repo:
+            rows = repo.history_rows("PAPER")
+    except Exception as exc:
+        return [], [f"ledger niedostępny: {exc}"]
+    return [dict(r, _ordinal=i + 1) for i, r in enumerate(rows)], []
 
 
 def ts_label(ts):
@@ -544,7 +535,7 @@ def snapshot():
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
 
-    paper_rows, paper_errors = read_paper_rows(TRADES_FILE)
+    paper_rows, paper_errors = read_paper_rows()
     paper = [paper_row(_r, trade_id=(_r.get("trade_id") or _r["_ordinal"]))
              for _r in paper_rows]
     live = [live_row(r) for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")]
@@ -1178,7 +1169,7 @@ def _position_detail_payload(position_id=None, **kwargs):
     pool = pos.get("pool")
     trades = []
     try:
-        for r in read_csv(TRADES_FILE):
+        for r in read_paper_rows()[0]:
             if str(r.get("mint") or "") == str(mint or "") and str(r.get("arm") or "") == str(pos.get("arm") or ""):
                 trades.append(r)
     except Exception:
@@ -1237,11 +1228,10 @@ def _trade_history_payload(filters=None, **kwargs):
         except (TypeError, ValueError):
             return None
 
-    source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
     if mode != "live":
-        rows, paper_errors = read_paper_rows(source_file)
+        rows, paper_errors = read_paper_rows()
     else:
-        rows, paper_errors = [r for r in read_csv(source_file) if r.get("arm")], []
+        rows, paper_errors = [r for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")], []
     out = []
     for idx, r in enumerate(rows):
         if not r.get("arm"):
@@ -1318,8 +1308,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         kwargs = {**trade_id, **kwargs}
         trade_id = kwargs.pop("trade_id", None)
     mode = str(kwargs.get("mode", mode) or mode or "paper").lower()
-    source_file = TRADES_FILE if mode != "live" else LIVE_TRADES_FILE
-    rows = read_paper_rows(source_file)[0] if mode != "live" else read_csv(source_file)
+    rows = read_paper_rows()[0] if mode != "live" else read_csv(LIVE_TRADES_FILE)
     selected = None
     # Resolve by durable trade_id first.
     if trade_id is not None:

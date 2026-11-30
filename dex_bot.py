@@ -37,14 +37,16 @@ Uruchom:  python dex_bot.py
 # 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
 # 9. Engine - champion, report, statystyki (_arm_stats)
 # 10. Kopiowanie sygnałów (copy_tick)
-import os, json, csv, time, logging, statistics, random, threading, uuid
+import os, json, csv, time, logging, statistics, random, threading
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import live_gate
 import trade_retention
-from paper_trades import PaperTradeSchemaError, append_paper_trade, load_paper_trades
+from ml.ml_base.trade_repository import (
+    LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, default_ledger_path,
+    initialize_ledger, new_position_id)
 
 try:
     from dotenv import load_dotenv
@@ -131,7 +133,6 @@ OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzu
 MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
-TRADES_FILE = os.getenv("DEX_TRADES_FILE", "dex_trades.csv")
 
 LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
 if LIVE_MODE not in ("off", "quote", "live"):
@@ -862,6 +863,25 @@ def _record_rejection_and_schedule(**kwargs):
             log.debug(f"rejection observation not scheduled: {e}")
     return rejection_id
 
+_TRADE_LEDGERS = {}
+
+
+def open_trade_ledger():
+    """Ledger historii transakcji dla tego procesu: jedno repozytorium piszące na ścieżkę.
+
+    Tworzy plik jawnie, gdy go nie ma. Kolejne silniki w tym samym procesie dostają to
+    samo repozytorium, bo ledger dopuszcza jednego piszącego.
+    """
+    path = default_ledger_path()
+    key = str(path.resolve())
+    repo = _TRADE_LEDGERS.get(key)
+    if repo is None:
+        if not path.is_file():
+            initialize_ledger(path)
+        repo = _TRADE_LEDGERS[key] = SqliteTradeRepository(path)
+    return repo
+
+
 class Engine:
     """Serce bota: obserwuje pule, otwiera/zamyka pozycje i zapisuje wyniki.
 
@@ -872,6 +892,8 @@ class Engine:
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
         self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
+        # Historia transakcji (PAPER) żyje w ledgerze; bez zapisu (persist=False) nic nie trafia do bazy.
+        self.ledger = open_trade_ledger() if persist else None
         self.live_peak = 0.0
         self._scan_events_buffer = None
         self._scan_event_error_logged = False
@@ -969,19 +991,18 @@ class Engine:
             self.halted = True
             # Nie nadpisujemy pliku, którego nie umiemy odczytać: mogą w nim być pozycje.
             self._state_unreadable = True
-        # Historia PAPER: każdy wiersz walidowany osobno. Błędny rekord nie
-        # przerywa odczytu i nie kasuje poprawnych wierszy wokół niego.
-        try:
-            res = load_paper_trades(TRADES_FILE)
-            for r in res.rows:
-                r = dict(r)
-                r["pnl_pct"], r["pnl_usd"] = float(r["pnl_pct"]), float(r["pnl_usd"])
-                self.trades.append(r)
-            if res.errors:
-                log.warning(f"historia PAPER: pominięto {len(res.errors)} niepoprawnych "
-                            f"wierszy z {TRADES_FILE}; pierwsze: {res.errors[:3]}")
-        except Exception as e:
-            log.error(f"historia PAPER nie została wczytana: {e}")
+        # Historia PAPER z ledgera. Transakcja bez wyniku (pnl None) nie wchodzi do statystyk.
+        if self.ledger is not None:
+            try:
+                rows = self.ledger.history_rows("PAPER")
+                usable = [r for r in rows if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
+                self.trades.extend(usable)
+                if len(usable) != len(rows):
+                    log.warning(f"historia PAPER: pominięto {len(rows) - len(usable)} "
+                                "transakcji bez wyniku")
+            except LedgerError as e:
+                log.error(f"historia PAPER nie została wczytana z ledgera: {e}")
+                raise
 
     def _save(self):
         """Zapisuje pozycje, historię i stan limitów LIVE, jeśli trwałość jest włączona."""
@@ -1018,24 +1039,62 @@ class Engine:
             return False
 
     def _write_trade(self, row):
-        """Paper: zapis wyłącznie według stałego schematu z paper_trades.
+        """Paper: zamknięcie pozycji w ledgerze. Błąd zapisu idzie w górę.
 
-        Przy niezgodnym nagłówku appender odmawia zapisu zamiast dopisywać
-        rekord pod niewłaściwe kolumny. Wtedy rekord trafia do pliku
-        `<TRADES_FILE>.unwritten.jsonl`, żeby transakcja nie przepadła, a pętla
-        bota działa dalej. Live ma własny, niezmieniony writer.
+        Pozycja zostaje otwarta, a następny tick ponowi zamknięcie. Powtórne
+        zamknięcie tej samej pozycji nie tworzy drugiej transakcji. Do historii w
+        pamięci trafia dopiero po trwałym zapisie.
         """
-        self.trades.append(row)
-        if not self.persist:
+        if self.ledger is None:
+            self.trades.append(row)
             return
+        if not row.get("position_id"):
+            raise LedgerError(f"paper: brak position_id dla {row.get('name')}; nie zapisuję")
+        result = self.ledger.close_position(TradeClosed(
+            position_id=row["position_id"], exit_ts=float(row["ts"]), reason=row["reason"],
+            exit_price=row["exit_price"], pnl_usd=row["pnl_usd"], pnl_pct=row["pnl_pct"],
+            hold_min=row["hold_min"]))
+        row["trade_id"] = result.trade_id
+        self.trades.append(row)
+
+    def _ledger_open_paper(self, pos):
+        """Zakłada pozycję PAPER w ledgerze i zapisuje jej ``position_id``. False = nie udało się."""
+        if self.ledger is None:
+            return True
         try:
-            append_paper_trade(TRADES_FILE, row)
-        except PaperTradeSchemaError as e:
-            log.error(f"paper: zapis odrzucony ({e}); rekord odłożony do pliku "
-                      f"{TRADES_FILE}.unwritten.jsonl - wymagana migracja")
-            with open(f"{TRADES_FILE}.unwritten.jsonl", "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"error": str(e), "row": row}, ensure_ascii=False,
-                                    default=str) + "\n")
+            pos["position_id"] = pos.get("position_id") or new_position_id()
+            self.ledger.open_position(PositionOpen(
+                position_id=pos["position_id"], mode="PAPER", arm=pos["arm"], mint=pos["mint"],
+                entry_ts=float(pos["t0"]), pool=pos.get("pool"), name=pos.get("name"),
+                entry_price=pos.get("entry"), qty=pos.get("qty"), size_usd=pos.get("usd"),
+                decision_id=pos.get("decision_id")))
+            return True
+        except LedgerError as e:
+            log.error(f"[{pos['arm']}] nie zapisano otwarcia {pos.get('name')} w ledgerze: {e}")
+            return False
+
+    def adopt_unledgered_paper(self):
+        """Pozycje PAPER otwarte przed przełączeniem na ledger dostają wpis w ledgerze."""
+        if self.ledger is None:
+            return
+        for key, pos in list(self.pos.items()):
+            if pos.get("real") or pos.get("position_id"):
+                continue
+            if not self._ledger_open_paper(pos):
+                log.error(f"[PAPER] {pos.get('name')}: nieprzyjęta do ledgera, zostaje bez zapisu")
+            else:
+                self._save()
+
+    def prune_paper_history(self, days):
+        """Retencja historii PAPER w ledgerze: archiwum, potem kasowanie. Zwraca raport."""
+        cutoff = self.now() - days * 86400.0
+        archive_dir = os.getenv("DEX_LEDGER_ARCHIVE_DIR") or str(
+            default_ledger_path().parent / "archive")
+        report = self.ledger.prune_paper(cutoff, archive_dir, apply=True)
+        if report["applied"]:
+            log.warning(f"[RETENCJA] PAPER: usunięto {report['deleted']} transakcji starszych niż "
+                        f"{days:g} dni; archiwum: {report['archive']}")
+        return report
 
     def _write_live(self, row):
         new = not os.path.exists(LIVE_TRADES_FILE)
@@ -1476,7 +1535,7 @@ class Engine:
                 self.done.add(key)
                 self._record_buffered_scan_event(
                     p, "rejected", "PASS",
-                    f"SLIPPAGE_TOO_HIGH: modelowany poślizg {slip:.1%} > limit {MAX_ENTRY_SLIPPAGE_PCT:.1f}%",
+                    f"ZERO_SIZE: rozmiar pozycji {usd:.2f} USD <= 0",
                     arm)
                 continue
             # -----------------------------------------------------------
@@ -1555,6 +1614,11 @@ class Engine:
             self.pos[key] = position
             self.done.add(key)
             self._record_ml_decision(self.pos[key], p)
+            if not self._ledger_open_paper(self.pos[key]):
+                # Bez wpisu w ledgerze pozycja nie istnieje; wejście ponowi się w następnym cyklu.
+                del self.pos[key]
+                self.done.discard(key)
+                continue
             log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
                      f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
 
@@ -1792,7 +1856,7 @@ class Engine:
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             size_usd = pos.get("usd") or TRADE_USD
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
-            row = dict(trade_id=str(uuid.uuid4()), ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
+            row = dict(position_id=pos.get("position_id"), ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        pool=pos.get("pool"),
                        entry_ts=int(pos.get("t0") or self.now()),
                        entry_price=pos.get("entry"),
@@ -2606,6 +2670,7 @@ def main():
         log.error(f"[LIVE] {live_gate.BLOCK_REASON}. Istniejące pozycje są nadal obsługiwane, "
                   "ale automatyczna sprzedaż ma znany błąd (B0) - nadzoruj je ręcznie.")
     eng, src = Engine(executor=executor), LiveSource()
+    eng.adopt_unledgered_paper()
     eng.reconcile()
     _start_rejection_observer()
     label = {"off": "PAPER (papier)", "quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
@@ -2619,8 +2684,10 @@ def main():
         try:
             t = time.time()
             if TRADE_RETENTION_DAYS > 0 and t >= next_retention:   # dobowa retencja CSV
+                if eng.ledger is not None:
+                    eng.prune_paper_history(TRADE_RETENTION_DAYS)
                 trade_retention.prune_configured(
-                    [TRADES_FILE, LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
+                    [LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
                     log=lambda r: log.warning(f"[RETENCJA] {r['path']}: usunięto {r['removed']}, "
                                               f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
                 next_retention = t + 86400.0

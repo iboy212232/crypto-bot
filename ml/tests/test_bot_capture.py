@@ -84,6 +84,8 @@ class BotCaptureTests(unittest.TestCase):
              patch.object(dex_bot, "memory", None), \
              patch.object(dex_bot, "record_decision", return_value="decision-3") as record, \
              patch.object(dex_bot, "record_entry_audit"), \
+             patch("ml.ml_base.shadow.on_paper_decision"), \
+             patch("dex_bot.record_strategy_signal"), \
              patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 100.0):
             engine._entries("pool", pool)
         position = engine.pos["pool|momentum_fast"]
@@ -91,6 +93,8 @@ class BotCaptureTests(unittest.TestCase):
         self.assertEqual(record.call_args.args[0], "mint")
 
     def test_decision_id_is_stored_and_restored_with_position(self):
+        from tests.ledger_helpers import use_temp_ledger
+        use_temp_ledger(self)
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "state.json"
             with patch.object(dex_bot, "STATE_FILE", str(state_path)):

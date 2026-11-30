@@ -15,12 +15,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import dex_bot
+from tests.ledger_helpers import use_temp_ledger
 import paper_trades
 from paper_trades import (
     LEGACY_PAPER_TRADE_FIELDS,
     PAPER_TRADE_FIELDS,
     PaperTradeSchemaError,
     append_paper_trade,
+    load_paper_trades,
     main,
     migrate_paper_trades,
 )
@@ -120,20 +122,13 @@ class PaperWriterTests(unittest.TestCase):
         self.assertEqual(rows[0]["entry_price"], "")
         self.assertEqual(rows[0]["qty"], "")
 
-    def test_engine_write_trade_uses_canonical_appender(self):
-        engine = SimpleNamespace(persist=True, trades=[])
-        row = paper_row()
-        with patch.object(dex_bot, "append_paper_trade", return_value=str(self.path)) as appender:
-            dex_bot.Engine._write_trade(engine, row)
-        appender.assert_called_once_with(dex_bot.TRADES_FILE, row)
-        self.assertEqual(engine.trades, [row])
-
-    def test_engine_without_persistence_does_not_write_file(self):
-        engine = SimpleNamespace(persist=False, trades=[])
-        with patch.object(dex_bot, "append_paper_trade") as appender:
-            dex_bot.Engine._write_trade(engine, paper_row())
-        appender.assert_not_called()
+    def test_engine_without_persistence_writes_nothing(self):
+        engine = dex_bot.Engine(persist=False)
+        self.assertIsNone(engine.ledger)
+        engine._write_trade(dict(ts=1100, name="x", exit_price=1.0, pnl_usd=0.0,
+                                 pnl_pct=0.0, reason="stop", hold_min=1.0))
         self.assertEqual(len(engine.trades), 1)
+        self.assertFalse(self.path.exists())
 
 
 class MigrationTests(unittest.TestCase):
@@ -273,51 +268,42 @@ class MigrationTests(unittest.TestCase):
 
 
 class CompatibilityTests(unittest.TestCase):
+    """Stary CSV trafia do ledgera przez import; silnik i panel czytają już ledger."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "dex_trades.csv"
         write_csv(self.path, LEGACY_PAPER_TRADE_FIELDS, [legacy_row()])
+        use_temp_ledger(self)
+        loaded = load_paper_trades(self.path)
+        dex_bot.open_trade_ledger().import_legacy_paper(
+            loaded.rows, loaded.ordinals, str(self.path), "sha")
 
-    def test_engine_reads_migrated_file_without_column_shift(self):
-        migrate_paper_trades(self.path, apply=True)
+    def test_engine_reads_imported_history(self):
         state = Path(self.tmp.name) / "dex_state.json"
-        with patch.object(dex_bot, "TRADES_FILE", str(self.path)), \
-             patch.object(dex_bot, "STATE_FILE", str(state)):
+        with patch.object(dex_bot, "STATE_FILE", str(state)):
             engine = dex_bot.Engine(persist=True)
         self.assertEqual(len(engine.trades), 1)
-        self.assertEqual(engine.trades[0]["ts"], "1000")
+        self.assertEqual(engine.trades[0]["ts"], 1000)
         self.assertEqual(engine.trades[0]["pnl_usd"], -17.8487)
         self.assertEqual(engine.trades[0]["pnl_pct"], -20.4)
         self.assertEqual(engine.trades[0]["arm"], "momentum_fast")
 
-    def test_engine_still_reads_legacy_header_before_migration(self):
-        state = Path(self.tmp.name) / "dex_state.json"
-        with patch.object(dex_bot, "TRADES_FILE", str(self.path)), \
-             patch.object(dex_bot, "STATE_FILE", str(state)):
-            engine = dex_bot.Engine(persist=True)
-        self.assertEqual(len(engine.trades), 1)
-        self.assertEqual(engine.trades[0]["pnl_pct"], -20.4)
-
-    def test_gui_history_and_chart_on_migrated_data(self):
+    def test_gui_history_and_chart_read_the_ledger(self):
         from gui import app
 
-        migrate_paper_trades(self.path, apply=True)
-        with patch.object(app, "TRADES_FILE", str(self.path)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": True, "error": "offline"}):
+        with patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": True, "error": "offline"}):
             history = app._trade_history_payload({"mode": "paper"})
-            chart = app._trade_chart_payload(trade_id=1, mode="paper")
-            snapshot = app.paper_row(next(iter(app.read_csv(str(self.path)))))
+            trade_id = history["trades"][0]["trade_id"]
+            chart = app._trade_chart_payload(trade_id=trade_id, mode="paper")
         self.assertTrue(history["available"])
         self.assertEqual(history["totals"]["count"], 1)
-        self.assertEqual(history["trades"][0]["trade_id"], 1)
+        self.assertTrue(trade_id)
         self.assertEqual(history["trades"][0]["arm"], "momentum_fast")
-        self.assertEqual(history["trades"][0]["realized_pnl"], "-17.8487")
-        self.assertEqual(history["trades"][0]["pool"], "")  # jawna reguła: brak danych = puste pole
+        self.assertEqual(history["trades"][0]["realized_pnl"], -17.8487)
         self.assertTrue(chart["available"])
         self.assertEqual(chart["trade"]["realized_pnl"], -17.8487)
-        self.assertEqual(snapshot["pnl_usd"], -17.8487)
-        self.assertIsNone(snapshot["trade_id"])
 
     def test_live_writer_is_not_connected_to_paper_schema(self):
         live_row = dict(ts=1000, arm="momentum_fast", name="TOK", mint="mint-1",

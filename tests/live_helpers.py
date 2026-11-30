@@ -46,10 +46,11 @@ class LiveTestCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.clock = 100.0
+        from tests.ledger_helpers import use_temp_ledger
+        use_temp_ledger(self)
         arm = {"momentum_fast": dex_bot.ARMS["momentum_fast"]}
         values = dict(
             STATE_FILE=str(self.dir / "state.json"),
-            TRADES_FILE=str(self.dir / "paper.csv"),
             LIVE_TRADES_FILE=str(self.dir / "live.csv"),
             LIVE_DECISIONS_FILE=str(self.dir / "decisions.jsonl"),
             LIVE_MODE="live", ARMS=arm, TRADE_USD=10.0, TRADE_SOL=0.01, MAX_POSITION_USD=0,

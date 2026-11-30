@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import dex_bot
+from tests.ledger_helpers import use_temp_ledger
 
 
 def pool(**overrides):
@@ -211,8 +212,8 @@ class HaltLifecycleTests(unittest.TestCase):
             with (
                 patch.multiple(dex_bot, **self.LIMITS),
                 patch.object(dex_bot, "STATE_FILE", str(path)),
-                patch.object(dex_bot, "TRADES_FILE", str(Path(directory) / "trades.csv")),
             ):
+                use_temp_ledger(self)
                 return dex_bot.Engine(persist=True)
 
     def test_daily_halt_clears_on_new_day(self):
@@ -309,8 +310,8 @@ class HaltLifecycleTests(unittest.TestCase):
             with (
                 patch.multiple(dex_bot, **self.LIMITS),
                 patch.object(dex_bot, "STATE_FILE", str(root / "state.json")),
-                patch.object(dex_bot, "TRADES_FILE", str(root / "trades.csv")),
             ):
+                use_temp_ledger(self)
                 engine = dex_bot.Engine(persist=True)
                 engine.halted = True
                 engine.halt_reasons = {"net"}

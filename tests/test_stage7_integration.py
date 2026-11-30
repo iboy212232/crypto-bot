@@ -100,6 +100,8 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         self.assertNotIn(pool, eng.watch)
 
     def test_done_pools_and_state_restore(self):
+        from tests.ledger_helpers import use_temp_ledger
+        use_temp_ledger(self)
         eng = Engine(persist=False)
         eng.done = {"REJ|poolX", "poolY"}
         self.assertEqual(eng.done_pools(), {"poolX", "poolY"})

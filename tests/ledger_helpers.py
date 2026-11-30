@@ -101,3 +101,22 @@ class LedgerTestCase(unittest.TestCase):
         exec_id = exec_id or f"{pid}-sell"
         self.repo.mark_closing(pid)
         return self.repo.prepare_execution(pid, intent(exec_id, "SELL"))
+
+
+def use_temp_ledger(testcase):
+    """Ustawia ``DEX_LEDGER_DB`` na pusty plik tymczasowy dla całego testu.
+
+    Silnik z ``persist=True`` otwiera ledger z tej ścieżki, więc test nigdy nie
+    dotyka prawdziwej historii.
+    """
+    import os
+    from unittest.mock import patch
+
+    tmp = tempfile.TemporaryDirectory()
+    testcase.addCleanup(tmp.cleanup)
+    path = Path(tmp.name) / "trades.sqlite3"
+    initialize_ledger(path)
+    patcher = patch.dict(os.environ, {"DEX_LEDGER_DB": str(path)})
+    patcher.start()
+    testcase.addCleanup(patcher.stop)
+    return path

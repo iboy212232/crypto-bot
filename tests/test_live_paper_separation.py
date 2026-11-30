@@ -8,7 +8,7 @@ import jupiter_exec
 from tests.live_helpers import KEY, POOL, LiveTestCase, live_position
 
 PAPER_KEYS = {"pool", "arm", "name", "mint", "ref", "entry", "qty", "peak", "t0", "liq0",
-              "real", "usd", "risk", "sol_target", "mem"}
+              "real", "usd", "risk", "sol_target", "mem", "position_id"}
 
 
 class BlockedDecisionTests(LiveTestCase):

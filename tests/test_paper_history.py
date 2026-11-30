@@ -1,21 +1,20 @@
-"""Historia PAPER: odczyt tolerancyjny, Engine._load, zapis, panel i /api/trades.
+"""Historia PAPER w ledgerze: odczyt przy starcie, zapis, panel i /api/trades.
 
-Wszystkie testy działają na plikach tymczasowych. Prawdziwy dex_trades.csv
-i stan bota nie są otwierane.
+Dane wchodzą przez import z CSV (tak jak na serwerze) albo przez silnik. Każdy test
+ma własny ledger tymczasowy (``use_temp_ledger``); prawdziwa historia nie jest otwierana.
+Parser CSV (``LoaderTests``) nadal obsługuje import.
 """
 
 import csv
-import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import dex_bot
-import paper_trades
 from gui import app
 from paper_trades import LEGACY_PAPER_TRADE_FIELDS, PAPER_TRADE_FIELDS, load_paper_trades
+from tests.ledger_helpers import use_temp_ledger
 
 LEGACY_ROW = ["{ts}", "{arm}", "{name}", "{mint}", "{pnl_usd}", "{pnl_pct}", "{reason}", "{hold_min}"]
 
@@ -39,13 +38,23 @@ class HistoryTestCase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.path = self.dir / "dex_trades.csv"
+        self.ledger = use_temp_ledger(self)
 
     def write(self, header, rows):
+        with open(self.path, "w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows([header, *rows])
+        return self.path
+
+    def import_rows(self, header, rows):
+        """Zapisuje CSV w starym formacie, parsuje go i importuje do ledgera (jak narzędzie)."""
         with open(self.path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(header)
             w.writerows(rows)
-        return self.path
+        loaded = load_paper_trades(self.path)
+        repo = dex_bot.open_trade_ledger()
+        return repo.import_legacy_paper(loaded.rows, loaded.ordinals, str(self.path), "sha",
+                                        rows_rejected=len(loaded.errors))
 
 
 class LoaderTests(HistoryTestCase):
@@ -116,112 +125,101 @@ class LoaderTests(HistoryTestCase):
         self.assertEqual(res.ordinals, [1, 2])
 
 
-class EngineLoadAndWriteTests(HistoryTestCase):
+class EngineHistoryTests(HistoryTestCase):
     def engine(self):
-        patches = [
-            patch.object(dex_bot, "TRADES_FILE", str(self.path)),
-            patch.object(dex_bot, "STATE_FILE", str(self.dir / "no_state.json")),
-        ]
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        return dex_bot.Engine(persist=True)
+        with patch.object(dex_bot, "STATE_FILE", str(self.dir / "no_state.json")):
+            return dex_bot.Engine(persist=True)
 
-    def test_reload_keeps_all_valid_rows_after_bad_one(self):
+    def test_startup_history_comes_from_ledger_and_skips_bad_rows(self):
         bad = canonical(2000)
         bad[PAPER_TRADE_FIELDS.index("pnl_pct")] = "x"
-        self.write(LEGACY_PAPER_TRADE_FIELDS,
-                   [legacy(1000), canonical(1500), bad, canonical(2001)])
+        self.import_rows(LEGACY_PAPER_TRADE_FIELDS,
+                         [legacy(1000), canonical(1500), bad, canonical(2001)])
         eng = self.engine()
-        self.assertEqual([t["ts"] for t in eng.trades], ["1000", "1500", "2001"])
+        self.assertEqual([t["ts"] for t in eng.trades], [1000, 1500, 2001])
         self.assertTrue(all(isinstance(t["pnl_pct"], float) for t in eng.trades))
         self.assertEqual(eng.trades[1]["pnl_usd"], 5.0)
 
-    def test_reload_of_legacy_file_keeps_old_behaviour(self):
-        self.write(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000, pnl_pct="-20.4")])
+    def test_open_then_close_writes_one_trade_to_ledger(self):
         eng = self.engine()
-        self.assertEqual(len(eng.trades), 1)
-        self.assertEqual(eng.trades[0]["pnl_pct"], -20.4)
-
-    def test_write_trade_appends_canonical_row_to_canonical_file(self):
-        self.write(PAPER_TRADE_FIELDS, [canonical(2000)])
-        eng = self.engine()
-        row = dict(zip(PAPER_TRADE_FIELDS, canonical(3000)))
+        pos = dict(arm="momentum_fast", name="TOK", mint="m1", pool="p1", ref=1.0, entry=1.0,
+                   qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=5000.0, real=False)
+        self.assertTrue(eng._ledger_open_paper(pos))
+        self.assertTrue(pos["position_id"])
+        row = dict(position_id=pos["position_id"], ts=1100, arm="momentum_fast", name="TOK",
+                   mint="m1", pool="p1", entry_ts=1000, entry_price=1.0, exit_price=1.1,
+                   qty=10.0, usd=10.0, pnl_usd=1.0, pnl_pct=10.0, reason="target", hold_min=1.7)
         eng._write_trade(row)
-        with open(self.path, newline="", encoding="utf-8") as fh:
-            rows = list(csv.reader(fh))
-        self.assertEqual(rows[0], list(PAPER_TRADE_FIELDS))
-        self.assertEqual(rows[-1][PAPER_TRADE_FIELDS.index("ts")], "3000")
-        self.assertTrue(all(len(r) == 15 for r in rows))
-        self.assertFalse(Path(f"{self.path}.unwritten.jsonl").exists())
+        self.assertTrue(row["trade_id"])
+        self.assertEqual(len(dex_bot.open_trade_ledger().history_rows("PAPER")), 1)
+        self.assertFalse(self.path.exists())                  # żadnego CSV
 
-    def test_write_trade_on_legacy_file_parks_row_instead_of_losing_it(self):
-        self.write(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000)])
-        before = self.path.read_bytes()
+    def test_close_retry_after_failure_does_not_duplicate(self):
         eng = self.engine()
-        row = dict(zip(PAPER_TRADE_FIELDS, canonical(3000)))
-        with self.assertLogs(dex_bot.log, level="ERROR"):
-            eng._write_trade(row)
-        self.assertEqual(self.path.read_bytes(), before)   # plik nietknięty
-        parked = [json.loads(l) for l in Path(f"{self.path}.unwritten.jsonl").read_text().splitlines()]
-        self.assertEqual(parked[0]["row"]["ts"], "3000")
-        self.assertIn("nieobsługiwany nagłówek", parked[0]["error"])
-        self.assertEqual(eng.trades[-1]["ts"], "3000")     # w pamięci bota
+        pos = dict(arm="momentum_fast", name="TOK", mint="m1", pool="p1", ref=1.0, entry=1.0,
+                   qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=5000.0, real=False)
+        eng._ledger_open_paper(pos)
+        row = dict(position_id=pos["position_id"], ts=1100, arm="momentum_fast", name="TOK",
+                   mint="m1", pool="p1", entry_ts=1000, entry_price=1.0, exit_price=1.1,
+                   qty=10.0, usd=10.0, pnl_usd=1.0, pnl_pct=10.0, reason="target", hold_min=1.7)
+        eng._write_trade(dict(row))
+        eng._write_trade(dict(row))                           # powtórka po awarii
+        self.assertEqual(len(dex_bot.open_trade_ledger().history_rows("PAPER")), 1)
+
+    def test_close_without_position_id_is_refused(self):
+        eng = self.engine()
+        with self.assertRaises(Exception):
+            eng._write_trade(dict(ts=1100, name="x", exit_price=1.0, pnl_usd=0.0,
+                                  pnl_pct=0.0, reason="stop", hold_min=1.0))
+        self.assertEqual(eng.trades, [])
 
 
 class PanelTests(HistoryTestCase):
     def patch_panel(self):
-        for p in (patch.object(app, "TRADES_FILE", str(self.path)),
-                  patch.object(app, "STATE_FILE", str(self.dir / "no_state.json")),
+        for p in (patch.object(app, "STATE_FILE", str(self.dir / "no_state.json")),
                   patch.object(app, "LIVE_TRADES_FILE", str(self.dir / "no_live.csv")),
                   patch.object(app, "MEMORY_FILE", str(self.dir / "no_memory.json"))):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_snapshot_timestamps_stats_and_invalid_count(self):
-        bad = canonical(2500)
-        bad[PAPER_TRADE_FIELDS.index("pnl_usd")] = "oops"
-        self.write(LEGACY_PAPER_TRADE_FIELDS,
-                   [legacy(1000, pnl_pct="-20.4", pnl_usd="-10"), canonical(2000, pnl_pct="10", pnl_usd="5"),
-                    bad, canonical(3000, pnl_pct="2", pnl_usd="1")])
+    def test_snapshot_timestamps_stats_from_ledger(self):
+        self.import_rows(LEGACY_PAPER_TRADE_FIELDS,
+                         [legacy(1000, pnl_pct="-20.4", pnl_usd="-10"),
+                          canonical(2000, pnl_pct="10", pnl_usd="5"),
+                          canonical(3000, pnl_pct="2", pnl_usd="1")])
         self.patch_panel()
         snap = app.snapshot()
         paper = snap["paper"]
         self.assertEqual(paper["n"], 3)
-        self.assertEqual(paper["invalid_rows"], 1)
         self.assertEqual([t["ts"] for t in paper["trades"]], [3000.0, 2000.0, 1000.0])
-        self.assertTrue(all(t["time"] for t in paper["trades"]))   # żadnego ts=0
+        self.assertTrue(all(t["time"] for t in paper["trades"]))
         self.assertEqual(paper["pnl_usd"], -4.0)                  # -10 + 5 + 1
         self.assertAlmostEqual(paper["win"], 66.7, places=1)     # 2 z 3 dodatnie
 
     def test_history_api_sorts_newest_first_before_paging(self):
-        # Plik zapisany od najstarszego: dawniej strona 1 zawierała najstarsze.
-        self.write(LEGACY_PAPER_TRADE_FIELDS,
-                   [legacy(1000), canonical(2000), legacy(1500), canonical(3000), canonical(2500)])
+        self.import_rows(LEGACY_PAPER_TRADE_FIELDS,
+                         [legacy(1000), canonical(2000), legacy(1500), canonical(3000), canonical(2500)])
         self.patch_panel()
         page1 = app._trade_history_payload({"limit": "2", "offset": "0"})
-        self.assertEqual([t["exit_time"] for t in page1["trades"]], ["3000", "2500"])
+        self.assertEqual([t["exit_time"] for t in page1["trades"]], [3000.0, 2500.0])
         page2 = app._trade_history_payload({"limit": "2", "offset": "2"})
-        self.assertEqual([t["exit_time"] for t in page2["trades"]], ["2000", "1500"])
+        self.assertEqual([t["exit_time"] for t in page2["trades"]], [2000.0, 1500.0])
         self.assertEqual(page1["pagination"]["total"], 5)
-        self.assertEqual(page1["totals"]["count"], 5)
-        self.assertEqual(page1["invalid_rows"], 0)
         for key in ("available", "mode", "filters", "pagination", "trades", "totals"):
-            self.assertIn(key, page1)                             # kompatybilność kształtu
+            self.assertIn(key, page1)
 
-    def test_history_api_keeps_stable_order_for_equal_timestamps(self):
-        self.write(PAPER_TRADE_FIELDS, [canonical(2000, arm="a"), canonical(2000, arm="b")])
+    def test_history_api_keeps_import_order_for_equal_timestamps(self):
+        self.import_rows(PAPER_TRADE_FIELDS, [canonical(2000, arm="a"), canonical(2000, arm="b")])
         self.patch_panel()
         res = app._trade_history_payload({"limit": "10"})
         self.assertEqual([t["arm"] for t in res["trades"]], ["a", "b"])
 
-    def test_chart_resolves_legacy_row_by_ordinal(self):
-        bad = canonical(2000)
-        bad[PAPER_TRADE_FIELDS.index("ts")] = "bad"
-        self.write(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000), bad, legacy(1001)])
+    def test_chart_resolves_trade_by_ledger_id(self):
+        self.import_rows(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000), legacy(1001)])
         self.patch_panel()
+        trade_id = dex_bot.open_trade_ledger().history_rows("PAPER")[1]["trade_id"]
         with patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "none"}):
-            payload = app._trade_chart_payload(trade_id=3, mode="paper")
+            payload = app._trade_chart_payload(trade_id=trade_id, mode="paper")
         self.assertTrue(payload["available"])
         self.assertEqual(payload["trade"]["mint"], "legmint1001")
 

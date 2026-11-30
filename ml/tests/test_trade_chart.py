@@ -1,109 +1,84 @@
+import csv
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import dex_bot
 from gui import app
-from paper_trades import PAPER_TRADE_FIELDS
+from paper_trades import PAPER_TRADE_FIELDS, load_paper_trades
+from tests.ledger_helpers import use_temp_ledger
+
+
+def row(ts, name="tok", arm="a", mint="mint1", pnl_usd="1", pnl_pct="2", reason="target", **extra):
+    data = dict(ts=str(ts), arm=arm, name=name, mint=mint, pnl_usd=pnl_usd, pnl_pct=pnl_pct,
+                reason=reason)
+    data.update(extra)
+    return data
 
 
 class TradeChartTests(unittest.TestCase):
-    def _make_csv(self, rows):
-        """Fixtures always use the fixed paper contract, never rows[0].keys()."""
-        d = Path(tempfile.mkdtemp())
-        f = d / "trades.csv"
-        import csv
-        if rows:
-            with open(f, "w", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=list(PAPER_TRADE_FIELDS))
-                w.writeheader()
-                for r in rows:
-                    w.writerow({name: r.get(name, "") for name in PAPER_TRADE_FIELDS})
-        return f
+    """Wykres czyta transakcje z ledgera; dane wchodzą importem, tak jak na serwerze."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.csv = Path(tmp.name) / "seed.csv"
+        use_temp_ledger(self)
+
+    def seed(self, rows):
+        """Importuje wiersze do ledgera i zwraca ich trade_id w kolejności czasu wyjścia."""
+        with open(self.csv, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(PAPER_TRADE_FIELDS))
+            w.writeheader()
+            for r in rows:
+                w.writerow({name: r.get(name, "") for name in PAPER_TRADE_FIELDS})
+        loaded = load_paper_trades(self.csv)
+        dex_bot.open_trade_ledger().import_legacy_paper(loaded.rows, loaded.ordinals, str(self.csv), "sha")
+        return [t["trade_id"] for t in dex_bot.open_trade_ledger().history_rows("PAPER")]
+
+    def chart(self, trade_id, candles=None, error="no candles"):
+        result = {"candles": candles or [], "stale": False, "error": error}
+        with patch.object(app, "fetch_ohlcv", return_value=result):
+            return app._trade_chart_payload(trade_id=trade_id, mode="paper")
 
     def test_trade_chart_payload_loads_chart(self):
-        rows = [{
-            "ts": "1000", "arm": "a", "name": "tok", "mint": "mint1",
-            "pnl_usd": "1", "pnl_pct": "2", "reason": "target", "hold_min": "5",
-            "entry_ts": "900", "entry_price": "1.0", "exit_price": "1.1",
-            "qty": "10", "usd": "10", "pool": "pool1",
-        }]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [[900, 1, 1.2, 0.9, 1.1, 5]], "stale": False, "error": None}):
-            payload = app._trade_chart_payload(trade_id=1, mode="paper")
+        (tid,) = self.seed([row(1000, pool="pool1", entry_ts="900", entry_price="1.0",
+                                exit_price="1.1", qty="10", usd="10")])
+        payload = self.chart(tid, candles=[[900, 1, 1.2, 0.9, 1.1, 5]], error=None)
         self.assertTrue(payload["available"])
-        self.assertEqual(payload["trade_id"], 1)
+        self.assertEqual(payload["trade_id"], tid)
         self.assertEqual(payload["trade"]["mint"], "mint1")
         self.assertEqual(payload["entry_marker"]["ts"], 900.0)
         self.assertEqual(payload["exit_marker"]["ts"], 1000.0)
         self.assertEqual(len(payload["chart"]["candles"]), 1)
 
     def test_trade_chart_payload_no_ohlcv(self):
-        rows = [{
-            "ts": "1000", "arm": "a", "name": "tok", "mint": "mint1",
-            "pnl_usd": "1", "pnl_pct": "2", "reason": "target", "hold_min": "5",
-        }]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "no candles"}):
-            payload = app._trade_chart_payload(trade_id=1, mode="paper")
+        (tid,) = self.seed([row(1000)])
+        payload = self.chart(tid)
         self.assertTrue(payload["available"])
         self.assertTrue(payload["chart"]["error"])
 
     def test_trade_chart_payload_missing_optional_fields(self):
-        rows = [{"ts": "1000", "arm": "a", "name": "tok", "mint": "mint1",
-                 "pnl_usd": "1", "pnl_pct": "2", "reason": "target"}]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "no candles"}):
-            payload = app._trade_chart_payload(trade_id=1, mode="paper")
+        (tid,) = self.seed([row(1000)])
+        payload = self.chart(tid)
         self.assertTrue(payload["available"])
-        # entry_ts estimated from hold_min (none) -> None
-        self.assertIsNone(payload["trade"]["entry_time"])
+        self.assertIsNone(payload["trade"]["entry_time"])        # brak danych = None
         self.assertIsNone(payload["trade"]["entry_price"])
 
-    def test_trade_chart_payload_durable_id(self):
-        tid = "abc-123"
-        rows = [{"trade_id": tid, "ts": "1000", "arm": "a", "name": "tok", "mint": "mint1",
-                 "pnl_usd": "1", "pnl_pct": "2", "reason": "target"}]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "no candles"}):
-            payload = app._trade_chart_payload(trade_id=tid, mode="paper")
-        self.assertTrue(payload["available"])
-        self.assertEqual(payload["trade_id"], tid)
-
     def test_trade_chart_payload_multiple_trades(self):
-        rows = [
-            {"trade_id": "id1", "ts": "1000", "arm": "a", "name": "tok1", "mint": "m1", "pnl_usd": "1", "pnl_pct": "2", "reason": "target"},
-            {"trade_id": "id2", "ts": "2000", "arm": "b", "name": "tok2", "mint": "m2", "pnl_usd": "2", "pnl_pct": "3", "reason": "stop"},
-        ]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "no candles"}):
-            p1 = app._trade_chart_payload(trade_id="id2", mode="paper")
-            p2 = app._trade_chart_payload(trade_id="id1", mode="paper")
-        self.assertEqual(p1["trade"]["name"], "tok2")
-        self.assertEqual(p2["trade"]["name"], "tok1")
+        t1, t2 = self.seed([row(1000, name="tok1", mint="m1"), row(2000, name="tok2", mint="m2", reason="stop")])
+        self.assertEqual(self.chart(t2)["trade"]["name"], "tok2")
+        self.assertEqual(self.chart(t1)["trade"]["name"], "tok1")
 
     def test_trade_chart_payload_invalid_id(self):
-        rows = [{"trade_id": "id1", "ts": "1000", "arm": "a", "name": "tok", "mint": "m1",
-                 "pnl_usd": "1", "pnl_pct": "2", "reason": "target"}]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "no candles"}):
-            payload = app._trade_chart_payload(trade_id="nope", mode="paper")
-        self.assertFalse(payload["available"])
+        self.seed([row(1000)])
+        self.assertFalse(self.chart("nope")["available"])
 
-    def test_trade_chart_payload_old_csv_compat(self):
-        rows = [{"ts": "1000", "arm": "a", "name": "tok", "mint": "m1",
-                 "pnl_usd": "1", "pnl_pct": "2", "reason": "target"}]
-        f = self._make_csv(rows)
-        with patch.object(app, "TRADES_FILE", str(f)), \
-             patch.object(app, "fetch_ohlcv", return_value={"candles": [], "stale": False, "error": "no candles"}):
-            payload = app._trade_chart_payload(trade_id=1, mode="paper")
-        self.assertTrue(payload["available"])
+    def test_trade_chart_id_is_the_ledger_id(self):
+        (tid,) = self.seed([row(1000)])
+        self.assertEqual(self.chart(tid)["trade_id"], tid)
+        self.assertTrue(tid)
 
     def test_fetch_ohlcv_before_timestamp_url(self):
         captured = {}
