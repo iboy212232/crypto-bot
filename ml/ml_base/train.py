@@ -11,7 +11,6 @@ import json
 import time
 from pathlib import Path
 
-import numpy as np
 
 from .schema import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, SCHEMA_VERSION
 from .store import DEFAULT_DB, connect

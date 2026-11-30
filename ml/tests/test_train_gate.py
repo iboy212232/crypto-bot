@@ -3,11 +3,16 @@
 import unittest
 from unittest.mock import patch
 
-import numpy as np
-import pandas as pd
+try:
+    import numpy as np
+    import pandas as pd
+except ImportError:  # obraz produkcyjny nie ma zależności ML
+    np = pd = None
 
 from ml.ml_base import train as T
 from ml.ml_base.schema import CATEGORICAL_COLUMNS, FEATURE_COLUMNS
+
+ML_DEPS = np is not None
 
 
 def frame(n_mints=80, per_mint=4, signal=True, seed=0):
@@ -25,6 +30,7 @@ def frame(n_mints=80, per_mint=4, signal=True, seed=0):
     return pd.DataFrame(rows)
 
 
+@unittest.skipUnless(ML_DEPS, "wymaga numpy i pandas (requirements-ml.txt)")
 class TrainGateTests(unittest.TestCase):
     def run_train(self, data):
         import tempfile
