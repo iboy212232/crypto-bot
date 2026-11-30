@@ -892,6 +892,7 @@ class Engine:
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
         self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
+        self._holder_cache = {}          # mint -> (liczba holderów albo None, kiedy)
         # Historia transakcji (PAPER) żyje w ledgerze; bez zapisu (persist=False) nic nie trafia do bazy.
         self.ledger = open_trade_ledger() if persist else None
         self.live_peak = 0.0
@@ -1737,12 +1738,36 @@ class Engine:
                 pending["status"] = "needs_review"
                 self._live_audit("NEEDS_REVIEW", key, pos, "interrupted_during_sell")
 
+    def _holders_for(self, mint):
+        """Liczba holderów z raportu RugCheck (ten sam sens co holder_count z GMGN).
+
+        Tylko do zapisu cech decyzji: wynik nie wpływa na wejście. Brak danych = None.
+        Cache na godzinę, żeby nie odpytywać tego samego mintu przy każdym wejściu.
+        """
+        if not mint:
+            return None
+        cached = self._holder_cache.get(mint)
+        now = self.now()
+        if cached is not None and now - cached[1] < 3600:
+            return cached[0]
+        j = get_json(f"https://api.rugcheck.xyz/v1/tokens/{mint}/report",
+                     headers={"X-API-Key": RUGCHECK_API_KEY} if RUGCHECK_API_KEY else None,
+                     timeout=SAFE_HTTP_TIMEOUT, tries=1, silent=True)
+        holders = j.get("totalHolders") if isinstance(j, dict) else None
+        value = int(holders) if isinstance(holders, (int, float)) and holders >= 0 else None
+        if len(self._holder_cache) > 5000:
+            self._holder_cache.clear()
+        self._holder_cache[mint] = (value, now)
+        return value
+
     def _record_ml_decision(self, pos, pool):
         """Store decision-time features without affecting entry authorization."""
         if not record_decision or not features_from_pool:
             log.warning(f"ML capture disabled: {ML_IMPORT_ERROR or 'import unavailable'}")
             return
         try:
+            if pool.get("_holders") is None:
+                pool["_holders"] = self._holders_for(pool.get("mint") or pos.get("mint"))
             features = features_from_pool(pos["arm"], pool)
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()

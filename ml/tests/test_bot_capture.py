@@ -86,6 +86,7 @@ class BotCaptureTests(unittest.TestCase):
              patch.object(dex_bot, "record_entry_audit"), \
              patch("ml.ml_base.shadow.on_paper_decision"), \
              patch("dex_bot.record_strategy_signal"), \
+             patch.object(dex_bot, "get_json", return_value=None), \
              patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 100.0):
             engine._entries("pool", pool)
         position = engine.pos["pool|momentum_fast"]
