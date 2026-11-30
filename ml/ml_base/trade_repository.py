@@ -560,6 +560,61 @@ def _execution(row) -> ExecutionRecord:
     return ExecutionRecord(**data)
 
 
+def _legacy_number(value):
+    """Liczba z pola CSV; pusta lub nie-liczba to ``None`` (nigdy 0)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _write_archive(archive_dir, now, con, trade_ids, position_ids, events) -> str:
+    """Kopia powiązanych wierszy przed skasowaniem. Plik jest weryfikowany po zapisie."""
+    import gzip
+    directory = Path(archive_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"paper_prune_{int(now)}_{uuid.uuid4().hex[:8]}.jsonl.gz"
+    tmp = target.with_suffix(".tmp")
+
+    def fetch(table, column, keys):
+        out = []
+        for start in range(0, len(keys), 500):
+            part = keys[start:start + 500]
+            cur = con.execute(f"SELECT * FROM {table} WHERE {column} IN "
+                              f"({','.join('?' * len(part))})", part)
+            names = [d[0] for d in cur.description]
+            out.extend(dict(zip(names, row)) for row in cur.fetchall())
+        return out
+
+    sections = [
+        ("position_journal", fetch("position_journal", "position_id", position_ids)),
+        ("trades", fetch("trades", "trade_id", trade_ids)),
+        ("trade_corrections", fetch("trade_corrections", "trade_id", trade_ids)),
+        ("trade_link_candidates", fetch("trade_link_candidates", "trade_id", trade_ids)),
+        ("trade_executions", fetch("trade_executions", "position_id", position_ids)),
+        ("ledger_outbox", fetch("ledger_outbox", "event_id", events)),
+    ]
+    expected = 0
+    with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+        for name, records in sections:
+            for record in records:
+                fh.write(json.dumps({"table": name, "row": record}, ensure_ascii=False,
+                                    default=str) + "\n")
+                expected += 1
+        fh.flush()
+    with open(tmp, "rb") as raw:
+        os.fsync(raw.fileno())
+    os.replace(tmp, target)
+    with gzip.open(target, "rt", encoding="utf-8") as fh:
+        written = sum(1 for _ in fh)
+    if written != expected:
+        raise LedgerError(f"archiwum {target} niespójne: {written} z {expected} wierszy")
+    return str(target)
+
+
 def _entry(row) -> JournalEntry:
     payload = json.loads(row["payload_json"])
     return JournalEntry(PositionOpen(**payload["position"]), row["state"], row["state_changed_at"])
@@ -1194,6 +1249,134 @@ class SqliteTradeRepository:
         count, rated, wins, average, usd, sol = row
         rate = 100.0 * wins / rated if rated else None
         return Stats(count, rated, wins, rate, average, usd, sol)
+
+    # -- historia PAPER: import z CSV, odczyt w kształcie CSV, retencja
+
+    def import_legacy_paper(self, rows, ordinals, source_path, source_sha256,
+                            rows_rejected=0) -> dict:
+        """Importuje zwalidowane historyczne wiersze PAPER jako zamknięte transakcje.
+
+        ``rows``/``ordinals`` pochodzą z ``paper_trades.load_paper_trades``. Wiersz
+        o numerze źródłowym (``legacy_ordinal``), który już jest w ledgerze, jest
+        pomijany: ponowny import nie dubluje historii. Import nie emituje zdarzeń
+        outbox (nie jest to nowa transakcja bota ani dane treningowe).
+        """
+        batch_id = str(uuid.uuid4())
+        now = self._now()
+        imported = present = rejected = 0
+        with self._write() as con:
+            con.execute(
+                "INSERT INTO import_batches(batch_id,source_kind,source_path,source_sha256,"
+                "rows_in,rows_imported,rows_already_present,rows_rejected,status,started_at) "
+                "VALUES (?,?,?,?,?,0,0,0,'running',?)",
+                (batch_id, "paper_csv", source_path, source_sha256, len(rows) + rows_rejected, now))
+            for row, ordinal in zip(rows, ordinals):
+                if con.execute("SELECT 1 FROM trades WHERE mode='PAPER' AND legacy_ordinal=?",
+                               (ordinal,)).fetchone():
+                    present += 1
+                    continue
+                exit_ts = _legacy_number(row.get("ts"))
+                if exit_ts is None or exit_ts <= 0 or not row.get("reason"):
+                    rejected += 1
+                    continue
+                entry_ts = _legacy_number(row.get("entry_ts"))
+                hold = _legacy_number(row.get("hold_min"))
+                opened = entry_ts if entry_ts and entry_ts > 0 else (
+                    exit_ts - hold * 60 if hold and exit_ts - hold * 60 > 0 else exit_ts)
+                position_id, trade_id = str(uuid.uuid4()), str(uuid.uuid4())
+                pool = row.get("pool") or None
+                name = row.get("name") or None
+                entry_price = _legacy_number(row.get("entry_price"))
+                exit_price = _legacy_number(row.get("exit_price"))
+                qty = _legacy_number(row.get("qty"))
+                usd = _legacy_number(row.get("usd"))
+                pnl_usd = _legacy_number(row.get("pnl_usd"))
+                pnl_pct = _legacy_number(row.get("pnl_pct"))
+                position = PositionOpen(position_id=position_id, mode="PAPER", arm=row["arm"],
+                                        mint=row["mint"], entry_ts=opened, trade_id=trade_id,
+                                        pool=pool, name=name, entry_price=entry_price,
+                                        qty=qty, size_usd=usd)
+                con.execute(
+                    "INSERT INTO position_journal(position_id,mode,arm,mint,pool,decision_id,state,"
+                    "trade_id,opened_at,state_changed_at,payload_json) "
+                    "VALUES (?,?,?,?,?,NULL,'CLOSED',?,?,?,?)",
+                    (position_id, "PAPER", row["arm"], row["mint"], pool, trade_id, opened, now,
+                     _json("position", {"position": asdict(position)})))
+                seq = con.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM trades").fetchone()[0]
+                con.execute(
+                    "INSERT INTO trades(trade_id,seq,position_id,mode,arm,pool,mint,name,"
+                    "decision_id,link_confidence,entry_ts,exit_ts,entry_price,exit_price,qty,"
+                    "size_usd,pnl_usd,pnl_pct,reason,hold_min,source,import_batch_id,"
+                    "legacy_ordinal,schema_version,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,NULL,'none',?,?,?,?,?,?,?,?,?,?,'import',?,?,?,?)",
+                    (trade_id, seq, position_id, "PAPER", row["arm"], pool, row["mint"], name,
+                     entry_ts if entry_ts and entry_ts > 0 else None, exit_ts, entry_price,
+                     exit_price, qty, usd, pnl_usd, pnl_pct, row["reason"], hold,
+                     batch_id, ordinal, SCHEMA_VERSION, now))
+                imported += 1
+            con.execute(
+                "UPDATE import_batches SET rows_imported=?, rows_already_present=?, "
+                "rows_rejected=?, status='done', finished_at=? WHERE batch_id=?",
+                (imported, present, rows_rejected + rejected, self._now(), batch_id))
+            self._bump(con)
+        return dict(batch_id=batch_id, rows_in=len(rows) + rows_rejected, imported=imported,
+                    already_present=present, rejected=rejected + rows_rejected)
+
+    def history_rows(self, mode="PAPER") -> list:
+        """Zamknięte transakcje w kształcie wiersza dawnego CSV, od najstarszej.
+
+        Używa tego silnik (historia przy starcie) i panel. Braki zostają ``None``.
+        """
+        items = self.page(Filters(mode=mode), sort="exit_ts", descending=False, limit=None).items
+        return [dict(trade_id=t.trade_id, position_id=t.position_id, ts=t.exit_ts,
+                     arm=t.arm, name=t.name, mint=t.mint, pool=t.pool,
+                     entry_ts=t.entry_ts, entry_price=t.entry_price, exit_price=t.exit_price,
+                     qty=t.qty, usd=t.size_usd, pnl_usd=t.pnl_usd, pnl_pct=t.pnl_pct,
+                     reason=t.reason, hold_min=t.hold_min, source=t.source)
+                for t in items]
+
+    def prune_paper(self, cutoff_ts, archive_dir, apply=False) -> dict:
+        """Usuwa zamknięte transakcje PAPER z ``exit_ts`` przed ``cutoff_ts``.
+
+        Najpierw zapisuje kopię (JSONL.gz w ``archive_dir``) wszystkich powiązanych
+        wierszy, potem kasuje je w jednej transakcji. Bez ``apply`` tylko liczy.
+        Konflikty i transakcje LIVE zostają.
+        """
+        report = dict(cutoff_ts=cutoff_ts, selected=0, applied=False, archive=None, deleted=0)
+        with self._write() as con:
+            found = con.execute("SELECT trade_id, position_id FROM trades "
+                                "WHERE mode='PAPER' AND exit_ts < ? ORDER BY seq",
+                                (cutoff_ts,)).fetchall()
+            # Zdarzenia outbox trafiają do archiwum razem z transakcją. Niedostarczone
+            # nie blokują retencji: konsument z etapu 7 jeszcze nie istnieje, a kopia
+            # zachowuje zdarzenie.
+            chosen = list(found)
+            report["selected"] = len(chosen)
+            if not apply or not chosen:
+                return report
+            trade_ids = [t for t, _ in chosen]
+            position_ids = [p for _, p in chosen]
+            events = [f"trade_closed:{t}" for t in trade_ids]
+            archive = _write_archive(archive_dir, self._now(), con, trade_ids, position_ids,
+                                     events)
+            report["archive"] = archive
+            for table, column, keys in (
+                    ("trade_corrections", "trade_id", trade_ids),
+                    ("trade_link_candidates", "trade_id", trade_ids),
+                    ("trade_executions", "position_id", position_ids),
+                    ("ledger_outbox", "event_id", events),
+                    ("trades", "trade_id", trade_ids),
+                    ("position_journal", "position_id", position_ids)):
+                for start in range(0, len(keys), 500):
+                    part = keys[start:start + 500]
+                    cur = con.execute(
+                        f"DELETE FROM {table} WHERE {column} IN ({','.join('?' * len(part))})",
+                        part)
+                    if table == "trades":
+                        report["deleted"] += cur.rowcount
+            report["applied"] = True
+            self._bump(con)
+        return report
 
     def version(self) -> int:
         with self._read() as con:
