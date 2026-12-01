@@ -161,6 +161,7 @@ LIVE_DECISIONS_FILE = os.getenv("DEX_LIVE_DECISIONS_FILE") or os.path.join(
     os.path.dirname(LIVE_TRADES_FILE), "dex_live_decisions.jsonl")
 # Retencja zamkniętych transakcji (dni); 0 = nie usuwaj. Dotyczy plików paper i LIVE CSV.
 TRADE_RETENTION_DAYS = trade_retention.parse_retention_days(os.getenv("TRADE_RETENTION_DAYS", "0"))
+WALLET_RETENTION_DAYS = trade_retention.parse_retention_days(os.getenv("WALLET_RETENTION_DAYS", "0"))
 # Minimum SOL na opłaty, poniżej którego nie próbujemy sprzedawać.
 LIVE_MIN_EXIT_SOL = float(os.getenv("LIVE_MIN_EXIT_SOL", "0.005"))
 LIVE_EXIT_RECHECK_SEC = float(os.getenv("LIVE_EXIT_RECHECK_SEC", "60"))
@@ -882,6 +883,16 @@ def open_trade_ledger():
     return repo
 
 
+class OrderedSet(dict):
+    """Zbiór pamiętający kolejność dodawania, żeby przycinać od najstarszych."""
+
+    def add(self, key):
+        self[key] = None
+
+    def discard(self, key):
+        self.pop(key, None)
+
+
 class Engine:
     """Serce bota: obserwuje pule, otwiera/zamyka pozycje i zapisuje wyniki.
 
@@ -891,7 +902,7 @@ class Engine:
 
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
-        self.watch, self.pos, self.done, self.trades = {}, {}, set(), []
+        self.watch, self.pos, self.done, self.trades = {}, {}, OrderedSet(), []
         self._holder_cache = {}          # mint -> (liczba holderów albo None, kiedy)
         # Historia transakcji (PAPER) żyje w ledgerze; bez zapisu (persist=False) nic nie trafia do bazy.
         self.ledger = open_trade_ledger() if persist else None
@@ -950,7 +961,7 @@ class Engine:
                 s = json.load(fh)
             if not isinstance(s, dict) or "pos" not in s or "done" not in s:
                 raise ValueError("brak wymaganych pól stanu")
-            self.pos, self.done, self.live_net = s["pos"], set(s["done"]), s.get("live_net", 0.0)
+            self.pos, self.done, self.live_net = s["pos"], OrderedSet.fromkeys(s["done"]), s.get("live_net", 0.0)
             self.live_review = dict(s.get("live_review") or {})
             self._mark_interrupted_live_operations()
             self.live_peak = float(s.get("live_peak", self.live_peak))
@@ -1013,10 +1024,10 @@ class Engine:
             log.error(f"state save skipped: {STATE_FILE} nie został odczytany i nie jest "
                       "nadpisywany; napraw plik i uruchom bota ponownie")
             return False
-        done = sorted(self.done)
-        if len(done) > 5000:                        # stan nie może rosnąć bez końca
+        done = list(self.done)
+        if len(done) > 5000:                        # stan nie może rosnąć bez końca; wypadają najstarsze
             done = done[-5000:]
-            self.done = set(done)
+            self.done = OrderedSet.fromkeys(done)
         payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
                    "live_peak": self.live_peak, "day_loss": self.day_loss,
                    "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
@@ -2682,6 +2693,27 @@ def _log_live_readiness(executor):
                   "doładuj portfel - sprzedaże są wstrzymane")
 
 
+def daily_retention(eng):
+    """Raz na dobę: stare transakcje (ledger i CSV LIVE) oraz historia portfeli."""
+    if TRADE_RETENTION_DAYS > 0:
+        if eng.ledger is not None:
+            eng.prune_paper_history(TRADE_RETENTION_DAYS)
+        trade_retention.prune_configured(
+            [LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
+            log=lambda r: log.warning(f"[RETENCJA] {r['path']}: usunięto {r['removed']}, "
+                                      f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
+    if WALLET_RETENTION_DAYS > 0:
+        try:
+            from ml.ml_base.wallet import prune_wallet_snapshots
+            # Sygnały kopiowania trzymają własne ilości, więc ich migawki nie są chronione.
+            report = prune_wallet_snapshots(max(WALLET_RETENTION_DAYS * 86400, 3600),
+                                            apply=True, keep_signal_rows=False)
+            log.info(f"[RETENCJA] portfele: usunięto {report['deleted_rows']} migawek, "
+                     f"{report['deleted_changes']} zmian")
+        except Exception as e:          # porządki nie mogą zatrzymać bota
+            log.warning(f"[RETENCJA] portfele: pominięto: {e}")
+
+
 def main():
     """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
@@ -2709,13 +2741,8 @@ def main():
     while True:
         try:
             t = time.time()
-            if TRADE_RETENTION_DAYS > 0 and t >= next_retention:   # dobowa retencja CSV
-                if eng.ledger is not None:
-                    eng.prune_paper_history(TRADE_RETENTION_DAYS)
-                trade_retention.prune_configured(
-                    [LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
-                    log=lambda r: log.warning(f"[RETENCJA] {r['path']}: usunięto {r['removed']}, "
-                                              f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
+            if t >= next_retention:
+                daily_retention(eng)
                 next_retention = t + 86400.0
             if t >= next_scan:
                 eng.scan(src)

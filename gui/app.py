@@ -1533,8 +1533,7 @@ def _strategy_intelligence_payload() -> dict:
     try:
         if get_active_config is not None and list_strategy_manifests is not None:
             configs = {}
-            for m in (list_strategy_manifests() or []):
-                sid = m.get("strategy_id")
+            for sid in {m.get("strategy_id") for m in (list_strategy_manifests() or [])}:
                 cfg = get_active_config(sid)
                 if cfg is not None:
                     configs[sid] = cfg.get("params")

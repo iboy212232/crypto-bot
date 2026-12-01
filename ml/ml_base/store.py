@@ -496,14 +496,22 @@ def record_strategy_manifest(manifest, db_path=DEFAULT_DB):
     import uuid, time
     manifest_id = str(uuid.uuid4())
     now = time.time()
+    version, body = int(d.get("version", 1) or 1), json.dumps(d, default=str)
     con = connect(db_path)
     try:
+        row = con.execute(
+            """SELECT manifest_id FROM strategy_manifests
+               WHERE strategy_id=? AND version=? AND manifest_json=? LIMIT 1""",
+            (str(d.get("strategy_id")), version, body),
+        ).fetchone()
+        if row is not None:
+            return row[0]
         con.execute(
             """INSERT INTO strategy_manifests
                (manifest_id, strategy_id, version, status, manifest_json, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (manifest_id, str(d.get("strategy_id")), int(d.get("version", 1) or 1),
-             str(d.get("status", "active")), json.dumps(d, default=str), now, now),
+            (manifest_id, str(d.get("strategy_id")), version,
+             str(d.get("status", "active")), body, now, now),
         )
         con.commit()
     finally:
