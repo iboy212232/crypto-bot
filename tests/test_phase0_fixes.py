@@ -1,15 +1,20 @@
 """Pamięć pul, duplikaty manifestów, panel i dobowa retencja migawek."""
 
-import json
+import os
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import dex_bot
 from gui import app as gui_app
 from ml.ml_base import store
 from tests.ledger_helpers import use_temp_ledger
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class DonePoolsCapTests(unittest.TestCase):
@@ -61,22 +66,50 @@ class PanelTests(unittest.TestCase):
 
 
 class DailyRetentionTests(unittest.TestCase):
-    def run_retention(self, days, **mock):
-        with patch.object(dex_bot, "TRADE_RETENTION_DAYS", 0), \
-                patch.object(dex_bot, "WALLET_RETENTION_DAYS", days), \
+    def run_retention(self, wallet_days=0, trade_days=0, eng=None, **mock):
+        with patch.object(dex_bot, "TRADE_RETENTION_DAYS", trade_days), \
+                patch.object(dex_bot, "WALLET_RETENTION_DAYS", wallet_days), \
+                patch.object(dex_bot.trade_retention, "prune_configured"), \
                 patch("ml.ml_base.wallet.prune_wallet_snapshots", **mock) as prune:
-            dex_bot.daily_retention(None)
+            worker = dex_bot.daily_retention(eng)
+            if worker is not None:
+                worker.join(10)
         return prune
 
-    def test_off_by_default_setting(self):
+    def test_wallet_cleanup_off_when_zero(self):
         self.run_retention(0).assert_not_called()
 
     def test_deletes_old_history_including_signal_rows(self):
         prune = self.run_retention(2, return_value={"deleted_rows": 0, "deleted_changes": 0})
         prune.assert_called_once_with(2 * 86400, apply=True, keep_signal_rows=False)
 
-    def test_failure_does_not_stop_the_bot(self):
+    def test_wallet_cleanup_runs_off_the_trading_thread(self):
+        seen = []
+        self.run_retention(2, side_effect=lambda *a, **k: seen.append(threading.current_thread())
+                           or {"deleted_rows": 0, "deleted_changes": 0})
+        self.assertEqual(len(seen), 1)
+        self.assertIsNot(seen[0], threading.main_thread())
+
+    def test_wallet_failure_does_not_stop_the_bot(self):
         self.run_retention(2, side_effect=RuntimeError("db locked"))
+
+    def test_paper_history_is_pruned_when_enabled(self):
+        eng = MagicMock()
+        self.run_retention(0, trade_days=30, eng=eng)
+        eng.prune_paper_history.assert_called_once_with(30)
+
+    def test_paper_failure_does_not_starve_wallet_cleanup(self):
+        eng = MagicMock()
+        eng.prune_paper_history.side_effect = RuntimeError("ledger busy")
+        prune = self.run_retention(2, trade_days=30, eng=eng,
+                                   return_value={"deleted_rows": 0, "deleted_changes": 0})
+        prune.assert_called_once()
+
+    def test_wallet_cleanup_is_on_by_default(self):
+        env = {k: v for k, v in os.environ.items() if k != "WALLET_RETENTION_DAYS"}
+        out = subprocess.run([sys.executable, "-c", "import dex_bot; print(dex_bot.WALLET_RETENTION_DAYS)"],
+                             env=env, capture_output=True, text=True, cwd=ROOT, timeout=60)
+        self.assertEqual(out.stdout.strip().splitlines()[-1], "1.0", out.stderr[-300:])
 
 
 if __name__ == "__main__":

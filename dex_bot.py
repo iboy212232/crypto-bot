@@ -161,7 +161,7 @@ LIVE_DECISIONS_FILE = os.getenv("DEX_LIVE_DECISIONS_FILE") or os.path.join(
     os.path.dirname(LIVE_TRADES_FILE), "dex_live_decisions.jsonl")
 # Retencja zamkniętych transakcji (dni); 0 = nie usuwaj. Dotyczy plików paper i LIVE CSV.
 TRADE_RETENTION_DAYS = trade_retention.parse_retention_days(os.getenv("TRADE_RETENTION_DAYS", "0"))
-WALLET_RETENTION_DAYS = trade_retention.parse_retention_days(os.getenv("WALLET_RETENTION_DAYS", "0"))
+WALLET_RETENTION_DAYS = trade_retention.parse_retention_days(os.getenv("WALLET_RETENTION_DAYS", "1"))
 # Minimum SOL na opłaty, poniżej którego nie próbujemy sprzedawać.
 LIVE_MIN_EXIT_SOL = float(os.getenv("LIVE_MIN_EXIT_SOL", "0.005"))
 LIVE_EXIT_RECHECK_SEC = float(os.getenv("LIVE_EXIT_RECHECK_SEC", "60"))
@@ -2693,25 +2693,39 @@ def _log_live_readiness(executor):
                   "doładuj portfel - sprzedaże są wstrzymane")
 
 
+def _prune_wallet_history():
+    try:
+        from ml.ml_base.wallet import prune_wallet_snapshots
+        # Sygnały kopiowania trzymają własne ilości, więc ich migawki nie są chronione.
+        report = prune_wallet_snapshots(max(WALLET_RETENTION_DAYS * 86400, 3600),
+                                        apply=True, keep_signal_rows=False)
+        log.info(f"[RETENCJA] portfele: usunięto {report['deleted_rows']} migawek, "
+                 f"{report['deleted_changes']} zmian")
+    except Exception as e:          # porządki nie mogą zatrzymać bota
+        log.warning(f"[RETENCJA] portfele: pominięto: {e}")
+
+
 def daily_retention(eng):
-    """Raz na dobę: stare transakcje (ledger i CSV LIVE) oraz historia portfeli."""
+    """Raz na dobę: stare transakcje (ledger i CSV LIVE) oraz historia portfeli.
+
+    Historia portfeli idzie w osobnym wątku (trwa ok. minuty), żeby nie wstrzymywać
+    pętli bota. Zwraca ten wątek albo None.
+    """
     if TRADE_RETENTION_DAYS > 0:
-        if eng.ledger is not None:
-            eng.prune_paper_history(TRADE_RETENTION_DAYS)
-        trade_retention.prune_configured(
-            [LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
-            log=lambda r: log.warning(f"[RETENCJA] {r['path']}: usunięto {r['removed']}, "
-                                      f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
-    if WALLET_RETENTION_DAYS > 0:
         try:
-            from ml.ml_base.wallet import prune_wallet_snapshots
-            # Sygnały kopiowania trzymają własne ilości, więc ich migawki nie są chronione.
-            report = prune_wallet_snapshots(max(WALLET_RETENTION_DAYS * 86400, 3600),
-                                            apply=True, keep_signal_rows=False)
-            log.info(f"[RETENCJA] portfele: usunięto {report['deleted_rows']} migawek, "
-                     f"{report['deleted_changes']} zmian")
-        except Exception as e:          # porządki nie mogą zatrzymać bota
-            log.warning(f"[RETENCJA] portfele: pominięto: {e}")
+            if eng.ledger is not None:
+                eng.prune_paper_history(TRADE_RETENTION_DAYS)
+            trade_retention.prune_configured(
+                [LIVE_TRADES_FILE], TRADE_RETENTION_DAYS,
+                log=lambda r: log.warning(f"[RETENCJA] {r['path']}: usunięto {r['removed']}, "
+                                          f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
+        except Exception as e:      # następna próba za dobę; nie blokuje czyszczenia portfeli
+            log.warning(f"[RETENCJA] transakcje: pominięto: {e}")
+    if WALLET_RETENTION_DAYS <= 0:
+        return None
+    worker = threading.Thread(target=_prune_wallet_history, name="wallet-retention", daemon=True)
+    worker.start()
+    return worker
 
 
 def main():
