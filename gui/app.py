@@ -377,20 +377,6 @@ except Exception:  # pragma: no cover - panel działa też bez ML
     _scanner_summary = None
     _HAVE_SCAN_EVENTS = False
 
-try:  # pragma: no cover - zależne od ml/
-    from ml.ml_base.market_regime import latest_regime_snapshot, regime_summary
-    from ml.ml_base.adaptive_strategy import get_latest_recommendation, is_kill_switch_active
-    from ml.ml_base.store import list_strategy_manifests, rejections_summary, regime_coverage
-    from ml.ml_base.model_registry import get_champion, list_models
-    from ml.ml_base.parameter_optimizer import get_active_config
-    _HAVE_STRATEGY_INTEL = True
-except Exception:  # pragma: no cover - ml niedostępne
-    latest_regime_snapshot = regime_summary = None
-    get_latest_recommendation = is_kill_switch_active = None
-    list_strategy_manifests = rejections_summary = regime_coverage = None
-    get_champion = list_models = get_active_config = None
-    _HAVE_STRATEGY_INTEL = False
-
 scan_events = _scan_events_mod
 scanner_summary = _scanner_summary
 query_scan_events = getattr(scan_events, "query_scan_events", None) if scan_events is not None else None
@@ -763,13 +749,6 @@ def _wallet_detail_payload(address: str) -> dict:
     holdings = []
     if isinstance(latest, dict):
         holdings = _json_list(latest.get("holdings_json"))
-    activity = []
-    # Recent activity from persisted snapshots (best effort).
-    try:
-        if _HAVE_ONCHAIN:
-            from ml.ml_base.wallet import latest_wallet_snapshot as _lws
-    except Exception:
-        pass
     pnl = None
     if isinstance(latest, dict):
         pnl = latest.get("pnl_24h_usd")
@@ -778,7 +757,7 @@ def _wallet_detail_payload(address: str) -> dict:
         "address": address,
         "status": "baselined" if isinstance(latest, dict) else "no_baseline",
         "holdings": holdings,
-        "recent_activity": activity,
+        "recent_activity": [],
         "pnl_24h_usd": pnl,
         "pnl_7d_usd": (latest.get("pnl_7d_usd") if isinstance(latest, dict) else None),
         "win_rate": (latest.get("win_rate") if isinstance(latest, dict) else None),
@@ -1055,12 +1034,9 @@ def _copy_signals_for_token(token_or_mint: str) -> list:
     except Exception:
         return []
     try:
-        sigs = list_copy_signals(limit=1000, db_path=DEFAULT_DB if False else None)
+        sigs = list_copy_signals(limit=1000)
     except Exception:
-        try:
-            sigs = list_copy_signals(limit=1000)
-        except Exception:
-            return []
+        return []
     out = []
     for sig in sigs or []:
         if str(sig.get("token") or "") in (str(token_or_mint),) or str(sig.get("pool") or "") == str(token_or_mint):
