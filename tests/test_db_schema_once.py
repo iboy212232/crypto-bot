@@ -37,6 +37,19 @@ class SchemaOnceTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_file_emptied_in_place_gets_its_schema_again(self):
+        # Ten sam i-węzeł (system plików może go użyć ponownie po usunięciu pliku).
+        self.assertEqual(self.connect_n(1), 1)
+        inode = os.stat(self.path).st_ino
+        open(self.path, "wb").close()
+        self.assertEqual(os.stat(self.path).st_ino, inode)
+        con = db.connect(self.path)
+        try:
+            self.assertIsNotNone(con.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='decisions'").fetchone())
+        finally:
+            con.close()
+
     def test_different_files_each_get_a_schema(self):
         other = self.path.with_name("other.sqlite3")
         with patch.object(db, "init_schema", wraps=db.init_schema) as init:

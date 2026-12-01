@@ -412,7 +412,9 @@ def connect(db_path=None, *, force_sqlite=False):
             key = (str(path.resolve()), os.stat(path).st_ino)
         except OSError:
             key = None
-        if key is None or key not in _SCHEMA_READY:
+        # Ten sam numer może dostać nowy, pusty plik: przy trafieniu sprawdzamy jedną tabelę.
+        if key is None or key not in _SCHEMA_READY or conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='decisions'").fetchone() is None:
             init_schema(conn)
             if key is not None:
                 _SCHEMA_READY.add(key)
