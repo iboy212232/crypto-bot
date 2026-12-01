@@ -11,7 +11,7 @@ class EntrySlippageTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_blocks_entry_when_modeled_slippage_exceeds_limit(self):
+    def test_shrinks_entry_in_thin_pool_to_fit_slippage_limit(self):
         engine = dex_bot.Engine(persist=False)
         pool = {
             "mint": "mint",
@@ -34,11 +34,15 @@ class EntrySlippageTests(unittest.TestCase):
             patch("dex_bot.MAX_POSITION_USD", 100.0),
             patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
             patch("dex_bot.memory", None),
+            patch.object(engine, "_record_ml_decision"),
         ):
             engine._entries("pool", pool)
 
-        self.assertEqual(engine.pos, {})
-        self.assertTrue(engine.done)
+        # 100 USD w puli za 1000 USD dałoby 21% poślizgu; pozycja maleje do 45 USD (10%).
+        self.assertTrue(engine.pos)
+        for pos in engine.pos.values():
+            self.assertAlmostEqual(pos["usd"], 45.0)
+            self.assertLessEqual(pos["entry"] / pos["ref"] - 1, 0.10 + 1e-9)
 
     def test_allows_entry_at_or_below_slippage_limit(self):
         engine = dex_bot.Engine(persist=False)
