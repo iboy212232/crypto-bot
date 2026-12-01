@@ -20,6 +20,7 @@ class ShadowPredictionMigrationTests(unittest.TestCase):
             estimated_return_pct REAL NOT NULL)""")
         conn.commit()
         conn.close()
+        db._SCHEMA_READY.clear()   # nowy proces: schemat (i migracje) idą od nowa
 
     def columns(self):
         raw = sqlite3.connect(self.path)

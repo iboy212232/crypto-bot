@@ -393,6 +393,9 @@ def init_schema(conn):
     conn.commit()
 
 
+_SCHEMA_READY = set()
+
+
 def connect(db_path=None, *, force_sqlite=False):
     if force_sqlite or not database_url() or (db_path is not None and str(db_path) != str(DEFAULT_DB)):
         path = Path(db_path) if db_path is not None else DEFAULT_DB
@@ -404,7 +407,15 @@ def connect(db_path=None, *, force_sqlite=False):
         except Exception:
             pass
         conn = DBConnection(raw, "sqlite")
-        init_schema(conn)
+        # Schemat raz na plik (po numerze i-węzła, więc podmieniony plik dostaje go znowu).
+        try:
+            key = (str(path.resolve()), os.stat(path).st_ino)
+        except OSError:
+            key = None
+        if key is None or key not in _SCHEMA_READY:
+            init_schema(conn)
+            if key is not None:
+                _SCHEMA_READY.add(key)
         return conn
     if psycopg2 is None:
         raise RuntimeError("DATABASE_URL is set but psycopg2 is not installed")
