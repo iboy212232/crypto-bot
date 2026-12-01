@@ -1068,7 +1068,8 @@ class Engine:
                 position_id=pos["position_id"], mode="PAPER", arm=pos["arm"], mint=pos["mint"],
                 entry_ts=float(pos["t0"]), pool=pos.get("pool"), name=pos.get("name"),
                 entry_price=pos.get("entry"), qty=pos.get("qty"), size_usd=pos.get("usd"),
-                decision_id=pos.get("decision_id")))
+                decision_id=pos.get("decision_id"),
+                link_confidence="exact" if pos.get("decision_id") else "none"))
             return True
         except LedgerError as e:
             log.error(f"[{pos['arm']}] nie zapisano otwarcia {pos.get('name')} w ledgerze: {e}")

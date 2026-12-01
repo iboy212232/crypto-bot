@@ -154,6 +154,20 @@ class EngineHistoryTests(HistoryTestCase):
         self.assertEqual(len(dex_bot.open_trade_ledger().history_rows("PAPER")), 1)
         self.assertFalse(self.path.exists())                  # żadnego CSV
 
+    def test_open_with_ml_decision_is_linked_exactly(self):
+        eng = self.engine()
+        pos = dict(arm="momentum_fast", name="TOK", mint="m1", pool="p1", ref=1.0, entry=1.0,
+                   qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=5000.0, real=False,
+                   decision_id="dec-1")
+        self.assertTrue(eng._ledger_open_paper(pos))
+        eng._write_trade(dict(position_id=pos["position_id"], ts=1100, arm="momentum_fast",
+                              name="TOK", mint="m1", pool="p1", entry_ts=1000, entry_price=1.0,
+                              exit_price=1.1, qty=10.0, usd=10.0, pnl_usd=1.0, pnl_pct=10.0,
+                              reason="target", hold_min=1.7))
+        exported = eng.ledger.export_training_rows()
+        self.assertEqual([(t["decision_id"], t["link_confidence"]) for t in exported],
+                         [("dec-1", "exact")])
+
     def test_close_retry_after_failure_does_not_duplicate(self):
         eng = self.engine()
         pos = dict(arm="momentum_fast", name="TOK", mint="m1", pool="p1", ref=1.0, entry=1.0,
