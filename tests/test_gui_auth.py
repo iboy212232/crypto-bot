@@ -1,0 +1,43 @@
+"""Logowanie panelu: porównanie tokenu i ostrzeżenie o otwartym panelu."""
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from gui import app as gui_app
+
+
+def handler(header):
+    return SimpleNamespace(headers={"Authorization": header} if header is not None else {})
+
+
+class AuthTests(unittest.TestCase):
+    def check(self, token, header):
+        with patch.object(gui_app, "GUI_AUTH_TOKEN", token):
+            return gui_app.Handler._auth_ok(handler(header))
+
+    def test_no_token_means_open(self):
+        self.assertTrue(self.check("", None))
+
+    def test_correct_token_passes(self):
+        self.assertTrue(self.check("s3cret", "Bearer s3cret"))
+
+    def test_wrong_or_missing_token_fails(self):
+        self.assertFalse(self.check("s3cret", "Bearer nope"))
+        self.assertFalse(self.check("s3cret", None))
+
+    def test_non_ascii_header_is_rejected_not_a_crash(self):
+        self.assertFalse(self.check("s3cret", "Bearer zażółć"))
+
+
+class ExposureWarningTests(unittest.TestCase):
+    def test_warns_when_public_without_token(self):
+        self.assertIn("GUI_AUTH_TOKEN", gui_app.exposure_warning("0.0.0.0", ""))
+
+    def test_quiet_when_local_or_protected(self):
+        self.assertIsNone(gui_app.exposure_warning("127.0.0.1", ""))
+        self.assertIsNone(gui_app.exposure_warning("0.0.0.0", "s3cret"))
+
+
+if __name__ == "__main__":
+    unittest.main()

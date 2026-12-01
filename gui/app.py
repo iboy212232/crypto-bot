@@ -22,6 +22,7 @@ jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
 import os
 import sys
 import csv
+import hmac
 import json
 import math
 import time
@@ -1853,7 +1854,8 @@ class Handler(BaseHTTPRequestHandler):
     def _auth_ok(self):
         if not GUI_AUTH_TOKEN:
             return True
-        return self.headers.get("Authorization", "").strip() == "Bearer " + GUI_AUTH_TOKEN
+        sent = self.headers.get("Authorization", "").strip()
+        return hmac.compare_digest(sent.encode(), ("Bearer " + GUI_AUTH_TOKEN).encode())
 
     def do_GET(self):
         if not self._auth_ok():
@@ -3678,7 +3680,19 @@ refresh();
 """
 
 
+def exposure_warning(host, token):
+    """Tekst ostrzeżenia, gdy panel (start/stop bota, zapis .env) jest widoczny w sieci bez tokenu."""
+    if token or host in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return (f"UWAGA: panel nasłuchuje na {host} bez GUI_AUTH_TOKEN - każdy w sieci może "
+            "uruchomić lub zatrzymać bota i zmienić ustawienia. Ogranicz port do localhost "
+            "albo postaw przed panelem proxy z logowaniem.")
+
+
 def main():
+    warning = exposure_warning(HOST, GUI_AUTH_TOKEN)
+    if warning:
+        print(warning, flush=True)
     try:
         srv = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as e:
