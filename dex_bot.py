@@ -2697,8 +2697,11 @@ def _prune_wallet_history():
     try:
         from ml.ml_base.wallet import prune_wallet_snapshots
         # Sygnały kopiowania trzymają własne ilości, więc ich migawki nie są chronione.
+        # Małe partie z przerwą: blokada zapisu trwa ok. sekundy, więc zapisy bota nie dostają
+        # "database is locked" (limit oczekiwania to 5 s).
         report = prune_wallet_snapshots(max(WALLET_RETENTION_DAYS * 86400, 3600),
-                                        apply=True, keep_signal_rows=False)
+                                        apply=True, keep_signal_rows=False,
+                                        batch_size=10, pause_sec=0.5)
         log.info(f"[RETENCJA] portfele: usunięto {report['deleted_rows']} migawek, "
                  f"{report['deleted_changes']} zmian")
     except Exception as e:          # porządki nie mogą zatrzymać bota

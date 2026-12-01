@@ -81,7 +81,8 @@ class DailyRetentionTests(unittest.TestCase):
 
     def test_deletes_old_history_including_signal_rows(self):
         prune = self.run_retention(2, return_value={"deleted_rows": 0, "deleted_changes": 0})
-        prune.assert_called_once_with(2 * 86400, apply=True, keep_signal_rows=False)
+        prune.assert_called_once_with(2 * 86400, apply=True, keep_signal_rows=False,
+                                      batch_size=10, pause_sec=0.5)
 
     def test_wallet_cleanup_runs_off_the_trading_thread(self):
         seen = []
