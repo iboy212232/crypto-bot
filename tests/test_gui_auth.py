@@ -34,6 +34,10 @@ class ExposureWarningTests(unittest.TestCase):
     def test_warns_when_public_without_token(self):
         self.assertIn("GUI_AUTH_TOKEN", gui_app.exposure_warning("0.0.0.0", ""))
 
+    def test_quiet_when_container_port_is_published_on_localhost_only(self):
+        self.assertIsNone(gui_app.exposure_warning("0.0.0.0", "", bind="127.0.0.1"))
+        self.assertIn("GUI_AUTH_TOKEN", gui_app.exposure_warning("0.0.0.0", "", bind="0.0.0.0"))
+
     def test_quiet_when_local_or_protected(self):
         self.assertIsNone(gui_app.exposure_warning("127.0.0.1", ""))
         self.assertIsNone(gui_app.exposure_warning("0.0.0.0", "s3cret"))

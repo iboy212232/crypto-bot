@@ -112,6 +112,8 @@ services:
       # 0.0.0.0 wewnątrz kontenera jest celowe; adres hosta kontroluje GUI_BIND_ADDRESS.
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
+      # Bez tego panel uznaje, że port jest otwarty w sieci, i ostrzega przy braku tokenu.
+      GUI_BIND_ADDRESS: ${GUI_BIND_ADDRESS:-127.0.0.1}
     volumes:
       - /DATA/AppData/cryptobot/data:/app/data
     ports:

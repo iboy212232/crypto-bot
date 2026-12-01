@@ -3656,9 +3656,14 @@ refresh();
 """
 
 
-def exposure_warning(host, token):
-    """Tekst ostrzeżenia, gdy panel (start/stop bota, zapis .env) jest widoczny w sieci bez tokenu."""
-    if token or host in ("127.0.0.1", "localhost", "::1"):
+def exposure_warning(host, token, bind=None):
+    """Tekst ostrzeżenia, gdy panel (start/stop bota, zapis .env) jest widoczny w sieci bez tokenu.
+
+    ``bind`` to adres, na którym Docker publikuje port (GUI_BIND_ADDRESS); w kontenerze
+    panel słucha na 0.0.0.0, co przy porcie tylko na localhost jest bezpieczne.
+    """
+    local = ("127.0.0.1", "localhost", "::1")
+    if token or host in local or bind in local:
         return None
     return (f"UWAGA: panel nasłuchuje na {host} bez GUI_AUTH_TOKEN - każdy w sieci może "
             "uruchomić lub zatrzymać bota i zmienić ustawienia. Ogranicz port do localhost "
@@ -3666,7 +3671,7 @@ def exposure_warning(host, token):
 
 
 def main():
-    warning = exposure_warning(HOST, GUI_AUTH_TOKEN)
+    warning = exposure_warning(HOST, GUI_AUTH_TOKEN, os.getenv("GUI_BIND_ADDRESS"))
     if warning:
         print(warning, flush=True)
     try:
