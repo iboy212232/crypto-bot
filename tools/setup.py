@@ -194,7 +194,7 @@ def interactive_setup():
     print("=== cryptobot: pierwsze uruchomienie ===")
     print("Demo/papier nie potrzebuje portfela ani konta. Portfel jest wymagany")
     print("tylko w trybie live (prawdziwe środki).")
-    print("\nKlucze API (Jupiter, GMGN) są opcjonalne - bez nich bot działa wolniej,")
+    print("\nKlucze API (Jupiter) są opcjonalne - bez nich bot działa wolniej,")
     print("ale nadal zbiera dane i uczy się na papierze.")
 
     mode_choice = choose("Tryb pracy:", [

@@ -591,7 +591,6 @@ def snapshot():
         rpc_label="publiczny" if rpc in ("", SETUP.PUBLIC_RPC) else SETUP.mask(rpc),
         wallet=os.path.basename(wallet_path) if wallet_path else ("base58" if wallet_b58 else ""),
         jupiter=bool(config_get("JUPITER_API_KEY", "")),
-        gmgn=bool(config_get("GMGN_API_KEY", "")),
         dexscreener=bool(config_get("DEXSCREENER_API_KEY", "")),
         rugcheck=bool(config_get("RUGCHECK_API_KEY", "")),
         min_age=config_get("MIN_AGE_MIN", "10"),
@@ -1724,9 +1723,6 @@ def save_setup(data):
         values["X_BEARER_TOKEN"] = x_bearer
 
     # --- Klucze API źródeł danych (opcjonalne) ---
-    gmgn_key = str(data.get("gmgn_api_key") or "").strip()
-    if gmgn_key:
-        values["GMGN_API_KEY"] = gmgn_key
     ds_key = str(data.get("dexscreener_api_key") or "").strip()
     if ds_key:
         values["DEXSCREENER_API_KEY"] = ds_key
@@ -2377,7 +2373,6 @@ textarea:focus{outline:none;border-color:var(--accent)}
 
     <div class="setup-step" data-step="2">
       <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
-      <div class="field"><label for="s_gmgn">GMGN_API_KEY (opcjonalny)</label><input id="s_gmgn" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="field"><label for="s_dexscreener">DEXSCREENER_API_KEY (opcjonalny)</label><input id="s_dexscreener" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="field"><label for="s_rugcheck">RUGCHECK_API_KEY (opcjonalny)</label><input id="s_rugcheck" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="details-block">
@@ -2754,7 +2749,6 @@ function fillSetup(s) {
   $('s_path').value = '';
   $('s_b58').value = '';
   $('s_jup').value = '';
-  $('s_gmgn').value = '';
   $('s_dexscreener').value = '';
   $('s_rugcheck').value = '';
   $('s_x_bearer').value = '';
@@ -2803,7 +2797,6 @@ function renderSummary() {
     push('Portfel', $('s_wallet_kind').value === 'file' ? $('s_path').value : 'base58');
   }
   push('Jupiter API', $('s_jup').value ? 'ustawiony' : 'bez zmian');
-  push('GMGN API', $('s_gmgn').value ? 'ustawiony' : 'bez zmian');
   push('DexScreener API', $('s_dexscreener').value ? 'ustawiony' : 'bez zmian');
   push('RugCheck API', $('s_rugcheck').value ? 'ustawiony' : 'bez zmian');
   push('Weryfikacja X', $('s_x_required').checked ? 'wł.' : 'wył.');
@@ -2833,7 +2826,6 @@ async function saveSetup() {
     wallet_kind: kind,
     wallet: kind === 'file' ? $('s_path').value : $('s_b58').value,
     jupiter: $('s_jup').value,
-    gmgn_api_key: $('s_gmgn').value,
     dexscreener_api_key: $('s_dexscreener').value,
     rugcheck_api_key: $('s_rugcheck').value,
     x_verify_required: $('s_x_required').checked,
@@ -2863,7 +2855,6 @@ async function saveSetup() {
     if (j.ok) {
       $('s_b58').value = '';
       $('s_jup').value = '';
-      $('s_gmgn').value = '';
       $('s_dexscreener').value = '';
       $('s_rugcheck').value = '';
       $('s_x_bearer').value = '';

@@ -9,7 +9,6 @@ rozbudowywać. Pierwsze uruchomienie opisuje [`README.md`](README.md).
 ```text
 cryptobot/
 ├── dex_bot.py              # główny bot: skan, strategie, pozycje, pętla
-├── gmgn.py                 # opcjonalne dane GMGN (smart money, KOL, rug)
 ├── jupiter_exec.py         # wyceny i prawdziwe swapy przez Jupitera
 ├── ai_advisor.py           # opcjonalny doradca AI (veto/review)
 ├── memory.py               # pamięć: WARN/PATTERN, EMA, szok, TTL
@@ -88,10 +87,10 @@ Kolejność pętli głównej:
 
 ### `LiveSource`
 
-- `new_pools()` — GMGN (jeśli jest klucz) → GeckoTerminal → DexScreener,
+- `new_pools()` — GeckoTerminal → DexScreener,
 - `multi()` — dane wielu pul naraz; fallback DexScreener, backoff przy 429,
-- `prefetch()` / `safe_many()` — batch RPC + RugCheck + opcjonalnie GMGN,
-- cache: twarde cechy mintu na zawsze, RugCheck/GMGN z TTL.
+- `prefetch()` / `safe_many()` — batch RPC + RugCheck,
+- cache: twarde cechy mintu na zawsze, RugCheck z TTL.
 
 ### `Engine`
 

@@ -35,11 +35,7 @@ class EntrySignalTests(unittest.TestCase):
         self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=9.9, buys=10, sells=5)))
         self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=10, buys=5, sells=5)))
 
-    def test_momentum_accepts_gmgn_payload_without_sell_history(self):
-        arm = dex_bot.ARMS["momentum_fast"]
-        self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=5, pc_h1=0, sells=0, _source="gmgn")))
-
-    def test_dip_requires_rebound_and_rejects_gmgn_style(self):
+    def test_dip_requires_rebound(self):
         arm = dex_bot.ARMS["dip_after_pump"]
         self.assertTrue(dex_bot.entry_signal(arm, pool(pc_m5=-8, pc_h1=30, buys=7, sells=10)))
         self.assertFalse(dex_bot.entry_signal(arm, pool(pc_m5=-21, pc_h1=30, buys=10, sells=5)))

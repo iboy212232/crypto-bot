@@ -66,13 +66,13 @@ W skrócie: **skanuje nowe pule → odsiewa śmieci → testuje kilka strategii
 równolegle na papierze → raportuje, która strategia faktycznie zarabia.**
 
 ```text
-nowe pule (GMGN / GeckoTerminal / DexScreener)
+nowe pule (GeckoTerminal / DexScreener)
         │
         ▼
 tanie filtry: płynność, wiek, sprzedaże, cena
         │
         ▼
-twarde bezpieczeństwo: mint/freeze authority, Token-2022, RugCheck (+ GMGN)
+twarde bezpieczeństwo: mint/freeze authority, Token-2022, RugCheck
         │
         ▼
 4 ramiona strategii → papierowe wejścia (albo LIVE, jeśli włączysz)
@@ -163,7 +163,7 @@ Pełna instrukcja LIVE: [`LIVE.md`](LIVE.md).
 
 - Python 3.11–3.12 (zalecane),
 - połączenie z internetem,
-- opcjonalnie: klucz Jupitera (lepsze limity wycen), klucz GMGN (więcej danych),
+- opcjonalnie: klucz Jupitera (lepsze limity wycen),
   własny RPC Solany (stabilność).
 
 Do trybu `off` **nie potrzebujesz żadnego klucza API**.
@@ -366,8 +366,6 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `SOLANA_RPC` | publiczny | stabilniejszy RPC = mniej błędów |
 | `SOLANA_RPC_FALLBACKS` | — | dodatkowe endpointy (przecinki) |
 | `RPC_FAILOVER_ENABLED` | `true` | failover RPC (tylko odczyt) |
-| `GMGN_API_KEY` | — | bogatsze dane i kontrole (opcjonalne) |
-| `GMGN_PRESET` | `strict` | preset filtrów trenches (safe/smart-money/strict) |
 | `DEXSCREENER_API_KEY` | — | wyższe limity (opcjonalne) |
 | `RUGCHECK_API_KEY` | — | wyższe limity (opcjonalne) |
 | `X_VERIFY_REQUIRED` | `false` | dodatkowy gate weryfikacji X/Twitter |
@@ -397,10 +395,8 @@ Przed wejściem bot wykonuje kilka niezależnych kontroli:
    Token-2022 (transfer fee, permanent delegate itd.).
 2. **RugCheck**: raport zagrożeń (np. `Low Liquidity`,
    `Creator history of rugged tokens`).
-3. **GMGN token/security** (opcjonalnie): honeypot, blacklist, podatki
-   buy/sell, koncentracja top-10, spalony LP, flagi ryzyka.
-4. **Jupiter** (tylko `quote`/`live`): wykonalność wejścia i round-trip.
-5. **X/Twitter** (opcjonalny gate): wiek konta, obserwujący, posty.
+3. **Jupiter** (tylko `quote`/`live`): wykonalność wejścia i round-trip.
+4. **X/Twitter** (opcjonalny gate): wiek konta, obserwujący, posty.
 
 **Żadna kontrola nie gwarantuje bezpieczeństwa.** To filtry ograniczające
 ryzyko, a nie certyfikat. Token może przejść wszystkie kontrole i nadal spaść
@@ -531,7 +527,7 @@ Get-NetTCPConnection -LocalPort 8765 |
 
 ### `429` i długie pauzy
 
-To rate limit dostawcy. Dodaj `JUPITER_API_KEY` / `GMGN_API_KEY`, zwiększ
+To rate limit dostawcy. Dodaj `JUPITER_API_KEY`, zwiększ
 `SCAN_SEC` albo uruchom mniej instancji.
 
 ### Bot nie otwiera żadnych pozycji

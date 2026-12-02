@@ -28,7 +28,7 @@ Uruchom:  python dex_bot.py
 
 # Spis treści (sekcje):
 # 1. Konfiguracja i progi (env, ARMS)
-# 2. Źródła danych (GeckoTerminal, DexScreener, RugCheck, GMGN)
+# 2. Źródła danych (GeckoTerminal, DexScreener, RugCheck)
 # 3. Engine - stan i persystencja (_load, _save)
 # 4. Engine - skan i tick (scan, tick, done_pools)
 # 5. Engine - wejścia (_entries, entry_signal, cheap_ok)
@@ -58,11 +58,6 @@ try:
     import ai_advisor
 except Exception:  # doradca jest opcjonalny, jego brak nie może wywalić bota
     ai_advisor = None
-
-try:
-    import gmgn
-except Exception:  # GMGN jest opcjonalny - bez klucza API bot używa GeckoTerminal
-    gmgn = None
 
 try:
     import x_verify
@@ -288,27 +283,18 @@ def entry_signal(c, p):
     - flow: przewaga kupujących nad sprzedającymi.
     """
     buys, sells = p["buys"], max(p["sells"], 1)
-    # Source identity must be explicit. Missing metrics from another provider
-    # must not accidentally relax entry rules.
-    gmgn_style = str(p.get("_source", "")).lower().startswith("gmgn")
     if c["kind"] == "momentum":
-        h1_ok = True if gmgn_style else p["pc_h1"] >= c["h1"]
-        sells_ok = True if gmgn_style else buys > sells
-        return p["pc_m5"] >= c["m5"] and h1_ok and sells_ok
+        return p["pc_m5"] >= c["m5"] and p["pc_h1"] >= c["h1"] and buys > sells
     if c["kind"] == "dip":
-        if gmgn_style:
-            return False
         return p["pc_h1"] >= c["h1"] and -20 < p["pc_m5"] <= c["m5"] and buys >= 0.7 * sells
     if c["kind"] == "flow":
-        if p.get("buyers") is None and not gmgn_style:
+        if p.get("buyers") is None:
             return False
-        buyers_min = 5 if gmgn_style else c["buyers"]
-        ratio_min = 1.2 if gmgn_style else c["ratio"]
         ratio = buys / sells if p.get("sells", 0) > 0 else buys
         buyers = p.get("buyers")
         if buyers is None:
             buyers = 0
-        return buyers >= buyers_min and ratio >= ratio_min and p["pc_m5"] > 0
+        return buyers >= c["buyers"] and ratio >= c["ratio"] and p["pc_m5"] > 0
     return False
 
 # ---------- Źródła danych ----------
@@ -450,24 +436,11 @@ class LiveSource:
         self.s = requests.Session()      # keep-alive: mniej TLS-owych round-tripów
         self._hard = {}                  # mint -> (ok, powód)  - cechy NIEZMIENNE
         self._soft = {}                  # mint -> (ok, powód, do_kiedy) - RugCheck z TTL
-        self._gsec = {}                  # mint -> (ok, powód, do_kiedy) - GMGN security z TTL
-        self._gmgn_cache = {}            # pool -> p (dla pul GMGN, bo GeckoTerminal ich nie zna)
-        self._gmgn_last = 0.0
         self._multi_backoff_until = 0.0
         self._ds_pools = set()           # adresy par DexScreener (routing w multi)  # czas, do którego pomijamy multi po błędzie API
 
     def new_pools(self):
-        """Zwraca świeże pule z GMGN, GeckoTerminal i DexScreener (bez duplikatów)."""
-        # GMGN (jeśli skonfigurowany) daje bogatsze dane: smart money, KOL, rug ratio.
-        if gmgn is not None and gmgn.available():
-            pools = gmgn.trenches()
-            if pools:
-                for p in pools:
-                    self._gmgn_cache[p["pool"]] = dict(p)
-                self._gmgn_last = time.time()
-                log.info(f"Skan GMGN: pobrano {len(pools)} pul")
-                return pools
-
+        """Zwraca świeże pule z GeckoTerminal i DexScreener (bez duplikatów)."""
         # GeckoTerminal
         gt_pools = []
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
@@ -515,18 +488,9 @@ class LiveSource:
 
     def multi(self, addrs):
         """Pobiera aktualne dane wielu pul naraz, z cache i fallbackiem DexScreener."""
-        # Odśwież cache GMGN co 60 s
-        if gmgn is not None and gmgn.available() and time.time() - self._gmgn_last > 60:
-            try:
-                for p in (gmgn.trenches() or []):
-                    self._gmgn_cache[p["pool"]] = dict(p)
-                self._gmgn_last = time.time()
-            except Exception:
-                pass
-
         out = []
         ds_addrs = [a for a in addrs if a in self._ds_pools]
-        gt_addrs = [a for a in addrs if a not in self._ds_pools and a not in self._gmgn_cache]
+        gt_addrs = [a for a in addrs if a not in self._ds_pools]
 
         # GeckoTerminal (z backoffem)
         gt_failed = False
@@ -572,12 +536,6 @@ class LiveSource:
                     out.append(parse_ds_pair(p))
             except Exception as e:
                 log.debug(f"multi: DexScreener ds_pools: {e}")
-
-        # GMGN cache
-        found = {p["pool"] for p in out}
-        for a in addrs:
-            if a not in found and a in self._gmgn_cache:
-                out.append(dict(self._gmgn_cache[a]))
 
         # Jesli wszystko padlo (GT backoff + brak DS) - sygnal dla ticka
         if gt_failed and not ds_addrs and not out:
@@ -699,34 +657,15 @@ class LiveSource:
         return out
 
     def _soft_check(self, m):
-        """RugCheck + GMGN security dla jednego mintu. Zwraca (ok, powód, TTL)."""
-        ok, why, ttl = self._rugcheck(m)
-        if ok and gmgn is not None and gmgn.available():
-            c = self._gsec.get(m)
-            if c and c[2] > time.time():
-                ok2, why2 = c[0], c[1]
-            else:
-                gmgn_ttl = SAFE_TTL_SEC
-                try:
-                    ok2, why2 = gmgn.safety(m)
-                except Exception as e:
-                    ok2, why2 = False, f"GMGN niedostępny: {e}"
-                    gmgn_ttl = 60.0
-                low = str(why2).lower()
-                if (not ok2 and ("niedostęp" in low or "brak danych" in low
-                                 or "timeout" in low or "rpc" in low)):
-                    gmgn_ttl = min(gmgn_ttl, 60.0)
-                self._gsec[m] = (ok2, why2, time.time() + gmgn_ttl)
-            if not ok2:
-                ok, why = False, why2
-        return ok, why, ttl
+        """RugCheck dla jednego mintu. Zwraca (ok, powód, TTL)."""
+        return self._rugcheck(m)
 
     def safe(self, mint):
         """(ok, powód). Konserwatywnie: brak danych = odrzucenie. Cache-first."""
         return self.safe_many([mint]).get(mint, (False, "brak werdyktu"))
 
     def _trim(self):
-        for c in (self._hard, self._soft, self._gsec):
+        for c in (self._hard, self._soft):
             if len(c) > SAFE_CACHE_MAX:
                 for k in list(c)[:len(c) - SAFE_CACHE_MAX]:
                     del c[k]
@@ -735,14 +674,9 @@ class LiveSource:
 def cheap_ok(p):
     """Tanie filtry przed drogą weryfikacją: płynność, wiek, sprzedaże, cena.
 
-    GeckoTerminal: brak selli w 5 min = honeypot (MIN_SELLS_M5). GMGN daje tylko
-    24h (lub 0), więc dla źródeł bez danych 5-min pomijamy ten filtr.
+    GeckoTerminal: brak selli w 5 min = honeypot (MIN_SELLS_M5).
     """
-    gmgn_style = str(p.get("_source", "")).lower().startswith("gmgn")
-    if gmgn_style:
-        sells_ok = (p["sells"] == 0) or (p["sells"] >= MIN_SELLS_M5)
-    else:
-        sells_ok = p["sells"] >= MIN_SELLS_M5
+    sells_ok = p["sells"] >= MIN_SELLS_M5
     buyers = p.get("buyers")
     buyers_ok = buyers is None or buyers == 0 or buyers >= MIN_BUYERS_M5
     return (p["liq"] >= MIN_LIQ and MIN_AGE_MIN <= p["age"] <= MAX_AGE_H * 60
@@ -783,12 +717,7 @@ def _cheap_rejection_reason(p):
     if not (MIN_AGE_MIN <= age <= MAX_AGE_H * 60):
         return "OTHER", f"wiek {age} poza zakresem [{MIN_AGE_MIN}, {MAX_AGE_H * 60}]"
     sells = p.get("sells", 0)
-    gmgn_style = str(p.get("_source", "")).lower().startswith("gmgn")
-    if gmgn_style:
-        sells_ok = (sells == 0) or (sells >= MIN_SELLS_M5)
-    else:
-        sells_ok = sells >= MIN_SELLS_M5
-    if not sells_ok:
+    if sells < MIN_SELLS_M5:
         return "OTHER", f"za mało selli m5: {sells} < {MIN_SELLS_M5}"
     buyers = p.get("buyers")
     if buyers is not None and not ((buyers == 0) or (buyers >= MIN_BUYERS_M5)):
@@ -825,8 +754,6 @@ def _rejection_code_for(reason):
 
 def _rejection_provider_for(reason):
     text = str(reason or "")
-    if "GMGN" in text:
-        return "gmgn"
     if "X:" in text:
         return "x"
     if "RugCheck" in text:
@@ -1751,7 +1678,7 @@ class Engine:
                 self._live_audit("NEEDS_REVIEW", key, pos, "interrupted_during_sell")
 
     def _holders_for(self, mint):
-        """Liczba holderów z raportu RugCheck (ten sam sens co holder_count z GMGN).
+        """Liczba holderów z raportu RugCheck.
 
         Tylko do zapisu cech decyzji: wynik nie wpływa na wejście. Brak danych = None.
         Cache na godzinę, żeby nie odpytywać tego samego mintu przy każdym wejściu.
