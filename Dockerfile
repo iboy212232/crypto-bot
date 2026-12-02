@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY ml/requirements-ml.txt ml/requirements-ml.txt
+RUN pip install --no-cache-dir -r requirements.txt -r ml/requirements-ml.txt
 
 COPY . .
 
