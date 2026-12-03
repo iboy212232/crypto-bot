@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -36,7 +37,8 @@ def config(path=None):
     except Exception:
         stored = {}
     get = lambda k, d="": stored.get(k) or os.environ.get(k, d)
-    return dict(enabled=get("NTFY_ENABLED", "off") == "on", url=get("NTFY_URL"),
+    return dict(enabled=get("NTFY_ENABLED", "off") == "on",
+                url=os.environ.get("NTFY_URL", "").strip(),     # tylko środowisko, patrz SCHEMA
                 topic=get("NTFY_TOPIC"), quiet=get("NTFY_QUIET"),
                 token=os.environ.get("NTFY_TOKEN", ""))
 
@@ -87,9 +89,13 @@ def _redact(text, cfg):
 
 
 def _post(cfg, row):
-    headers = {"Authorization": f"Bearer {cfg['token']}"} if cfg["token"] else {}
+    # Token tylko po HTTPS i bez userinfo w adresie; po http (np. ntfy w LAN) idzie bez tokenu.
+    parts = urlsplit(cfg["url"])
+    secure = parts.scheme == "https" and "@" not in parts.netloc
+    headers = {"Authorization": f"Bearer {cfg['token']}"} if cfg["token"] and secure else {}
     # JSON: ntfy przyjmuje UTF-8 w tytule, którego nagłówki HTTP nie unoszą. TLS: domyślnie weryfikowany.
-    return requests.post(cfg["url"].rstrip("/"), headers=headers, timeout=10, json=dict(
+    return requests.post(cfg["url"].rstrip("/"), headers=headers, timeout=10,
+                         allow_redirects=False, json=dict(
         topic=cfg["topic"], title=row["title"], message=row["body"], priority=row["priority"]))
 
 

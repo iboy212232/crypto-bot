@@ -21,10 +21,9 @@ SCHEMA = {
     "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True),
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True),
     "AI_MODE": dict(type=str, choices=("off", "veto", "helper"), restart=True),
-    # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token to sekret
-    # (tylko zmienna NTFY_TOKEN), nie ma go tutaj.
+    # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera
+    # (NTFY_TOKEN, NTFY_URL) są tylko w środowisku: zmieniony z panelu adres wysłałby token obcemu hostowi.
     "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False),
-    "NTFY_URL": dict(type=str, regex=r"https?://[^\s/]+(/[^\s]*)?", restart=False),
     "NTFY_TOPIC": dict(type=str, regex=r"[A-Za-z0-9_-]{1,64}", restart=False),
     "NTFY_QUIET": dict(type=str, regex=r"|([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d",
                        restart=False),

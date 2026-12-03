@@ -25,9 +25,10 @@ class NotifyTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "s.sqlite3"
-        sa.update({"NTFY_ENABLED": "on", "NTFY_URL": "https://ntfy.example",
-                   "NTFY_TOPIC": "bot", "NTFY_QUIET": "22:00-07:00"}, "owner", self.path)
-        env = patch.dict("os.environ", {"NTFY_TOKEN": "tk_secret"})
+        sa.update({"NTFY_ENABLED": "on", "NTFY_TOPIC": "bot",
+                   "NTFY_QUIET": "22:00-07:00"}, "owner", self.path)
+        env = patch.dict("os.environ", {"NTFY_TOKEN": "tk_secret",
+                                        "NTFY_URL": "https://ntfy.example"})
         env.start()
         self.addCleanup(env.stop)
 
@@ -50,8 +51,17 @@ class NotifyTests(unittest.TestCase):
         self.assertEqual(kw["headers"], {"Authorization": "Bearer tk_secret"})
         self.assertEqual(kw["json"]["topic"], "bot")
         self.assertTrue(post.call_args.args[0].startswith("https://"))
+        self.assertFalse(kw["allow_redirects"])
         self.assertNotIn("verify", kw)             # TLS zostaje domyślnie weryfikowany
         self.assertEqual(self.status(), [("sent", 1)])
+
+    def test_token_is_not_sent_over_http_or_with_userinfo(self):
+        for url in ("http://ntfy.lan", "https://user:pw@ntfy.example"):
+            with patch.dict("os.environ", {"NTFY_URL": url}):
+                self.emit(key=url)
+                with patch.object(notify.requests, "post", return_value=resp(200)) as post:
+                    notify.deliver_due(self.path, NOON)
+                self.assertEqual(post.call_args.kwargs["headers"], {})
 
     def test_duplicate_key_is_queued_once(self):
         self.assertTrue(self.emit())
@@ -102,7 +112,8 @@ class NotifyTests(unittest.TestCase):
         self.assertFalse(notify.in_quiet("", NIGHT))
 
     def test_settings_reject_bad_url_and_topic(self):
-        for k, v in (("NTFY_URL", "ftp://x"), ("NTFY_TOPIC", "a b"), ("NTFY_QUIET", "25:00-01:00")):
+        for k, v in (("NTFY_URL", "https://evil.example"), ("NTFY_TOPIC", "a b"),
+                     ("NTFY_QUIET", "25:00-01:00")):
             with self.assertRaises(sa.SettingsError):
                 sa.update({k: v}, "owner", self.path)
 
