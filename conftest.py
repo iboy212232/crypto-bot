@@ -2,3 +2,4 @@
 import os
 
 os.environ.setdefault("SHADOW_ENABLED", "false")
+os.environ.setdefault("FX_OFFLINE", "1")
