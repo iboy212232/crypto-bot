@@ -29,6 +29,10 @@ def effective_limits(stage, env):
 class StageState:
     def __init__(self, path):
         self.path = path
+        self.reload()
+
+    def reload(self):
+        path = self.path
         self.stage, self.clean_streak, self.history = 1, 0, []
         try:
             with open(path, encoding="utf-8") as f:

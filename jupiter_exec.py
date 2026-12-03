@@ -495,7 +495,7 @@ class Jupiter:
 
     def token_balance(self, mint):
         """Saldo danego mint w jednostkach raw (SPL i Token-2022)."""
-        r = self._rpc("getTokenAccountsByOwner", [self.pub, {"mint": mint}, {"encoding": "jsonParsed"}])
+        r = self._rpc("getTokenAccountsByOwner", [self.pub, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}])
         total = 0
         for a in r["value"]:
             try:

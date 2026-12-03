@@ -30,6 +30,20 @@ class AuthTests(unittest.TestCase):
         self.assertFalse(self.check("s3cret", "Bearer zażółć"))
 
 
+class HostCheckTests(unittest.TestCase):
+    def ok(self, host):
+        h = SimpleNamespace(headers={"Host": host})
+        with patch.object(gui_app, "GUI_AUTH_TOKEN", ""):
+            return gui_app.Handler._auth_ok(h)
+
+    def test_local_hosts_pass_without_token(self):
+        for host in ("localhost:8765", "127.0.0.1:8765", "[::1]:8765"):
+            self.assertTrue(self.ok(host), host)
+
+    def test_foreign_host_is_rejected_without_token(self):
+        self.assertFalse(self.ok("evil.example.com:8765"))
+
+
 class EveryoneIsAdminTests(unittest.TestCase):
     def test_admin_routes_are_open_without_a_token(self):
         with patch.object(gui_app, "GUI_AUTH_TOKEN", ""):

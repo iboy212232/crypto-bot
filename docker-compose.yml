@@ -18,37 +18,8 @@ services:
       timeout: 3s
       retries: 10
 
-  redis:
-    image: redis:7.4-alpine
-    restart: unless-stopped
-    init: true
-    environment:
-      # Hasło pozostaje poza repozytorium; puste = brak autoryzacji w sieci projektu.
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-    command:
-      - sh
-      - -c
-      - |
-        if [ -n "$$REDIS_PASSWORD" ]; then
-          exec redis-server --save '' --appendonly no --requirepass "$$REDIS_PASSWORD"
-        else
-          exec redis-server --save '' --appendonly no
-        fi
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - |
-          if [ -n "$$REDIS_PASSWORD" ]; then
-            REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG
-          else
-            redis-cli ping | grep -q PONG
-          fi
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
   ntfy:
-    image: binwiederhier/ntfy:latest
+    image: binwiederhier/ntfy:v2.11.0
     command: ["serve"]
     restart: unless-stopped
     environment:
@@ -97,9 +68,6 @@ services:
       # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
       # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
       CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      # Przyszły kontrat klienta Redis; obecny kod nie odczytuje tej zmiennej.
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       DEX_STATE_FILE: /app/data/dex_state.json
       DEX_TRADES_FILE: /app/data/dex_trades.csv
       DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
@@ -115,6 +83,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        required: false   # domyślnie bot używa SQLite; awaria Postgresa nie blokuje startu
     stop_grace_period: 30s
 
   webui:
@@ -145,9 +114,6 @@ services:
       # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
       # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
       CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      # Przyszły kontrat klienta Redis; obecny kod nie odczytuje tej zmiennej.
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       DEX_STATE_FILE: /app/data/dex_state.json
       DEX_TRADES_FILE: /app/data/dex_trades.csv
       DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv

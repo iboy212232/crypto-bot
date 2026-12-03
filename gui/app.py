@@ -87,6 +87,8 @@ GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
 # Generowany przy każdym starcie panelu, nigdzie nie wypisywany; na razie nie jest wymagany (każdy jest administratorem do czasu
 # wprowadzenia użytkowników). Z tokenem w nagłówku Authorization: Bearer działają skrypty, gdy włączymy wymóg.
 SESSION_TOKEN = secrets.token_urlsafe(32)
+_ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"} | {
+    h.strip().lower() for h in os.getenv("GUI_ALLOWED_HOSTS", "").split(",") if h.strip()}
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
 
 # --- OHLCV (Phase B1, read-only) -------------------------------------------
@@ -1975,14 +1977,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def _auth_ok(self):
         if not GUI_AUTH_TOKEN:
-            return True
+            # Bez tokenu tylko lokalny Host: blokuje DNS rebinding (obca strona z domeną wskazującą na 127.0.0.1).
+            host = (self.headers.get("Host") or "").strip().lower()
+            host = host[:host.index("]") + 1] if host.startswith("[") else host.split(":")[0]
+            return not host or host in _ALLOWED_HOSTS
         sent = self.headers.get("Authorization", "").strip()
         return any(hmac.compare_digest(sent.encode(), ("Bearer " + t).encode())
                    for t in (GUI_AUTH_TOKEN, SESSION_TOKEN))
 
     def _admin_ok(self):
         """Na razie każdy jest administratorem; to jedyne miejsce, które zaostrzy system użytkowników."""
-        return True
+        ok = True
+        if not ok:
+            self._json({"ok": False, "msg": "brak uprawnień"}, 403)
+        return ok
+
+    def _read_small(self, limit=4096):
+        """Treść żądania do ``limit`` bajtów; większa = ValueError (nie zostawiamy reszty w gnieździe)."""
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            self.close_connection = True
+            raise ValueError("za duże żądanie")
+        return self.rfile.read(n)
 
     def do_GET(self):
         if not self._auth_ok():
@@ -2187,7 +2203,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._admin_ok():
                 return
             try:
-                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                payload = json.loads(self._read_small() or b"{}")
                 if payload.get("apply") and (BOT.running() or external_pids()):
                     raise RuntimeError("zatrzymaj bota przed resetem ML")
                 from settings_admin import maintenance
@@ -2204,7 +2220,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._admin_ok():
                 return
             try:
-                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                payload = json.loads(self._read_small() or b"{}")
                 if payload.get("apply") and (BOT.running() or external_pids()):
                     raise RuntimeError("zatrzymaj bota przed resetem PAPER")
                 from settings_admin import maintenance
@@ -2219,7 +2235,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._admin_ok():
                 return
             try:
-                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                payload = json.loads(self._read_small() or b"{}")
                 out = settings_admin.reset_config(apply=bool(payload.get("apply")),
                                                   confirm=str(payload.get("confirm") or ""))
             except Exception as e:
@@ -2241,7 +2257,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._admin_ok():
                 return
             try:
-                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                payload = json.loads(self._read_small() or b"{}")
                 restart = settings_admin.update(
                     payload.get("changes") if isinstance(payload, dict) else None, "owner")
             except (ValueError, UnicodeDecodeError) as e:   # w tym SettingsError
@@ -2274,7 +2290,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif self.path == "/api/deposit":
             try:
-                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                payload = json.loads(self._read_small() or b"{}")
             except (ValueError, UnicodeDecodeError):
                 self._json({"ok": False, "msg": "zły JSON"}, 400)
                 return

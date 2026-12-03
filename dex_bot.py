@@ -173,6 +173,7 @@ HARD_LIMIT_CLOSE_ALL = os.getenv("HARD_LIMIT_CLOSE_ALL", "true").lower() in ("1"
 LIVE_ARM = os.getenv("LIVE_ARM", "").strip()      # puste = tylko champion
 LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
 LIVE_TICK_SEC = float(os.getenv("LIVE_TICK_SEC", "5"))
+MISSING_RECHECK_SEC = float(os.getenv("MISSING_RECHECK_SEC", "3"))  # ponowny odczyt salda 0 przed księgowaniem straty
 # Drabinka etapów LIVE (w SOL): puste/0 = wyłączona, zachowanie bez zmian. Obecny etap
 # zapisany jest w pliku stanu (start: 1); .env może tylko zaostrzyć limity etapu.
 _ls_raw = os.getenv("LIVE_STAGE", "").strip()
@@ -2228,7 +2229,7 @@ class Engine:
                         arm=pos["arm"],
                         mint=pos["mint"],
                         entry_ts=pos.get("t0", self.now()),
-                        trade_id=pos_open.trade_id if 'pos_open' in locals() else None,
+                        trade_id=None,
                         pool=pos.get("pool"),
                         name=pos.get("name"),
                         entry_price=pos.get("entry"),
@@ -2339,7 +2340,7 @@ class Engine:
             return None     # poprzednia sprzedaż ma nieznany wynik: żadnego ponawiania
         if not self._exit_fee_ok(key, pos):
             return None
-        sol_before, submitted = None, False
+        sol_before, submitted, ledger_review = None, False, False
         try:
             sol_before = ex.sol_balance()
         except Exception:
@@ -2432,6 +2433,7 @@ class Engine:
                 except Exception as e:      # sprzedaż już poszła on-chain: nie wolno jej cofnąć ani zgubić
                     log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze: {e}")
                     self._sell_needs_review(key, pos, "ledger_close_failed")
+                    ledger_review = True
             
             # Remove _write_live call - now using ledger
             self._record_execution("sell", pos, res, "confirmed", reason=reason)
@@ -2445,11 +2447,14 @@ class Engine:
                 _notify("kill_switch", f"{self.now() // 86400:.0f}", "LIVE: limit straty",
                         f"Łączny wynik {self.live_net:+.4f} SOL, nowe wejścia wyłączone")
             pos["_live_sold"] = True
-            del pos["sell_unresolved"]
             if self.persist:
                 _notify("position_closed", res["sig"], "LIVE: pozycja zamknięta",
                         f"{pos['name']} ({reason}) {pnl:+.4f} SOL")
             self._stage_trade(slip is None)   # czysta = sprzedaż za pierwszym razem, bez eskalacji poślizgu
+            if ledger_review:
+                self._save()
+                return None        # pozycja zostaje z flagą do ręcznego sprawdzenia, nie znika po cichu
+            del pos["sell_unresolved"]
             return got, pnl
         except Exception as e:
             self._record_execution("sell", pos, {}, "ambiguous_or_failed",
@@ -2546,6 +2551,15 @@ class Engine:
         if pos.get("sell_unresolved"):
             # Najpewniej zniknęły przez tę sprzedaż: straty 100% nie wolno zmyślać.
             self._sell_needs_review(key, pos, "tokens_gone_after_unresolved_sell")
+            return
+        # Jeden zerowy odczyt (RPC w tyle, świeży zakup) to nie dowód straty: sprawdzamy drugi raz.
+        time.sleep(MISSING_RECHECK_SEC)
+        try:
+            if self.executor.token_balance(pos["mint"]) > 0:
+                log.warning(f"[LIVE] {pos['name']}: saldo wróciło po ponownym odczycie, nie księguję straty")
+                return
+        except Exception as e:
+            log.warning(f"[LIVE] {pos['name']}: nie mogę potwierdzić braku tokenów ({e}), próbuję później")
             return
         log.error(f"[LIVE] {pos['name']}: tokeny zniknęły z portfela, zamykam jako stratę")
         sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
@@ -2692,8 +2706,14 @@ class Engine:
         """Zwraca True, gdy którykolwiek twardy limit strat jest aktualnie przekroczony."""
         return bool(self._current_hard_limit_reasons())
 
+    def _stage_fresh(self):
+        """Panel (inny proces) może zapisać awans do pliku; czytamy go przed własnym zapisem."""
+        if self._stage is not None and self.persist and os.path.exists(self._stage.path):
+            self._stage.reload()
+        return self._stage
+
     def _stage_demote(self, reason):
-        st = getattr(self, "_stage", None)
+        st = self._stage_fresh() if getattr(self, "_stage", None) is not None else None
         if st is not None:
             st.demote(reason)
             if self.persist:
@@ -2701,7 +2721,7 @@ class Engine:
             _apply_stage(st.stage)
 
     def _stage_trade(self, clean):
-        st = getattr(self, "_stage", None)
+        st = self._stage_fresh() if getattr(self, "_stage", None) is not None else None
         if st is not None:
             st.record_trade(clean)
             if self.persist:
