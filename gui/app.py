@@ -48,6 +48,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog re
 if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy `python gui/app.py`
     sys.path.insert(0, ROOT)
 import paper_wallet
+import price_trail
 ENV_FILE = os.path.join(ROOT, ".env")
 
 try:
@@ -504,6 +505,25 @@ def champion_from(rows):
         return None
 
 
+def trail_candles(trail, bucket=60):
+    """Ślad cen bota [[ts, price], ...] -> świece minutowe [ts, o, h, l, c, 0] dla wykresu."""
+    out = {}
+    for point in trail or []:
+        try:
+            t, price = int(point[0]), float(point[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not (price > 0 and math.isfinite(price)):
+            continue
+        k = t // bucket * bucket
+        c = out.get(k)
+        if c is None:
+            out[k] = [k, price, price, price, price, 0.0]
+        else:
+            c[2], c[3], c[4] = max(c[2], price), min(c[3], price), price
+    return [out[k] for k in sorted(out)]
+
+
 def snapshot():
     state = read_json(STATE_FILE, {}) or {}
     positions, now = [], time.time()
@@ -520,6 +540,7 @@ def snapshot():
             sol_in=p.get("sol_in"),
             mint=p.get("mint"),
             pool=p.get("pool") or key.split("|", 1)[0],
+            candles=trail_candles(p.get("trail")),
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
 
@@ -1403,6 +1424,13 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
                                 limit=limit, timeframe=timeframe, aggregate=aggregate)
         except Exception:
             chart = {"candles": [], "stale": True, "error": "chart unavailable"}
+    if not chart or chart.get("error") or not chart.get("candles"):
+        # GeckoTerminal niedostępny (np. 429): świece z własnych cen bota, jeśli je zapisał.
+        bucket = {"minute": 60, "hour": 3600, "day": 86400}[timeframe] * aggregate
+        own = trail_candles(price_trail.load_trail(
+            price_trail.trails_file(path(STATE_FILE)), r.get("position_id")), bucket)
+        if own:
+            chart = {"candles": own, "stale": False, "error": None, "source": "bot"}
 
     trade = {
         "trade_id": tid,
@@ -2964,7 +2992,7 @@ function render(s) {
     $('sc_total_s').textContent = scanner.available ? 'zdarzenia' : (scanner.reason || 'brak danych');
   }
 
-  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr class="pos-row" data-mint="${esc(p.mint || '')}" data-pool="${esc(p.pool || '')}" data-entry="${p.entry ?? ''}" data-last="${p.last ?? ''}" data-name="${esc(p.name || '')}" style="cursor:pointer">
+  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr class="pos-row" data-mint="${esc(p.mint || '')}" data-pool="${esc(p.pool || '')}" data-entry="${p.entry ?? ''}" data-last="${p.last ?? ''}" data-name="${esc(p.name || '')}" data-trail="${esc(JSON.stringify(p.candles || []))}" style="cursor:pointer">
     <td><span class="b p">${esc(p.arm)}</span></td>
     <td>${esc(p.name)}</td>
     <td class="num">${price(p.entry)}</td>
@@ -3330,30 +3358,31 @@ async function loadPositionChart(row) {
   const params = new URLSearchParams();
   if (mint) params.set('mint', mint);
   if (pool) params.set('pool', pool);
+  let j = null, why = '';
   try {
-    const r = await fetch('/api/ohlcv?' + params.toString(), {cache: 'no-store'});
-    const j = await r.json();
-    if (!j || j.error) {
-      status.textContent = `Wykres niedostępny: ${j && j.error ? j.error : 'błąd'}`;
-      status.className = 'hint neg';
-      svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
-      return;
-    }
-    const candles = j.candles || [];
-    if (!candles.length) {
-      status.textContent = 'Wykres niedostępny: brak świec.';
-      status.className = 'hint neg';
-      svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
-      return;
-    }
-    renderPositionChart(svg, candles, entry, last, name);
-    status.textContent = `${name} · ${candles.length} świec${j.stale ? ' (stale)' : ''}`;
-    status.className = 'hint ' + (j.stale ? 'dim' : 'pos');
+    j = await (await fetch('/api/ohlcv?' + params.toString(), {cache: 'no-store'})).json();
+    if (!j || j.error || !(j.candles || []).length) { why = (j && j.error) || 'brak świec'; j = null; }
   } catch (e) {
-    status.textContent = 'Wykres niedostępny: brak połączenia.';
-    status.className = 'hint neg';
-    svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
+    why = 'brak połączenia';
   }
+  if (j) {
+    renderPositionChart(svg, j.candles, entry, last, name);
+    status.textContent = `${name} · ${j.candles.length} świec${j.stale ? ' (stale)' : ''}`;
+    status.className = 'hint ' + (j.stale ? 'dim' : 'pos');
+    return;
+  }
+  // GeckoTerminal niedostępny (np. 429): rysujemy z własnych cen bota.
+  let own = [];
+  try { own = JSON.parse(row.dataset.trail || '[]'); } catch (e) {}
+  if (own.length) {
+    renderPositionChart(svg, own, entry, last, name);
+    status.textContent = `${name} · ${own.length} świec z cen bota (GeckoTerminal: ${why})`;
+    status.className = 'hint dim';
+    return;
+  }
+  status.textContent = `Wykres niedostępny: ${why}`;
+  status.className = 'hint neg';
+  svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
 }
 
 function renderPositionChart(svg, candles, entry, last, name) {
@@ -3465,7 +3494,7 @@ async function loadTradeChart(tradeId, interval) {
     }
     renderTradeChart(svg, candles, j);
     const t = j.trade || {};
-    status.textContent = (t.name || '') + ' - ' + candles.length + ' swiec' + (j.chart.stale ? ' (stale)' : '');
+    status.textContent = (t.name || '') + ' - ' + candles.length + ' swiec' + (j.chart.stale ? ' (stale)' : '') + (j.chart.source === 'bot' ? ' (ceny bota, GeckoTerminal niedostepny)' : '');
     status.className = 'hint ' + (j.chart.stale ? 'dim' : 'pos');
     if (details) {
       const parts = [];

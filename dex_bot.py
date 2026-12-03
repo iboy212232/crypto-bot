@@ -44,6 +44,7 @@ import requests
 
 import live_gate
 import paper_wallet
+import price_trail
 import trade_retention
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, default_ledger_path,
@@ -131,6 +132,7 @@ MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
 DEMO_START_USD = float(os.getenv("DEMO_START_USD", "1000"))   # saldo startowe portfela quote
 WALLET_FILE = paper_wallet.wallet_file(STATE_FILE)
+TRAILS_FILE = price_trail.trails_file(STATE_FILE)
 MIN_ENTRY_USD = 1.0                                           # poniżej tego nie otwieramy pozycji
 
 LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
@@ -1803,6 +1805,10 @@ class Engine:
         if price <= 0:
             return
         pos["last_price"] = price
+        # Własny ślad cen na wykres panelu, gdy GeckoTerminal zwraca 429.
+        trail = pos.setdefault("trail", [])
+        trail.append([int(self.now()), price])
+        del trail[:-600]
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60
         reason = None
@@ -1851,6 +1857,11 @@ class Engine:
                        pnl_usd=round(pnl, 4), pnl_pct=round(pnl / size_usd * 100, 2),
                        reason=reason, hold_min=round(held, 1))
             self._write_trade(row)
+            if self.persist:
+                try:
+                    price_trail.save_trail(TRAILS_FILE, row.get("position_id"), pos.get("trail"))
+                except OSError as e:           # wykres jest dodatkiem: nie blokuje zamknięcia
+                    log.warning(f"ślad cen {pos.get('name')} nie zapisany: {e}")
             pct = row["pnl_pct"]
             log.info(f"[{pos['arm']}] WYJŚCIE {pos['name']} ({reason}) {row['pnl_pct']:+.1f}%")
         else:
