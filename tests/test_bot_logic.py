@@ -90,7 +90,7 @@ class ExitRuleTests(unittest.TestCase):
         # a bad price tick made slippage > 100%: exit price went negative, pnl unbounded
         engine = dex_bot.Engine(persist=False)
         engine._write_trade = MagicMock()
-        with patch.object(engine, "now", return_value=10_000.0):
+        with patch.object(dex_bot, "memory", None), patch.object(engine, "now", return_value=10_000.0):
             self._open(engine)
             pos = engine.pos["pool-1|momentum_fast"]
             engine._close_position("pool-1|momentum_fast", pos,

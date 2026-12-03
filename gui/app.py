@@ -2608,11 +2608,40 @@ button{min-height:36px;font-size:14px;border-radius:10px}
     <span id="msg"></span>
     <select id="cur" aria-label="Waluta" title="Waluta wyświetlania (tylko podgląd)" onchange="setCur(this.value)"><option>SOL</option><option>USD</option><option>EUR</option></select>
     <button id="config">Konfiguracja</button>
+    <button id="admin_open">Administracja</button>
     <button id="start">Start</button>
     <button id="stop" class="danger">Stop</button>
     <label class="chk"><input type="checkbox" id="auto" checked> auto</label>
   </div>
 </header>
+<div id="admin" class="modal" hidden>
+  <div class="box">
+    <h2>Administracja</h2>
+    <div class="hint">Wymaga GUI_AUTH_TOKEN. Zmiany ustawień: bez restartu działają NTFY_*, reszta po restarcie bota.</div>
+    <h3>Ustawienia</h3>
+    <div id="a_settings"></div>
+    <h3>Powiadomienia (ntfy)</h3>
+    <div class="actions"><button id="a_ntfy_test">Wyślij test</button></div>
+    <pre id="a_ntfy" class="hint"></pre>
+    <h3>Kopie zapasowe</h3>
+    <div class="actions"><button id="a_backup">Utwórz kopię</button></div>
+    <pre id="a_backups" class="hint"></pre>
+    <h3>Reset</h3>
+    <div class="field">
+      <select id="a_scope">
+        <option value="paper">PAPER (historia i pozycje papierowe)</option>
+        <option value="ml-events">ML: zdarzenia treningowe</option>
+        <option value="config">Ustawienia (tylko nadpisania z panelu)</option>
+      </select>
+    </div>
+    <div class="actions"><button id="a_preview">Podgląd</button></div>
+    <pre id="a_reset" class="hint"></pre>
+    <div class="field"><input id="a_confirm" autocomplete="off" placeholder="wpisz frazę z podglądu"></div>
+    <div class="actions"><button id="a_apply" class="danger">Wykonaj reset</button></div>
+    <div id="a_msg" class="hint"></div>
+    <div class="actions"><button id="a_close">Zamknij</button></div>
+  </div>
+</div>
 <div id="setup" class="modal" hidden>
   <div class="box">
     <h2>Konfiguracja — krok po kroku</h2>
@@ -3596,6 +3625,50 @@ $('watch_import').onclick = () => manageWatchlist({
 });
 $('start').onclick = () => action('/api/start');
 $('stop').onclick = () => action('/api/stop');
+
+async function adminCall(route, body) {
+  const opt = body === undefined ? {} : {method: 'POST', headers: {'X-GUI': '1', 'Content-Type': 'application/json'}, body: JSON.stringify(body)};
+  const r = await fetch(route, opt);
+  const j = await r.json().catch(() => ({ok: false, msg: 'zła odpowiedź'}));
+  if (!j.ok) throw new Error(j.msg || ('błąd ' + r.status));
+  return j;
+}
+const adminTime = (t) => t ? new Date(t * 1000).toLocaleString() : '';
+function adminMsg(t, bad) { const m = $('a_msg'); m.textContent = t; m.style.color = bad ? 'var(--bad, #e66)' : ''; }
+async function adminLoad() {
+  try {
+    const [st, nt, bk] = await Promise.all([adminCall('/api/admin/settings'), adminCall('/api/admin/notifications'), adminCall('/api/admin/backups')]);
+    $('a_settings').innerHTML = Object.entries(st.settings).map(([k, v]) =>
+      `<div class="field"><label>${esc(k)}${v.restart_required ? ' (restart)' : ''}</label>` +
+      `<input data-key="${esc(k)}" value="${esc(v.value ?? '')}" placeholder="z .env / domyślne"></div>`).join('') +
+      '<div class="actions"><button id="a_save">Zapisz ustawienia</button></div>';
+    $('a_save').onclick = adminSave;
+    $('a_ntfy').textContent = (nt.history || []).slice(0, 5).map(h => `${adminTime(h.created_at)} ${h.event} ${h.status}`).join('\n') || 'brak historii';
+    $('a_backups').textContent = (bk.backups || []).slice(0, 5).map(b => `${adminTime(b.created)} ${b.name}`).join('\n') || 'brak kopii';
+  } catch (e) { adminMsg(e.message, true); }
+}
+async function adminSave() {
+  const changes = {};
+  document.querySelectorAll('#a_settings input[data-key]').forEach(i => { if (i.value !== '') changes[i.dataset.key] = i.value; });
+  try {
+    const j = await adminCall('/api/admin/settings', {changes});
+    adminMsg('Zapisano' + (j.restart_required.length ? '; restart bota wymagany dla: ' + j.restart_required.join(', ') : ''));
+    adminLoad();
+  } catch (e) { adminMsg(e.message, true); }
+}
+async function adminReset(apply) {
+  try {
+    const j = await adminCall('/api/admin/reset/' + $('a_scope').value, {apply, confirm: $('a_confirm').value});
+    $('a_reset').textContent = JSON.stringify(j, null, 1);
+    adminMsg(apply ? 'Reset wykonany' : 'Podgląd: nic nie zmieniono');
+  } catch (e) { adminMsg(e.message, true); }
+}
+$('admin_open').onclick = () => { $('admin').hidden = false; adminLoad(); };
+$('a_close').onclick = () => { $('admin').hidden = true; };
+$('a_preview').onclick = () => adminReset(false);
+$('a_apply').onclick = () => { if (confirm('Wykonać reset? Tego nie da się cofnąć poza kopią zapasową.')) adminReset(true); };
+$('a_backup').onclick = async () => { try { await adminCall('/api/admin/backups', {}); adminMsg('Kopia uruchomiona w tle'); } catch (e) { adminMsg(e.message, true); } };
+$('a_ntfy_test').onclick = async () => { try { await adminCall('/api/admin/notifications/test', {}); adminMsg('Test wysłany'); adminLoad(); } catch (e) { adminMsg(e.message, true); } };
 $('config').onclick = openSetup;
 $('s_close').onclick = closeSetup;
 $('s_save').onclick = () => saveSetup();
