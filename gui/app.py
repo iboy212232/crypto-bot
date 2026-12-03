@@ -47,6 +47,7 @@ except ImportError:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
 if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy `python gui/app.py`
     sys.path.insert(0, ROOT)
+import paper_wallet
 ENV_FILE = os.path.join(ROOT, ".env")
 
 try:
@@ -536,8 +537,10 @@ def snapshot():
     # a wracają (z PnL) dopiero po zamknięciu.
     open_cost = sum(num(p.get("usd") or trade_usd) for p in (state.get("pos") or {}).values()
                     if not p.get("real"))
-    cash = demo_start - open_cost + total_pnl
+    deposited = paper_wallet.deposits_total(paper_wallet.wallet_file(path(STATE_FILE)))
+    cash = paper_wallet.free_cash(demo_start, deposited, open_cost, total_pnl)
     paper_sum = dict(
+        deposited_usd=round(deposited, 2),
         n=len(paper),
         win=round(100 * sum(1 for x in pnls if x > 0) / len(pnls), 1) if pnls else None,
         pnl_usd=round(total_pnl, 2),
@@ -2018,6 +2021,17 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg, extra = save_setup(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
             return
+        elif self.path == "/api/deposit":
+            try:
+                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                return
+            ok, msg = paper_wallet.add_deposit(
+                paper_wallet.wallet_file(path(STATE_FILE)),
+                payload.get("usd") if isinstance(payload, dict) else None, "panel")
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
+            return
         elif self.path == "/api/watchlist":
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -2433,7 +2447,8 @@ textarea:focus{outline:none;border-color:var(--accent)}
     <div class="card"><div class="k">Tryb</div><div class="v" id="c_mode">—</div><div class="s" id="c_mode_s"></div></div>
     <div class="card"><div class="k">Otwarte pozycje</div><div class="v" id="c_open">—</div><div class="s" id="c_open_s"></div></div>
     <div class="card"><div class="k">Champion</div><div class="v" id="c_champ">—</div><div class="s">min. 30 transakcji</div></div>
-    <div class="card"><div class="k">Demo (papier)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div></div>
+    <div class="card"><div class="k">Demo (papier)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div>
+      <div class="s"><input id="dep_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="USD" style="width:5.5em"> <button onclick="deposit()">Wpłać</button></div></div>
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
     <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
     <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki (Stage 9)</div></div>
@@ -3147,6 +3162,37 @@ async function action(route) {
     const r = await fetch(route, {method: 'POST', headers: {'X-GUI': '1'}});
     const j = await r.json();
     $('msg').textContent = j.msg || (j.ok ? 'ok' : 'błąd');
+  } catch (e) {
+    $('msg').textContent = 'brak połączenia';
+  }
+  setTimeout(() => { $('msg').textContent = ''; }, 5000);
+  refresh();
+}
+
+// Pole wpłaty przyjmuje tylko cyfry i jedną kropkę: bez minusa, liter i notacji "e".
+$('dep_usd').oninput = function () {
+  let v = this.value.replace(',', '.').replace(/[^0-9.]/g, '');
+  const i = v.indexOf('.');
+  if (i >= 0) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, '');
+  this.value = v;
+};
+
+async function deposit() {
+  const usd = Number($('dep_usd').value);
+  if (!(usd > 0)) {
+    $('msg').textContent = 'wpisz kwotę większą od zera';
+    setTimeout(() => { $('msg').textContent = ''; }, 5000);
+    return;
+  }
+  try {
+    const r = await fetch('/api/deposit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-GUI': '1'},
+      body: JSON.stringify({usd}),
+    });
+    const j = await r.json();
+    $('msg').textContent = j.msg || (j.ok ? 'ok' : 'błąd');
+    if (j.ok) $('dep_usd').value = '';
   } catch (e) {
     $('msg').textContent = 'brak połączenia';
   }

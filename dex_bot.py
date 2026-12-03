@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import live_gate
+import paper_wallet
 import trade_retention
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, default_ledger_path,
@@ -128,6 +129,9 @@ OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzu
 MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
+DEMO_START_USD = float(os.getenv("DEMO_START_USD", "1000"))   # saldo startowe portfela quote
+WALLET_FILE = paper_wallet.wallet_file(STATE_FILE)
+MIN_ENTRY_USD = 1.0                                           # poniżej tego nie otwieramy pozycji
 
 LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
 if LIVE_MODE not in ("off", "quote", "live"):
@@ -1421,6 +1425,13 @@ class Engine:
             log.debug(f"adaptive allocation unavailable: {e}")
         return 1.0
 
+    def _free_cash(self):
+        """Wolne USD w portfelu quote: start + wpłaty - otwarte pozycje papierowe + wynik zamkniętych."""
+        open_cost = sum(pos.get("usd") or TRADE_USD for pos in self.pos.values() if not pos.get("real"))
+        pnl = sum(t["pnl_usd"] for t in self.trades)
+        return paper_wallet.free_cash(DEMO_START_USD, paper_wallet.deposits_total(WALLET_FILE),
+                                      open_cost, pnl)
+
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
         # Jedna pula dostaje tylko jedną turę wejść. Po otwarciu pierwszego
@@ -1464,6 +1475,16 @@ class Engine:
             # For TRADE_USD=1000: MAX_POS = 2000
 
             usd = min(usd_before_limit, MAX_POS)
+            if not (LIVE_MODE == "live" and self._is_live_arm(arm)):
+                # Portfel jak prawdziwy: nie wydamy więcej, niż jest wolne. Brak środków
+                # nie wchodzi do `done`, więc wejście wróci po wpłacie lub zamknięciu pozycji.
+                cash = self._free_cash()
+                if cash < MIN_ENTRY_USD:
+                    log.info(f"[{arm}] brak wolnych środków (${cash:.2f}) na {p['name']}")
+                    continue
+                if usd > cash:
+                    log.info(f"[SIZING-CASH] {p['name']}: {usd:.2f} -> {cash:.2f} (wolne środki)")
+                    usd = cash
             sol_target = min(TRADE_SOL * risk_mult * alloc_mult, TRADE_SOL * MAX_RISK_MULT)
             # For above example: usd = min(1750, 2000) = 1750
 
