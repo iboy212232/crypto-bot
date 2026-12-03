@@ -1740,7 +1740,7 @@ class Engine:
             exec_id=exec_id,
             side="BUY",
             blockhash="pending",  # will be updated after submit
-            request_id=None,
+            request_id=exec_id,  # sig nie jest znany przed wysłaniem; update_execution dopisze prawdziwy
             sig=None,
             last_valid_block_height=None,
             router=None,
@@ -2321,8 +2321,8 @@ class Engine:
                 exec_id=sell_exec_id,
                 side="SELL",
                 blockhash="pending",
-                request_id=None,
-                sig=sell_exec_id,  # placeholder; updated with real sig after executor call
+                request_id=sell_exec_id,  # prawdziwy sig dopisze update_execution (placeholder dawał konflikt)
+                sig=None,
                 last_valid_block_height=None,
                 router=None,
                 slippage_bps=slip,
