@@ -1971,7 +1971,8 @@ class Engine:
         elif p and p.get("price", 0) > 0:
             price = p["price"]
             liq = p.get("liq") or pos.get("liq0") or 1
-            slip = BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1)
+            # cap: a bad price tick must not push exit price below 0 (loss > stake)
+            slip = min(BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1), 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             size_usd = pos.get("usd") or TRADE_USD
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd

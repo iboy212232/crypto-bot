@@ -86,6 +86,19 @@ class ExitRuleTests(unittest.TestCase):
             mem=dict(liq=50_000.0, age=30.0, pc_m5=1.0, pc_h1=1.0),
         )
 
+    def test_paper_loss_never_exceeds_stake_on_garbage_price(self):
+        # a bad price tick made slippage > 100%: exit price went negative, pnl unbounded
+        engine = dex_bot.Engine(persist=False)
+        engine._write_trade = MagicMock()
+        with patch.object(engine, "now", return_value=10_000.0):
+            self._open(engine)
+            pos = engine.pos["pool-1|momentum_fast"]
+            engine._close_position("pool-1|momentum_fast", pos,
+                                   pool(price=1e9, liq=1_000.0), "target", 1.0)
+        row = engine._write_trade.call_args.args[0]
+        self.assertGreater(row["exit_price"], 0)
+        self.assertGreaterEqual(row["pnl_pct"], -100.0)
+
     def test_time_exit_wins_over_stop(self):
         engine = dex_bot.Engine(persist=False)
         with patch.object(engine, "now", return_value=10_000.0):
