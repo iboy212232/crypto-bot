@@ -19,6 +19,17 @@ class SettingsTests(unittest.TestCase):
         row = sa.get_all(self.path)["MIN_LIQ"]
         self.assertEqual((row["value"], row["version"]), ("6000", 2))
 
+    def test_config_reset_previews_needs_phrase_and_keeps_history(self):
+        sa.update({"MIN_LIQ": "5000", "SCAN_SEC": "30"}, "owner", self.path)
+        preview = sa.reset_config(path=self.path)
+        self.assertEqual((preview["applied"], preview["would_clear"]), (False, ["MIN_LIQ", "SCAN_SEC"]))
+        with self.assertRaises(ValueError):
+            sa.reset_config(apply=True, confirm="yes", path=self.path)
+        self.assertIn("value", sa.get_all(self.path)["MIN_LIQ"])          # nic nie skasowane
+        self.assertTrue(sa.reset_config(True, sa.CONFIG_CONFIRM, path=self.path)["applied"])
+        self.assertNotIn("value", sa.get_all(self.path)["MIN_LIQ"])
+        self.assertEqual(sa.history(path=self.path)[0]["outcome"], "cleared")   # stara wartość do odzysku
+
     def test_bad_value_rejects_whole_batch_and_is_audited(self):
         with self.assertRaises(sa.SettingsError):
             sa.update({"MIN_LIQ": "100", "SCAN_SEC": "0"}, "owner", self.path)

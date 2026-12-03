@@ -140,6 +140,26 @@ def clear(key, actor, path=None):
         con.close()
 
 
+CONFIG_CONFIRM = "RESET CONFIG"
+
+
+def reset_config(apply=False, confirm="", actor="owner", path=None):
+    """Kasuje wszystkie zapisane nadpisania (znów .env/compose/domyślne bota).
+
+    Nie dotyka .env, sekretów ani LIVE_MODE (nie ma ich w SCHEMA). Poprzednie wartości
+    zostają w settings_history, więc to jest też ścieżka odzysku.
+    """
+    keys = sorted(k for k, v in get_all(path).items() if "value" in v)
+    out = dict(applied=False, would_clear=keys, confirm_phrase=CONFIG_CONFIRM)
+    if not apply:
+        return out
+    if confirm != CONFIG_CONFIRM:
+        raise ValueError(f"wpisz dokładnie: {CONFIG_CONFIRM}")
+    for key in keys:
+        clear(key, actor, path)
+    return dict(out, applied=True)
+
+
 def apply_to_environ(path=None):
     """Zapisane ustawienia wygrywają z .env i compose (dla kluczy ze SCHEMA).
 

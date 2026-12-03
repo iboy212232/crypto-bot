@@ -2210,6 +2210,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({"ok": True, **out})
             return
+        if self.path == "/api/admin/reset/config":
+            if not self._admin_ok():
+                return
+            try:
+                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                out = settings_admin.reset_config(apply=bool(payload.get("apply")),
+                                                  confirm=str(payload.get("confirm") or ""))
+            except Exception as e:
+                self._json({"ok": False, "msg": str(e)[:300]}, 400)
+                return
+            self._json({"ok": True, **out})
+            return
         if self.path == "/api/admin/backups":
             if self._admin_ok():
                 from settings_admin import maintenance
