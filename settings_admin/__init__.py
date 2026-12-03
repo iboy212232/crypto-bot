@@ -1,0 +1,133 @@
+"""Ustawienia panelu: typowany schemat, wersje i historia zmian (Faza 1).
+
+Tylko klucze ze SCHEMA da się zapisać. Sekretów i twardych limitów ryzyka tu nie ma
+celowo: trafiają do ``.env``/kodu, a nie do tabeli edytowalnej z panelu. Wartości
+zapisane tutaj NIE zmieniają jeszcze działania bota (Faza 2 podłącza resolver).
+"""
+
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+from ml.ml_base.ledger_schema import default_ledger_path
+
+# restart: bot czyta .env przy starcie, więc każda zmiana wymaga restartu (Faza 1).
+SCHEMA = {
+    "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True),
+    "MIN_AGE_MIN": dict(type=float, min=0.5, max=10_080, restart=True),
+    "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True),
+    "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True),
+    "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True),
+    "AI_MODE": dict(type=str, choices=("off", "veto", "helper"), restart=True),
+}
+
+
+class SettingsError(ValueError):
+    """Odrzucona zmiana; nic nie zapisano."""
+
+
+def settings_path():
+    explicit = (os.getenv("SETTINGS_DB") or "").strip()
+    return Path(explicit) if explicit else default_ledger_path().with_name("settings.sqlite3")
+
+
+def _connect(path=None):
+    con = sqlite3.connect(str(path or settings_path()), timeout=10, isolation_level=None)
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS settings(
+            key TEXT PRIMARY KEY, value TEXT NOT NULL, version INTEGER NOT NULL,
+            updated_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS settings_history(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT NOT NULL,
+            key TEXT NOT NULL, old TEXT, new TEXT, outcome TEXT NOT NULL);
+    """)
+    return con
+
+
+def validate(key, raw):
+    """Zwraca wartość w postaci tekstowej albo zgłasza SettingsError z podpowiedzią."""
+    spec = SCHEMA.get(key)
+    if spec is None:
+        raise SettingsError(f"{key}: nieznane ustawienie (sekrety i limity ryzyka nie są edytowalne)")
+    if spec["type"] is str:
+        if raw not in spec["choices"]:
+            raise SettingsError(f"{key}: dozwolone {', '.join(spec['choices'])}")
+        return raw
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise SettingsError(f"{key}: musi być liczbą") from None
+    if value != value or not spec["min"] <= value <= spec["max"]:
+        raise SettingsError(f"{key}: zakres {spec['min']}..{spec['max']}")
+    return f"{value:g}"
+
+
+def get_all(path=None):
+    con = _connect(path)
+    try:
+        stored = {k: dict(value=v, version=ver, updated_at=ts)
+                  for k, v, ver, ts in con.execute(
+                      "SELECT key, value, version, updated_at FROM settings")}
+    finally:
+        con.close()
+    return {k: dict(spec_info(k), **stored.get(k, {})) for k in SCHEMA}
+
+
+def spec_info(key):
+    spec = SCHEMA[key]
+    info = dict(type=spec["type"].__name__, restart_required=spec["restart"])
+    info.update({n: spec[n] for n in ("min", "max", "choices") if n in spec})
+    return info
+
+
+def update(changes, actor, path=None):
+    """Atomowo zapisuje wszystkie zmiany albo żadnej. Zwraca klucze wymagające restartu."""
+    if not isinstance(changes, dict) or not changes:
+        raise SettingsError("brak zmian")
+    con = _connect(path)
+    try:
+        try:
+            clean = {k: validate(k, v) for k, v in changes.items()}
+        except SettingsError as e:
+            con.execute("INSERT INTO settings_history(ts, actor, key, old, new, outcome) "
+                        "VALUES (?,?,?,?,?,?)",
+                        (time.time(), actor, ",".join(map(str, changes)), None, None,
+                         f"rejected: {e}"))
+            raise
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            now = time.time()
+            for key, value in clean.items():
+                row = con.execute("SELECT value, version FROM settings WHERE key = ?",
+                                  (key,)).fetchone()
+                old, version = (row[0], row[1]) if row else (None, 0)
+                if old == value:
+                    continue
+                con.execute("INSERT OR REPLACE INTO settings VALUES (?,?,?,?)",
+                            (key, value, version + 1, now))
+                con.execute("INSERT INTO settings_history(ts, actor, key, old, new, outcome) "
+                            "VALUES (?,?,?,?,?,'applied')", (now, actor, key, old, value))
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+    finally:
+        con.close()
+    return [k for k in clean if SCHEMA[k]["restart"]]
+
+
+def history(limit=100, path=None):
+    con = _connect(path)
+    try:
+        cols = ("id", "ts", "actor", "key", "old", "new", "outcome")
+        return [dict(zip(cols, r)) for r in con.execute(
+            "SELECT id, ts, actor, key, old, new, outcome FROM settings_history "
+            "ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 1000)),))]
+    finally:
+        con.close()
+
+
+def export(path=None):
+    """Tylko zapisane wartości; sekretów w schemacie nie ma, więc nie ma ich i tu."""
+    return {k: v["value"] for k, v in get_all(path).items() if "value" in v}

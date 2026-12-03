@@ -50,6 +50,7 @@ if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy
     sys.path.insert(0, ROOT)
 import fx
 import live_stage
+import settings_admin
 import paper_wallet
 import price_trail
 import shadow
@@ -1952,6 +1953,13 @@ class Handler(BaseHTTPRequestHandler):
         sent = self.headers.get("Authorization", "").strip()
         return hmac.compare_digest(sent.encode(), ("Bearer " + GUI_AUTH_TOKEN).encode())
 
+    def _admin_ok(self):
+        """Trasy administracyjne wymagają ustawionego GUI_AUTH_TOKEN (bez niego panel jest otwarty)."""
+        if GUI_AUTH_TOKEN:
+            return True
+        self._json({"ok": False, "msg": "ustaw GUI_AUTH_TOKEN, aby używać ustawień administracyjnych"}, 403)
+        return False
+
     def do_GET(self):
         if not self._auth_ok():
             self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
@@ -2113,6 +2121,12 @@ class Handler(BaseHTTPRequestHandler):
             part = unquote(part).strip()
             self._json(_trade_chart_payload(trade_id=part or None, mode=(qs.get("mode") or ["paper"])[0],
                                             interval=(qs.get("interval") or [None])[0]))
+        elif route == "/api/admin/settings":
+            if self._admin_ok():
+                self._json({"ok": True, "settings": settings_admin.get_all()})
+        elif route == "/api/admin/settings/history":
+            if self._admin_ok():
+                self._json({"ok": True, "history": settings_admin.history()})
         else:
             self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
 
@@ -2126,6 +2140,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/admin/settings":
+            if not self._admin_ok():
+                return
+            try:
+                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                restart = settings_admin.update(
+                    payload.get("changes") if isinstance(payload, dict) else None, "owner")
+            except (ValueError, UnicodeDecodeError) as e:   # w tym SettingsError
+                self._json({"ok": False, "msg": str(e)}, 400)
+                return
+            self._json({"ok": True, "restart_required": restart})
+            return
         if self.path == "/api/stage/promote":
             self._json(_promote_stage())
             return
