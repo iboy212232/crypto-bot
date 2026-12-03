@@ -281,3 +281,27 @@ class ResetMlEventsTests(unittest.TestCase):
         with patch.dict("os.environ", {"DATABASE_URL": "postgres://x"}):
             with self.assertRaises(RuntimeError):
                 m.reset_ml_events(**self.kw)
+
+
+class FixOutliersTests(LedgerTestCase):
+    def test_only_impossible_losses_are_corrected_and_original_is_kept(self):
+        from tools import fix_paper_outliers as f
+        self.repo.open_position(position("ok"))
+        self.repo.close_position(closed("ok", pnl_usd=-3.0, pnl_pct=-30.0))
+        self.repo.open_position(position("bad"))
+        self.repo.close_position(closed("bad", pnl_usd=-9e7, pnl_pct=-6.1e11))
+        self.repo.close()
+        self.assertEqual(f.main(["--ledger", str(self.path)]), 0)          # podgląd: nic nie zmienia
+        con = sqlite3.connect(self.path)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM trade_corrections").fetchone()[0], 0)
+        con.close()
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"BACKUP_DIR": str(self.dir / "bk"), "SETTINGS_DB": str(self.dir / "s.db")}):
+            f.main(["--ledger", str(self.path), "--apply"])
+            f.main(["--ledger", str(self.path), "--apply"])                  # powtórka nic nie robi
+        con = sqlite3.connect(self.path)
+        rows = con.execute("SELECT pnl_pct FROM trades ORDER BY exit_ts, trade_id").fetchall()
+        self.assertEqual(sorted(r[0] for r in rows), [-100.0, -30.0])
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM trade_corrections").fetchone()[0], 1)
+        con.close()
