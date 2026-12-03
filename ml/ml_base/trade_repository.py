@@ -605,7 +605,7 @@ def _write_archive(archive_dir, now, con, trade_ids, position_ids, events) -> st
                                     default=str) + "\n")
                 expected += 1
         fh.flush()
-    with open(tmp, "rb") as raw:
+    with open(tmp, "r+b") as raw:      # Windows: fsync wymaga uchwytu do zapisu
         os.fsync(raw.fileno())
     os.replace(tmp, target)
     with gzip.open(target, "rt", encoding="utf-8") as fh:

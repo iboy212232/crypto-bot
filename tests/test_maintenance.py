@@ -77,3 +77,58 @@ class BackupTests(LedgerTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResetPaperTests(LedgerTestCase):
+    def setUp(self):
+        super().setUp()
+        from tests.ledger_helpers import position
+        self.repo.open_position(position("P1"))
+        self.repo.close_position(closed("P1"))
+        self.repo.open_position(position("P2"))                 # otwarta PAPER zostaje
+        self.repo.open_position(live("L1"))                     # LIVE zostaje
+        self.repo.mark_closing("L1")
+        self.repo.close_position(closed("L1", exit_price=None, pnl_usd=None, pnl_pct=None,
+                                        pnl_sol=0.01,
+                                        writeoff_evidence={"type": "tokens_missing"}))
+        self.repo.close()
+        self.root = self.dir / "backups"
+        self.kw = dict(ledger=self.path, root=self.root, srcs={"ledger.sqlite3": self.path})
+        import os
+        from unittest.mock import patch
+        p = patch.dict(os.environ, {"DEX_LEDGER_ARCHIVE_DIR": str(self.dir / "arch"),
+                                    "SETTINGS_DB": str(self.dir / "s.sqlite3")})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_preview_changes_nothing(self):
+        out = m.reset_paper(**self.kw)
+        self.assertEqual((out["applied"], out["will_delete"]), (False, 1))
+        self.assertFalse(self.root.exists())
+
+    def test_apply_needs_confirmation_and_makes_no_backup_without_it(self):
+        with self.assertRaises(PermissionError):
+            m.reset_paper(apply=True, **self.kw)
+        self.assertFalse(self.root.exists())
+
+    def test_apply_deletes_paper_keeps_live_and_open_paper_and_is_idempotent(self):
+        out = m.reset_paper(apply=True, confirm="RESET PAPER", **self.kw)
+        self.assertEqual(out["deleted"], 1)
+        self.assertEqual(out["keeps"], dict(paper_trades=0, live_trades=1, live_positions=1,
+                                            open_paper_positions=1))
+        self.assertEqual(m.verify(self.root / out["backup"]), [])
+        again = m.reset_paper(apply=True, confirm="RESET PAPER", **self.kw)
+        self.assertEqual(again["deleted"], 0)
+
+    def test_failed_backup_blocks_the_reset(self):
+        bad = dict(self.kw, srcs={"ledger.sqlite3": self.dir / "missing.sqlite3"})
+        with self.assertRaises(Exception):
+            m.reset_paper(apply=True, confirm="RESET PAPER", **bad)
+        self.assertEqual(m._counts(self.path)["paper_trades"], 1)
+
+    def test_running_bot_lock_blocks_the_reset(self):
+        from ml.ml_base.trade_repository import SqliteTradeRepository
+        with SqliteTradeRepository(self.path):
+            with self.assertRaises(Exception):
+                m.reset_paper(apply=True, confirm="RESET PAPER", **self.kw)
+        self.assertEqual(m._counts(self.path)["paper_trades"], 1)

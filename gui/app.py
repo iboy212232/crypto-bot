@@ -2177,6 +2177,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/admin/reset/paper":
+            if not self._admin_ok():
+                return
+            try:
+                payload = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                if payload.get("apply") and (BOT.running() or external_pids()):
+                    raise RuntimeError("zatrzymaj bota przed resetem PAPER")
+                from settings_admin import maintenance
+                out = maintenance.reset_paper(apply=bool(payload.get("apply")),
+                                              confirm=str(payload.get("confirm") or ""))
+            except Exception as e:                      # w tym odmowa blokady zapisu ledgera
+                self._json({"ok": False, "msg": str(e)[:300]}, 400)
+                return
+            self._json({"ok": True, **out})
+            return
         if self.path == "/api/admin/backups":
             if self._admin_ok():
                 from settings_admin import maintenance
