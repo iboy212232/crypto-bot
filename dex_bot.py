@@ -2287,6 +2287,18 @@ class Engine:
         if first:
             self._live_audit("NEEDS_REVIEW", key, pos, why, **extra)
 
+    def _ledger_close_live(self, position_id, closed):
+        """Zamyka pozycję LIVE w ledgerze. False = nie udało się (do ręcznego sprawdzenia)."""
+        if not (self.ledger and position_id):
+            return True
+        try:
+            self.ledger.mark_closing(position_id)
+            self.ledger.close_position(closed.validated())
+            return True
+        except Exception as e:
+            log.error(f"[LIVE] nie zamknięto pozycji {position_id} w ledgerze: {e}")
+            return False
+
     def _fail_sell_execution(self, position_id, exec_id, error):
         """Zamyka nieudany zamiar SELL w ledgerze, inaczej ponowna próba jest blokowana."""
         if not (self.ledger and position_id and exec_id):
@@ -2443,35 +2455,30 @@ class Engine:
                         got = None
                 if got is not None and got > 0:
                     pnl = got - pos.get("sol_in", TRADE_SOL)
-                    pos["pnl_sol"] = pnl
-                    pos["_live_sold"] = True
-                    self.live_net += pnl
-                    if pnl < 0:
-                        self.day_loss += -pnl
-                    
-                    # Close position in ledger with writeoff_evidence
-                    if self.ledger and position_id:
-                        try:
-                            closed = TradeClosed(
-                                position_id=position_id,
-                                exit_ts=self.now(),
-                                reason=reason,
-                                exit_price=None,
-                                pnl_usd=None,
-                                pnl_pct=None,
-                                pnl_sol=pnl,
-                                hold_min=(self.now() - pos.get("t0", self.now())) / 60,
-                                exit_context={"reconciled_from_balance": True},
-                                writeoff_evidence={"type": "balance_reconciliation", "sol_before": sol_before, "sol_after": ex.sol_balance()},
-                            ).validated()
-                            self.ledger.close_position(closed)
-                        except LedgerError as e:
-                            log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze (reconciled): {e}")
-                    
-                    self._sol_cache = None
-                    log.warning(f"[LIVE] sprzedaż rozliczona po saldzie {got:+.4f} SOL (błąd klienta)")
-                    pos.pop("sell_unresolved", None)
-                    return got, pnl
+                    closed = TradeClosed(
+                        position_id=position_id,
+                        exit_ts=self.now(),
+                        reason=reason,
+                        exit_price=None,
+                        pnl_usd=None,
+                        pnl_pct=None,
+                        pnl_sol=pnl,
+                        hold_min=(self.now() - pos.get("t0", self.now())) / 60,
+                        exit_context={"reconciled_from_balance": True},
+                        writeoff_evidence=None,
+                    )
+                    # Ledger nie potwierdzi sprzedaży bez sygnatury: wtedy zamknięcie
+                    # odmawia i zostaje ręczne sprawdzenie, a nie połowiczny stan.
+                    if self._ledger_close_live(position_id, closed):
+                        pos["pnl_sol"] = pnl
+                        pos["_live_sold"] = True
+                        self.live_net += pnl
+                        if pnl < 0:
+                            self.day_loss += -pnl
+                        self._sol_cache = None
+                        log.warning(f"[LIVE] sprzedaż rozliczona po saldzie {got:+.4f} SOL (błąd klienta)")
+                        pos.pop("sell_unresolved", None)
+                        return got, pnl
             self._sell_needs_review(key, pos, "ambiguous_sell", error_type=type(e).__name__)
             self._save()
             return None
@@ -2519,29 +2526,27 @@ class Engine:
         sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
         # Księgujemy stratę tylko gdy pozycja nie była już rozliczona jako udana sprzedaż.
         if not pos.get("_live_sold"):
+            closed = TradeClosed(
+                position_id=position_id,
+                exit_ts=self.now(),
+                reason="brak-tokenów",
+                exit_price=None,
+                pnl_usd=None,
+                pnl_pct=None,
+                pnl_sol=-sol_in,
+                hold_min=(self.now() - pos.get("t0", self.now())) / 60,
+                exit_context={},
+                writeoff_evidence={"type": "tokens_missing", "note": "manual_sale_or_rug"},
+            )
+            if not self._ledger_close_live(position_id, closed):
+                # Nie udajemy, że księga jest zamknięta: pozycja czeka na człowieka.
+                self._sell_needs_review(key, pos, "ledger_close_failed")
+                self._save()
+                return
             self.live_net -= sol_in
             if sol_in > 0:
                 self.day_loss += sol_in
-            
-            # Close position in ledger with writeoff_evidence
-            if self.ledger and position_id:
-                try:
-                    closed = TradeClosed(
-                        position_id=position_id,
-                        exit_ts=self.now(),
-                        reason="brak-tokenów",
-                        exit_price=None,
-                        pnl_usd=None,
-                        pnl_pct=None,
-                        pnl_sol=-sol_in,
-                        hold_min=(self.now() - pos.get("t0", self.now())) / 60,
-                        exit_context={},
-                        writeoff_evidence={"type": "tokens_missing", "note": "manual_sale_or_rug"},
-                    ).validated()
-                    self.ledger.close_position(closed)
-                except LedgerError as e:
-                    log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze (missing): {e}")
-        
+
         self._close_position(key, pos, self.watch.get(pos["pool"], {}).get("p"),
                              "brak-tokenów", (self.now() - pos["t0"]) / 60)
 

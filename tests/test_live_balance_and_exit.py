@@ -323,3 +323,43 @@ class LedgerRetryTests(LiveTestCase):
         self.assertEqual(self.executor.sell_all.call_count, 2)
         self.assertNotIn(KEY, self.engine.pos)
         self.assertEqual(self.ledger_executions("SELL"), ["failed", "confirmed"])
+
+    def ledger_trades(self):
+        con = sqlite3.connect(os.environ["DEX_LEDGER_DB"])
+        try:
+            return con.execute("SELECT mode, pnl_sol FROM trades").fetchall()
+        finally:
+            con.close()
+
+    def test_missing_tokens_close_the_ledger_position(self):
+        self.enter()
+        self.executor.token_balance.return_value = 0
+        self.ticks(2)
+        self.assertNotIn(KEY, self.engine.pos)
+        self.assertEqual(self.ledger_trades(), [("LIVE", -0.01)])
+
+    def test_missing_tokens_with_failing_ledger_need_review_not_silent_loss(self):
+        self.enter()
+        self.executor.token_balance.return_value = 0
+        with patch.object(self.engine.ledger, "close_position",
+                          side_effect=RuntimeError("disk")):
+            self.ticks(2)
+        self.assertIn(KEY, self.engine.pos)
+        self.assertEqual(self.engine.pos[KEY]["sell_unresolved"]["status"], "needs_review")
+        self.assertEqual(self.engine.live_net, 0.0)
+
+    def test_balance_reconciled_sale_without_signature_needs_review(self):
+        self.enter()
+        sol = [int(1e9)]
+
+        def sell(*args, **kwargs):          # sprzedaż doszła, klient dostał timeout
+            self.executor.token_balance.return_value = 0
+            sol[0] = int(1.009e9)
+            raise jupiter_exec.JupiterError("timeout")
+        self.executor.sell_all.side_effect = sell
+        self.executor.sol_balance.side_effect = lambda: sol[0]
+        self.ticks(1)
+        # księga nie przyjmie sprzedaży bez sygnatury: zero wpisów i zero zaksięgowanego PnL
+        self.assertEqual(self.engine.pos[KEY]["sell_unresolved"]["status"], "needs_review")
+        self.assertEqual(self.ledger_trades(), [])
+        self.assertEqual(self.engine.live_net, 0.0)
