@@ -30,6 +30,18 @@ class AuthTests(unittest.TestCase):
         self.assertFalse(self.check("s3cret", "Bearer zażółć"))
 
 
+class EveryoneIsAdminTests(unittest.TestCase):
+    def test_admin_routes_are_open_without_a_token(self):
+        with patch.object(gui_app, "GUI_AUTH_TOKEN", ""):
+            self.assertTrue(gui_app.Handler._admin_ok(handler(None)))
+
+    def test_generated_session_token_is_random_and_also_accepted_when_a_token_is_enforced(self):
+        self.assertGreaterEqual(len(gui_app.SESSION_TOKEN), 32)
+        with patch.object(gui_app, "GUI_AUTH_TOKEN", "from-env"):
+            self.assertTrue(gui_app.Handler._auth_ok(handler("Bearer " + gui_app.SESSION_TOKEN)))
+            self.assertFalse(gui_app.Handler._auth_ok(handler("Bearer nope")))
+
+
 class ExposureWarningTests(unittest.TestCase):
     def test_warns_when_public_without_token(self):
         self.assertIn("GUI_AUTH_TOKEN", gui_app.exposure_warning("0.0.0.0", ""))

@@ -25,6 +25,7 @@ import csv
 import gzip
 import hmac
 import json
+import secrets
 import math
 import time
 import re
@@ -83,6 +84,9 @@ SETUP = _load_setup_module()
 HOST = os.getenv("GUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("GUI_PORT", "8765"))
 GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
+# Generowany przy każdym starcie panelu; na razie nie jest wymagany (każdy jest administratorem do czasu
+# wprowadzenia użytkowników). Z tokenem w nagłówku Authorization: Bearer działają skrypty, gdy włączymy wymóg.
+SESSION_TOKEN = secrets.token_urlsafe(32)
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
 
 # --- OHLCV (Phase B1, read-only) -------------------------------------------
@@ -1973,14 +1977,12 @@ class Handler(BaseHTTPRequestHandler):
         if not GUI_AUTH_TOKEN:
             return True
         sent = self.headers.get("Authorization", "").strip()
-        return hmac.compare_digest(sent.encode(), ("Bearer " + GUI_AUTH_TOKEN).encode())
+        return any(hmac.compare_digest(sent.encode(), ("Bearer " + t).encode())
+                   for t in (GUI_AUTH_TOKEN, SESSION_TOKEN))
 
     def _admin_ok(self):
-        """Trasy administracyjne wymagają ustawionego GUI_AUTH_TOKEN (bez niego panel jest otwarty)."""
-        if GUI_AUTH_TOKEN:
-            return True
-        self._json({"ok": False, "msg": "ustaw GUI_AUTH_TOKEN, aby używać ustawień administracyjnych"}, 403)
-        return False
+        """Na razie każdy jest administratorem; to jedyne miejsce, które zaostrzy system użytkowników."""
+        return True
 
     def do_GET(self):
         if not self._auth_ok():
@@ -2620,7 +2622,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
 <div id="admin" class="modal" hidden>
   <div class="box">
     <h2>Administracja</h2>
-    <div class="hint">Wymaga GUI_AUTH_TOKEN. Zmiany ustawień: bez restartu działają NTFY_*, reszta po restarcie bota.</div>
+    <div class="hint">Na razie każdy, kto widzi panel, jest administratorem (do czasu wprowadzenia użytkowników). Zmiany ustawień: bez restartu działają NTFY_*, reszta po restarcie bota.</div>
     <h3>Ustawienia</h3>
     <div id="a_settings"></div>
     <h3>Powiadomienia (ntfy)</h3>
@@ -4151,6 +4153,7 @@ def exposure_warning(host, token, bind=None):
 
 
 def main():
+    print(f"Token sesji panelu (jeszcze niewymagany): {SESSION_TOKEN}", flush=True)
     warning = exposure_warning(HOST, GUI_AUTH_TOKEN, os.getenv("GUI_BIND_ADDRESS"))
     if warning:
         print(warning, flush=True)

@@ -71,20 +71,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class ApiTests(unittest.TestCase):
-    def test_admin_routes_refuse_without_token(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        from gui import app
-        sent = []
-        h = SimpleNamespace(_json=lambda obj, code=200: sent.append((code, obj)))
-        with patch.object(app, "GUI_AUTH_TOKEN", ""):
-            self.assertFalse(app.Handler._admin_ok(h))
-        self.assertEqual(sent[0][0], 403)
-        with patch.object(app, "GUI_AUTH_TOKEN", "t"):
-            self.assertTrue(app.Handler._admin_ok(h))
-
-
 class ResolverTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
