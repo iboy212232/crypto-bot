@@ -2146,6 +2146,17 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/admin/settings":
             if self._admin_ok():
                 self._json({"ok": True, "settings": settings_admin.get_all()})
+        elif route == "/api/admin/backups":
+            if self._admin_ok():
+                from settings_admin import maintenance
+                qs = parse_qs(urlparse(self.path).query)
+                op = (qs.get("op") or [None])[0]
+                plan = (qs.get("restore_plan") or [None])[0]
+                if plan:
+                    self._json({"ok": True, "plan": maintenance.restore_plan(plan)})
+                else:
+                    self._json({"ok": True, "backups": maintenance.list_backups(),
+                                "op": maintenance.status(op) if op else None})
         elif route == "/api/admin/notifications":
             if self._admin_ok():
                 from settings_admin import notify
@@ -2166,6 +2177,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/admin/backups":
+            if self._admin_ok():
+                from settings_admin import maintenance
+                self._json({"ok": True, "op": maintenance.start()})
+            return
         if self.path == "/api/admin/notifications/test":
             if self._admin_ok():
                 from settings_admin import notify

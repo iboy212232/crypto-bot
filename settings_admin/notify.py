@@ -19,7 +19,7 @@ from . import _connect, export
 # priorytet ntfy 1-5; krytyczne omijają ciszę nocną
 EVENTS = {
     "needs_review": (5, True), "kill_switch": (5, True), "execution_failed": (5, True),
-    "position_closed": (3, False), "bot_started": (2, False), "test": (3, True),
+    "backup_failed": (5, True), "position_closed": (3, False), "bot_started": (2, False), "test": (3, True),
 }
 MAX_ATTEMPTS = 5
 BACKOFF_SEC = 30
