@@ -57,3 +57,22 @@ def summarize(rows):
         # p90 po "gorszej" stronie: 10. percentyl luki (najbardziej ujemne wartości)
         p90_gap_pct=gaps[int(0.1 * (len(gaps) - 1))] if gaps else None,
         share_quote_worse=(worse / len(gaps)) if gaps else None)
+
+
+SOL_MINT = "So11111111111111111111111111111111111111112"
+
+
+def record_entry_quote(adapter, position_id, mint, arm, sol_amount, paper_slip_pct, path=None):
+    """Pyta adapter o wycenę SOL -> token i zapisuje wiersz. Nigdy nie rzuca wyjątku."""
+    try:
+        try:
+            res = adapter.quote(SOL_MINT, mint, int(sol_amount * 1e9))
+            quote = res.to_dict() if hasattr(res, "to_dict") else dict(res)
+            row = build_row("entry", position_id, mint, arm, sol_amount, paper_slip_pct, quote)
+        except Exception as e:
+            row = build_row("entry", position_id, mint, arm, sol_amount, paper_slip_pct, None,
+                            error=str(e)[:200])
+        append_row(row, path)
+        return row
+    except Exception:
+        return None
