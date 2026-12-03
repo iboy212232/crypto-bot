@@ -2146,6 +2146,10 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/admin/settings":
             if self._admin_ok():
                 self._json({"ok": True, "settings": settings_admin.get_all()})
+        elif route == "/api/admin/notifications":
+            if self._admin_ok():
+                from settings_admin import notify
+                self._json({"ok": True, "history": notify.history()})
         elif route == "/api/admin/settings/history":
             if self._admin_ok():
                 self._json({"ok": True, "history": settings_admin.history()})
@@ -2162,6 +2166,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/admin/notifications/test":
+            if self._admin_ok():
+                from settings_admin import notify
+                self._json({"ok": True, "result": notify.send_test()})
+            return
         if self.path == "/api/admin/settings":
             if not self._admin_ok():
                 return

@@ -63,6 +63,15 @@ try:
 except Exception:
     pass
 
+def _notify(event, key, title, body):
+    """ntfy: tylko kolejka w bazie, bez sieci; błąd powiadomień nie dotyka handlu."""
+    try:
+        from settings_admin import notify
+        notify.emit(event, key, title, body)
+    except Exception as e:
+        log.debug(f"notify: {e}")
+
+
 try:
     import ai_advisor
 except Exception:  # doradca jest opcjonalny, jego brak nie może wywalić bota
@@ -1646,6 +1655,9 @@ class Engine:
         level(f"[LIVE] {status} {record['arm']} {record['name']}: {reason}")
         if not self.persist:
             return
+        if status == "NEEDS_REVIEW":
+            _notify("needs_review", f"{key}:{reason}", "LIVE do sprawdzenia",
+                    f"{record['name']}: {reason}")
         try:
             with open(LIVE_DECISIONS_FILE, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
@@ -2428,8 +2440,13 @@ class Engine:
                         f"łącznie netto {self.live_net:+.4f} SOL | {res['sig']}")
             if self.live_net <= -MAX_LIVE_LOSS_SOL:
                 log.error("[LIVE] limit straty osiągnięty, nowe prawdziwe wejścia wyłączone")
+                _notify("kill_switch", f"{self.now() // 86400:.0f}", "LIVE: limit straty",
+                        f"Łączny wynik {self.live_net:+.4f} SOL, nowe wejścia wyłączone")
             pos["_live_sold"] = True
             del pos["sell_unresolved"]
+            if self.persist:
+                _notify("position_closed", res["sig"], "LIVE: pozycja zamknięta",
+                        f"{pos['name']} ({reason}) {pnl:+.4f} SOL")
             self._stage_trade(slip is None)   # czysta = sprzedaż za pierwszym razem, bez eskalacji poślizgu
             return got, pnl
         except Exception as e:
@@ -3011,6 +3028,12 @@ def main():
     eng.adopt_unledgered_paper()
     eng.reconcile()
     _start_rejection_observer()
+    try:
+        from settings_admin import notify
+        notify.start_worker()
+        notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot", f"Start ({LIVE_MODE})")
+    except Exception as e:
+        log.warning(f"ntfy: nie uruchomiono: {e}")
     label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))

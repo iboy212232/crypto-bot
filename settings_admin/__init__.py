@@ -6,6 +6,7 @@ zapisane tutaj NIE zmieniają jeszcze działania bota (Faza 2 podłącza resolve
 """
 
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -20,6 +21,13 @@ SCHEMA = {
     "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True),
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True),
     "AI_MODE": dict(type=str, choices=("off", "veto", "helper"), restart=True),
+    # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token to sekret
+    # (tylko zmienna NTFY_TOKEN), nie ma go tutaj.
+    "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False),
+    "NTFY_URL": dict(type=str, regex=r"https?://[^\s/]+(/[^\s]*)?", restart=False),
+    "NTFY_TOPIC": dict(type=str, regex=r"[A-Za-z0-9_-]{1,64}", restart=False),
+    "NTFY_QUIET": dict(type=str, regex=r"|([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d",
+                       restart=False),
 }
 
 
@@ -51,7 +59,10 @@ def validate(key, raw):
     if spec is None:
         raise SettingsError(f"{key}: nieznane ustawienie (sekrety i limity ryzyka nie są edytowalne)")
     if spec["type"] is str:
-        if raw not in spec["choices"]:
+        if "regex" in spec:
+            if not isinstance(raw, str) or not re.fullmatch(spec["regex"], raw):
+                raise SettingsError(f"{key}: zły format")
+        elif raw not in spec["choices"]:
             raise SettingsError(f"{key}: dozwolone {', '.join(spec['choices'])}")
         return raw
     try:
@@ -77,7 +88,7 @@ def get_all(path=None):
 def spec_info(key):
     spec = SCHEMA[key]
     info = dict(type=spec["type"].__name__, restart_required=spec["restart"])
-    info.update({n: spec[n] for n in ("min", "max", "choices") if n in spec})
+    info.update({n: spec[n] for n in ("min", "max", "choices", "regex") if n in spec})
     return info
 
 
