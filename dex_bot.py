@@ -2287,6 +2287,17 @@ class Engine:
         if first:
             self._live_audit("NEEDS_REVIEW", key, pos, why, **extra)
 
+    def _fail_sell_execution(self, position_id, exec_id, error):
+        """Zamyka nieudany zamiar SELL w ledgerze, inaczej ponowna próba jest blokowana."""
+        if not (self.ledger and position_id and exec_id):
+            return
+        try:
+            self.ledger.update_execution(exec_id, ExecutionResult(
+                status="failed", evidence={"type": "onchain_error", "error": str(error)}
+            ).validated())
+        except Exception as e:
+            log.warning(f"[LIVE] nie zamknięto nieudanego SELL w ledgerze: {e}")
+
     def _live_sell(self, pos, reason):
         """Sprzedaje i zwraca (sol_out, pnl_sol). None = sprzedaż się nie udała."""
         ex = self.executor
@@ -2348,6 +2359,7 @@ class Engine:
                                       "reason": reason, "qty": str(qty), "sell_exec_id": sell_exec_id}
             if not self._save():
                 del pos["sell_unresolved"]
+                self._fail_sell_execution(position_id, sell_exec_id, "intent not persisted, nothing sent")
                 log.error(f"[LIVE] {pos['name']}: nie mogę zapisać zamiaru sprzedaży, nie wysyłam")
                 return None
             submitted = True
@@ -2413,6 +2425,7 @@ class Engine:
                 return None
             if getattr(e, "outcome", "unknown") in ("not_sent", "onchain_failed"):
                 pos.pop("sell_unresolved", None)     # udowodnione: można ponowić
+                self._fail_sell_execution(position_id, sell_exec_id, e)
                 self._save()
                 return None
             # Sprzedaż mogła dojść on-chain mimo błędu klienta: jeśli tokenów już

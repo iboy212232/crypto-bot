@@ -1,5 +1,7 @@
 """Etap 2 i bezpieczeństwo sprzedaży: saldo, opłaty, restart, niejednoznaczne wyniki."""
 
+import os
+import sqlite3
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -287,3 +289,37 @@ class UnreadableStateTests(LiveTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LedgerRetryTests(LiveTestCase):
+    """Pozycja z prawdziwym wpisem w ledgerze (hold() go pomija i ukrywał błąd)."""
+
+    def ticks(self, count):
+        for _ in range(count):
+            self.clock += 5
+            self.engine.live_tick()
+
+    def ledger_executions(self, side):
+        con = sqlite3.connect(os.environ["DEX_LEDGER_DB"])
+        try:
+            return [r[0] for r in con.execute(
+                "SELECT status FROM trade_executions WHERE side = ? ORDER BY created_at",
+                (side,))]
+        finally:
+            con.close()
+
+    def test_failed_sale_can_be_retried_after_proven_failure(self):
+        for error in (jupiter_exec.JupiterTxFailed("x"), jupiter_exec.JupiterNotSent("x")):
+            with self.subTest(error=type(error).__name__):
+                self.setUp()
+                self.retry_after(error)
+
+    def retry_after(self, error):
+        self.enter()
+        self.assertIn(KEY, self.engine.pos)
+        self.executor.sell_all.side_effect = [error, dict(SELL_OK)]
+        self.ticks(4)
+        # druga próba musi dojść do giełdy, a pozycja zostać zamknięta
+        self.assertEqual(self.executor.sell_all.call_count, 2)
+        self.assertNotIn(KEY, self.engine.pos)
+        self.assertEqual(self.ledger_executions("SELL"), ["failed", "confirmed"])
