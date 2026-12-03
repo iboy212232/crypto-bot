@@ -196,7 +196,7 @@ class HaltLifecycleTests(unittest.TestCase):
         return close
 
     def _load_state(self, **state):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             path = Path(directory) / "state.json"
             base = dict(
                 pos={}, done=[], live_net=0.0, live_peak=0.0,
@@ -301,7 +301,7 @@ class HaltLifecycleTests(unittest.TestCase):
         self.assertIn("unknown", engine.halt_reasons)
 
     def test_save_load_roundtrip_preserves_halt_reasons(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             root = Path(directory)
             with (
                 patch.multiple(dex_bot, **self.LIMITS),

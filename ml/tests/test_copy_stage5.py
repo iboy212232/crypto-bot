@@ -17,7 +17,7 @@ TOKEN = "Token111111111111111111111111111111111111111"
 
 class Stage5Test(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = os.path.join(self.tmp.name, "live.sqlite3")
         self.now = 1_700_000_000.0
 

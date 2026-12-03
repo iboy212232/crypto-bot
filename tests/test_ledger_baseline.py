@@ -16,7 +16,7 @@ LEGACY = "ts,arm,name,mint,pnl_usd,pnl_pct,reason,hold_min\n"
 
 class BaselineTests(unittest.TestCase):
     def test_counts_sums_and_sources_untouched(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             paper = root / "dex_trades.csv"
             paper.write_text(LEGACY + "1000,a,T,m,-1.5,-10,stop,1\n"
@@ -60,7 +60,7 @@ class BaselineTests(unittest.TestCase):
             self.assertEqual(sorted(root.iterdir()), files)
 
     def test_missing_files_are_reported(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             missing = str(Path(tmp) / "none")
             out = io.StringIO()
             with redirect_stdout(out):

@@ -17,7 +17,7 @@ from solders.transaction import VersionedTransaction
 
 class ExecutionQualityTests(unittest.TestCase):
     def test_jsonl_event_is_append_only_and_machine_readable(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = Path(tmp) / "execution.jsonl"
             self.assertTrue(record({"side": "buy", "execution_ms": 123.4}, path))
             self.assertTrue(record({"side": "sell", "execution_ms": 456.7}, path))

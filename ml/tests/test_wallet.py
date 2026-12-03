@@ -374,7 +374,7 @@ class WalletForDecisionTests(unittest.TestCase):
             def fetch_wallet_intel(self, address):
                 return {"provider": "fake", "balance_native": 1.0}
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db = f"{tmp}/w.sqlite"
             res = wallet_for_decision(ADDRESS, sources=[FakeSrc()],
                                       persist=False, db_path=db)
@@ -397,7 +397,7 @@ class WalletForDecisionTests(unittest.TestCase):
                 return {"provider": "fake", "balance_native": 7.0,
                         "holding_count": 1}
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db = f"{tmp}/w.sqlite"
             res = wallet_for_decision(ADDRESS, sources=[FakeSrc()],
                                       persist=True, db_path=db)
@@ -413,7 +413,7 @@ class WalletForDecisionTests(unittest.TestCase):
 
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = f"{self.tmp.name}/w.sqlite"
 
     def tearDown(self):
@@ -476,7 +476,7 @@ class WalletTrackerClassTests(unittest.TestCase):
                 return {"provider": "fake", "balance_native": 9.0,
                         "holding_count": 3}
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db = f"{tmp}/w.sqlite"
             eng = WalletTracker(sources=[FakeSrc()], db_path=db, persist=True)
             w = eng.fetch(ADDRESS)
@@ -510,7 +510,7 @@ class WalletTrackerClassTests(unittest.TestCase):
 
 class WalletTableAdditiveTests(unittest.TestCase):
     def test_table_coexists(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db = f"{tmp}/w.sqlite"
             record_wallet_snapshot(WalletIntel(ADDRESS, balance_native=1.0),
                                    db_path=db)

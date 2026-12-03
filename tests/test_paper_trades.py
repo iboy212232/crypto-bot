@@ -68,7 +68,7 @@ def backups(path):
 
 class PaperWriterTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "dex_trades.csv"
 
@@ -133,7 +133,7 @@ class PaperWriterTests(unittest.TestCase):
 
 class MigrationTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "dex_trades.csv"
         write_csv(self.path, LEGACY_PAPER_TRADE_FIELDS,
@@ -271,7 +271,7 @@ class CompatibilityTests(unittest.TestCase):
     """Stary CSV trafia do ledgera przez import; silnik i panel czytają już ledger."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "dex_trades.csv"
         write_csv(self.path, LEGACY_PAPER_TRADE_FIELDS, [legacy_row()])

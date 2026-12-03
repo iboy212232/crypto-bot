@@ -47,7 +47,7 @@ def observation(ts, tokens, address=A, tx=1, balance=1.0, sig="s1", quality=DATA
 
 class DedupeCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.db = str(Path(tmp.name) / "ml.sqlite3")
 

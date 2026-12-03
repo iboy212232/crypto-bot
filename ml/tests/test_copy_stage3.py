@@ -66,7 +66,7 @@ def make_quote(amount_raw, token=TOKEN, **fields):
 
 class TestDecisionBasics(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = str(Path(self.tmp.name) / "copy.sqlite3")
 
     def tearDown(self):
@@ -244,7 +244,7 @@ class TestSizing(unittest.TestCase):
 
 class TestEngineRiskAuthority(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = str(Path(self.tmp.name) / "copy.sqlite3")
         self.engine = None
         if dex_bot is not None:

@@ -10,7 +10,7 @@ class ShadowPredictionMigrationTests(unittest.TestCase):
     """Starsza baza (shadow_predictions bez nowych kolumn) ma działać po zwykłym connect()."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "ml.sqlite3"
         conn = db.connect(self.path)

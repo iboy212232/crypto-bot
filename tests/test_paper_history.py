@@ -34,7 +34,7 @@ def legacy(ts, arm="momentum_fast", pnl_pct="-20.4", pnl_usd="-17.8", reason="st
 
 class HistoryTestCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.path = self.dir / "dex_trades.csv"

@@ -20,7 +20,7 @@ def seed_labeled(db, count):
 
 class ShadowLearningTests(unittest.TestCase):
     def test_readiness_reports_exact_data_gap(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             result = readiness(db)
         self.assertEqual(result, {
@@ -29,7 +29,7 @@ class ShadowLearningTests(unittest.TestCase):
         })
 
     def test_prediction_is_persisted_only_when_a_candidate_exists(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("mint-A", FEATURES, db_path=db)
             with patch("ml.ml_base.shadow.latest_candidate", return_value=None):
@@ -48,7 +48,7 @@ class ShadowLearningTests(unittest.TestCase):
             self.assertEqual(metrics["by_candidate"]["candidate-a.joblib"]["labeled_predictions"], 0)
 
     def test_training_waits_for_gates_then_runs_at_ten_row_checkpoints(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             last_id = seed_labeled(db, 99)
             self.assertEqual(on_paper_outcome(last_id, db)["training"], "waiting_for_data")
@@ -67,7 +67,7 @@ class ShadowLearningTests(unittest.TestCase):
             self.assertEqual(thread.call_count, 2)
 
     def test_live_or_unlabeled_decision_cannot_trigger_training(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("mint-A", FEATURES, db_path=db)
             with patch("ml.ml_base.shadow.Thread") as thread:

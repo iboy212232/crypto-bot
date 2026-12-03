@@ -18,7 +18,7 @@ from test_store import FEATURES
 @unittest.skipIf(pandas is None, "install optional ML requirements")
 class TrainingTests(unittest.TestCase):
     def test_empty_dataset_has_stable_schema_and_refuses_training(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "empty.sqlite3"
             frame = load_frame(db)
             self.assertIn("mint", frame.columns)
@@ -47,7 +47,7 @@ class TrainingTests(unittest.TestCase):
         self.assertFalse(set(train_rows.mint) & set(test_rows.mint))
 
     def test_old_schema_rows_are_not_used_for_training(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("old-mint", FEATURES, db_path=db)
             label_outcome(decision_id, 2.0, "target", db_path=db)
@@ -61,7 +61,7 @@ class TrainingTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_SKLEARN, "install optional ML requirements")
     def test_candidate_is_saved_only_after_holdout_beats_baseline(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             output = Path(directory) / "models"
             for index in range(150):
@@ -81,7 +81,7 @@ class TrainingTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_SKLEARN, "install optional ML requirements")
     def test_candidate_that_only_matches_baseline_is_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             output = Path(directory) / "models"
             for index in range(150):

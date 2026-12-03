@@ -22,7 +22,7 @@ class ClosedTradeFallbackTests(unittest.TestCase):
         import os, tempfile
         from unittest.mock import patch
         import price_trail
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             f = os.path.join(d, "t.jsonl")
             price_trail.save_trail(f, "p1", [[60, 1.0], [90, 1.2], [130, 0.9]])
             price_trail.save_trail(f, "", [[1, 1]])          # bez position_id: pomijane

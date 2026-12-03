@@ -8,7 +8,7 @@ Przepływ (wg dokumentacji developers.jup.ag):
 Nie potrzeba własnego RPC do wysyłania (RPC służy tylko do odczytu sald).
 Slippage dobiera Jupiter (RTSE), chyba że ustawisz ORDER_SLIPPAGE_BPS.
 
-Tryby (LIVE_MODE w dex_bot.py): off | quote (wyceny bez transakcji, bez portfela) | live
+Tryby (LIVE_MODE w dex_bot.py): quote (wyceny bez transakcji, bez portfela) | live
 
 Zmienne środowiskowe:
   JUPITER_API_KEY      klucz z Jupiter Portal (bez klucza 0.5 zapytania/s, darmowy 1/s)

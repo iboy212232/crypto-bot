@@ -192,24 +192,23 @@ def mask(url):
 def interactive_setup():
     env = read_env(ENV)
     print("=== cryptobot: pierwsze uruchomienie ===")
-    print("Demo/papier nie potrzebuje portfela ani konta. Portfel jest wymagany")
+    print("Quote (papier + wyceny) nie potrzebuje portfela ani konta. Portfel jest wymagany")
     print("tylko w trybie live (prawdziwe środki).")
     print("\nKlucze API (Jupiter) są opcjonalne - bez nich bot działa wolniej,")
     print("ale nadal zbiera dane i uczy się na papierze.")
 
     mode_choice = choose("Tryb pracy:", [
-        ("1", "demo/papier - bez portfela, bot uczy się na wirtualnym saldzie [domyślnie]"),
-        ("2", "quote - papier + prawdziwe wyceny Jupitera, bez portfela"),
-        ("3", "live - prawdziwe transakcje (wymaga portfela i świadomej zgody)"),
+        ("1", "quote - papier + prawdziwe wyceny Jupitera, bez portfela [domyślnie]"),
+        ("2", "live - prawdziwe transakcje (wymaga portfela i świadomej zgody)"),
     ])
-    mode = {"1": "off", "2": "quote", "3": "live"}[mode_choice]
+    mode = {"1": "quote", "2": "live"}[mode_choice]
     live_confirm = ""
     if mode == "live":
         print("\nUWAGA: LIVE używa prawdziwych środków i może je stracić.")
         print("Używaj osobnego portfela z małą kwotą.")
         if ask("Wpisz YES, aby kontynuować", "").upper() != "YES":
-            print("Nie potwierdzono - zostaje tryb demo/papier.")
-            mode = "off"
+            print("Nie potwierdzono - zostaje tryb quote.")
+            mode = "quote"
 
     print("\n--- RPC Solany ---")
     print("Publiczny endpoint wystarcza do odczytu. Własny (Helius/QuickNode) jest")
@@ -297,13 +296,13 @@ def interactive_setup():
 
 def defaults_setup():
     return ({
-        "LIVE_MODE": "off",
+        "LIVE_MODE": "quote",
         "LIVE_CONFIRM": "",
         "SOLANA_RPC": PUBLIC_RPC,
         "SOLANA_RPC_FALLBACKS": "",
         "TRADE_USD": "10",
         "DEMO_START_USD": "1000",
-    }, "off", "")
+    }, "quote", "")
 
 
 def main():
@@ -328,7 +327,7 @@ def main():
     write_env(values)
 
     print("\n=== gotowe ===")
-    print(f"  tryb:        {mode.upper()}" + (" (demo, bez prawdziwych środków)" if mode == "off" else ""))
+    print(f"  tryb:        {mode.upper()}")
     print(f"  RPC:         {mask(values['SOLANA_RPC'])}")
     if wallet_pub:
         print(f"  portfel:     {wallet_pub}")

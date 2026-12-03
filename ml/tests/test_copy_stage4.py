@@ -65,7 +65,7 @@ def make_decision(event_id, action="BUY", amount_raw=BUY_RAW,
 
 class TestPaperExecution(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = str(Path(self.tmp.name) / "paper.sqlite3")
         self.adapter = cp.PaperExecutionAdapter(
             db_path=self.db, detection_latency_sec=2.0,

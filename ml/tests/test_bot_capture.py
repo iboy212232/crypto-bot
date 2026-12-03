@@ -96,7 +96,7 @@ class BotCaptureTests(unittest.TestCase):
     def test_decision_id_is_stored_and_restored_with_position(self):
         from tests.ledger_helpers import use_temp_ledger
         use_temp_ledger(self)
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             state_path = Path(directory) / "state.json"
             with patch.object(dex_bot, "STATE_FILE", str(state_path)):
                 engine = dex_bot.Engine(persist=True)

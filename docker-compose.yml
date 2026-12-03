@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      LIVE_MODE: "off"
+      LIVE_MODE: "quote"
       TZ: Europe/Warsaw
       # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
       # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
@@ -91,7 +91,7 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      LIVE_MODE: "off"
+      LIVE_MODE: "quote"
       TZ: Europe/Warsaw
       # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
       # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).

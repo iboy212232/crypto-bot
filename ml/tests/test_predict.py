@@ -55,7 +55,7 @@ class PredictionTests(unittest.TestCase):
                 **accepted, "report": {**accepted["report"], "created_at": 30}
             },
         }
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             for name in artifacts:
                 (Path(directory) / name).touch()
             with patch("joblib.load", side_effect=lambda p: artifacts[Path(p).name]):
@@ -67,7 +67,7 @@ class PredictionTests(unittest.TestCase):
     def test_latest_candidate_returns_none_when_directory_has_no_candidate(self):
         from ml.ml_base.predict import latest_candidate
 
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             self.assertIsNone(latest_candidate(directory))
 
 

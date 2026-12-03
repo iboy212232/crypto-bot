@@ -13,8 +13,7 @@ Rozwiązanie: strategię wybieramy na poziomie WSZYSTKICH tokenów.
     "Champion" pojawia się dopiero po MIN_N transakcjach i dodatniej średniej.
 
 Tryby LIVE_MODE:
-  off   - tylko papier (domyślnie)
-  quote - papier + prawdziwe wyceny Jupitera i test anty-honeypot, bez portfela
+  quote - papier + prawdziwe wyceny Jupitera i test anty-honeypot, bez portfela (domyślnie)
   live  - prawdziwe transakcje (wymaga LIVE_CONFIRM=YES i portfela)
 
 Prawdziwe pozycje są pilnowane w osobnym, szybkim wątku tkania (LIVE_TICK_SEC),
@@ -135,9 +134,11 @@ WALLET_FILE = paper_wallet.wallet_file(STATE_FILE)
 TRAILS_FILE = price_trail.trails_file(STATE_FILE)
 MIN_ENTRY_USD = 1.0                                           # poniżej tego nie otwieramy pozycji
 
-LIVE_MODE = os.getenv("LIVE_MODE", "off").strip().lower()
-if LIVE_MODE not in ("off", "quote", "live"):
-    raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: off | quote | live")
+LIVE_MODE = os.getenv("LIVE_MODE", "quote").strip().lower()
+if LIVE_MODE == "off":  # stary tryb demo usunięty - stare .env działają dalej jako quote
+    LIVE_MODE = "quote"
+if LIVE_MODE not in ("quote", "live"):
+    raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
 MAX_POOL_EXPOSURE_SOL = float(
     os.getenv("MAX_POOL_EXPOSURE_SOL", str(TRADE_SOL * MAX_RISK_MULT))
@@ -2693,13 +2694,12 @@ def daily_retention(eng):
 def main():
     """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
-    if LIVE_MODE != "off":
-        from jupiter_exec import Jupiter, load_keypair
-        executor = Jupiter(load_keypair() if LIVE_MODE == "live" else None)
-        if LIVE_MODE == "live":
-            if os.getenv("LIVE_CONFIRM", "").upper() != "YES":
-                raise SystemExit("LIVE_MODE=live wymaga LIVE_CONFIRM=YES (świadoma zgoda na realne środki)")
-            _log_live_readiness(executor)
+    from jupiter_exec import Jupiter, load_keypair
+    executor = Jupiter(load_keypair() if LIVE_MODE == "live" else None)
+    if LIVE_MODE == "live":
+        if os.getenv("LIVE_CONFIRM", "").upper() != "YES":
+            raise SystemExit("LIVE_MODE=live wymaga LIVE_CONFIRM=YES (świadoma zgoda na realne środki)")
+        _log_live_readiness(executor)
     if LIVE_MODE == "live" and not live_gate.live_entries_allowed():
         log.error(f"[LIVE] {live_gate.BLOCK_REASON}. Istniejące pozycje są nadal obsługiwane, "
                   "ale automatyczna sprzedaż ma znany błąd (B0) - nadzoruj je ręcznie.")
@@ -2707,7 +2707,7 @@ def main():
     eng.adopt_unledgered_paper()
     eng.reconcile()
     _start_rejection_observer()
-    label = {"off": "PAPER (papier)", "quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
+    label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 

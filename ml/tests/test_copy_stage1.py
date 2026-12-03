@@ -168,7 +168,7 @@ class Stage1ProviderTests(unittest.TestCase):
 
 class Stage1PersistenceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = f"{self.tmp.name}/copy.sqlite"
 
     def tearDown(self):

@@ -67,8 +67,9 @@ def section(title):
 
 def check_config():
     section("1. Konfiguracja")
-    mode = os.getenv("LIVE_MODE", "off").strip().lower()
-    report(mode in ("off", "quote", "live"), "LIVE_MODE", mode)
+    mode = os.getenv("LIVE_MODE", "quote").strip().lower()
+    mode = "quote" if mode == "off" else mode
+    report(mode in ("quote", "live"), "LIVE_MODE", mode)
     if mode == "live":
         if os.getenv("LIVE_CONFIRM", "").upper() == "YES":
             report(True, "LIVE_CONFIRM", "YES")

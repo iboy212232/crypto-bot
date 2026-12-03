@@ -107,7 +107,7 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(eng.done_pools(), {"poolX", "poolY"})
 
         # state restore via _load with temp file
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             state_path = Path(d) / "state.json"
             state_path.write_text(json.dumps({
                 "pos": {}, "done": ["poolZ", "REJ|poolW"], "live_net": 0.0,

@@ -101,7 +101,7 @@ class ParkedImportTests(LedgerTestCase):
     def test_parked_records_import_once_and_keep_their_own_numbers(self):
         import tempfile
         from tools.import_paper_csv import PARKED_ORDINAL_BASE, load_parked
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         parked = Path(tmp.name) / "dex_trades.csv.unwritten.jsonl"
         parked.write_text(

@@ -11,7 +11,7 @@ from ml.ml_base import db
 
 class SchemaOnceTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "ml.sqlite3"
 

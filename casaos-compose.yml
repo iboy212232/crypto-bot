@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      LIVE_MODE: off
+      LIVE_MODE: quote
       DATABASE_URL: ""
       CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
       DEX_STATE_FILE: /app/data/dex_state.json

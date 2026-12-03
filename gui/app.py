@@ -626,7 +626,7 @@ def snapshot(include_copy=True):
         pids = external_pids()
         status, pid, ext = ("external", None, pids[0]) if pids else ("stopped", None, None)
 
-    mode = config_get("LIVE_MODE", "off").strip().lower()
+    mode = config_get("LIVE_MODE", "quote").strip().lower().replace("off", "quote")
     rpc = config_get("SOLANA_RPC", SETUP.PUBLIC_RPC)
     wallet_path = config_get("SOLANA_KEYPAIR_PATH", "")
     wallet_b58 = config_get("WALLET_PRIVATE_KEY", "")
@@ -1705,8 +1705,8 @@ def save_setup(data):
     if not isinstance(data, dict):
         return False, "zły format danych", {}
 
-    mode = str(data.get("mode") or "off").strip().lower()
-    if mode not in ("off", "quote", "live"):
+    mode = str(data.get("mode") or "quote").strip().lower()
+    if mode not in ("quote", "live"):
         return False, "nieznany tryb", {}
 
     current = SETUP.read_env(ENV_FILE)
@@ -2440,7 +2440,6 @@ button{min-height:36px;font-size:14px;border-radius:10px}
       <div class="field">
         <label for="s_mode">Tryb pracy</label>
         <select id="s_mode">
-          <option value="off">demo / papier - bez portfela</option>
           <option value="quote">quote - papier + wyceny Jupitera</option>
           <option value="live">live - prawdziwe środki</option>
         </select>

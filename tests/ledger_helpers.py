@@ -55,7 +55,7 @@ def failed(kind="blockhash_expired"):
 
 class LedgerTestCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.path = self.dir / "trades.sqlite3"
@@ -112,7 +112,7 @@ def use_temp_ledger(testcase):
     import os
     from unittest.mock import patch
 
-    tmp = tempfile.TemporaryDirectory()
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     testcase.addCleanup(tmp.cleanup)
     path = Path(tmp.name) / "trades.sqlite3"
     initialize_ledger(path)

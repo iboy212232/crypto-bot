@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DonePoolsCapTests(unittest.TestCase):
     def test_cap_drops_oldest_not_alphabetically_first(self):
         use_temp_ledger(self)
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             state = str(Path(d) / "state.json")
             with patch.object(dex_bot, "STATE_FILE", state):
                 eng = dex_bot.Engine(persist=True)
@@ -42,7 +42,7 @@ class DonePoolsCapTests(unittest.TestCase):
 
 class ManifestTests(unittest.TestCase):
     def test_same_manifest_is_stored_once(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             db = str(Path(d) / "ml.sqlite3")
             manifest = {"strategy_id": "a", "version": 1, "params": {"tp": 0.1}}
             first = store.record_strategy_manifest(manifest, db_path=db)

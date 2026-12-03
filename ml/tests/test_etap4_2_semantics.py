@@ -442,7 +442,7 @@ class TestCLIRangeLimitsResume(unittest.TestCase):
         path.write_text(json.dumps(snapshots), encoding="utf-8")
 
     def test_date_range_filters_snapshots(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             inp = root / "in.json"
             out = root / "out.jsonl"
@@ -462,7 +462,7 @@ class TestCLIRangeLimitsResume(unittest.TestCase):
             self.assertEqual(json.loads(lines[0])["mint"], MINT)
 
     def test_max_records_respected(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             inp = root / "in.json"
             out = root / "out.jsonl"
@@ -487,7 +487,7 @@ class TestCLIRangeLimitsResume(unittest.TestCase):
             self.assertEqual(len(out.read_text(encoding="utf-8").splitlines()), 1)
 
     def test_dry_run_creates_no_files(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             inp = root / "in.json"
             out = root / "out.jsonl"
@@ -507,7 +507,7 @@ class TestCLIRangeLimitsResume(unittest.TestCase):
             self.assertFalse((root / "manifests").exists())
 
     def test_invalid_date_range_is_clear_error(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             inp = root / "in.json"
             self._write_input(inp, [])
@@ -522,7 +522,7 @@ class TestCLIRangeLimitsResume(unittest.TestCase):
             self.assertIn("--from must be <= --to", buf.getvalue())
 
     def test_resume_valid_checkpoint_and_invalid_input(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             inp = root / "in.json"
             out = root / "out.jsonl"
@@ -548,7 +548,7 @@ class TestCLIRangeLimitsResume(unittest.TestCase):
             self.assertIn("checksum mismatch", buf.getvalue())
 
     def test_feature_and_label_checkpoints_are_separate(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             inp = root / "in.json"
             self._write_input(inp, [])

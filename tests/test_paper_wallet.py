@@ -12,7 +12,7 @@ POOL = dict(mint="m", name="deep", price=1.0, liq=1e6, age=10, pc_m5=1, pc_h1=1,
 
 class WalletFileTests(unittest.TestCase):
     def test_deposits_accumulate_and_reject_bad_amounts(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             f = os.path.join(d, "w.jsonl")
             self.assertEqual(paper_wallet.deposits_total(f), 0.0)
             self.assertTrue(paper_wallet.add_deposit(f, 50)[0])

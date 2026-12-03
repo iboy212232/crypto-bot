@@ -31,7 +31,7 @@ class AutopsyTests(unittest.TestCase):
         self.assertEqual(pool_condition({**FEATURES, "change_h1_pct": None}), "unknown")
 
     def test_entry_and_exit_audits_are_linked_and_write_once(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("mint-1", FEATURES, db_path=db)
             record_entry_audit(decision_id, {"pool_condition": "uptrend", "risk_mult": 1.5}, db)
@@ -55,7 +55,7 @@ class AutopsyTests(unittest.TestCase):
                 record_exit_audit(decision_id, {"reason": "duplicate"}, db)
 
     def test_audit_rejects_unknown_decisions_and_non_json_values(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             with self.assertRaises(ValueError):
                 record_entry_audit("missing", {"value": float("nan")}, db)

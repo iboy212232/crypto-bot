@@ -351,7 +351,7 @@ class Stage2QuoteOnlyTests(unittest.TestCase):
         self.assertEqual(jq.R_NO_TAKER, "NO_TAKER_SENT")
 
     def test_quote_snapshot_persists_idempotently_in_test_db(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db = os.path.join(tmp, "quotes.sqlite3")
             q = QuoteResult(**dict(
                 adapter_with(FakeHTTP(FakeResponse(order_payload())))

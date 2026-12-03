@@ -161,7 +161,7 @@ class DetectCopySignalsTests(unittest.TestCase):
 
 class CopyWatchlistTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = f"{self.tmp.name}/c.sqlite"
 
     def tearDown(self):
@@ -215,7 +215,7 @@ class CopyWatchlistTests(unittest.TestCase):
 
 class SignalPersistenceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = f"{self.tmp.name}/c.sqlite"
 
     def tearDown(self):
@@ -286,7 +286,7 @@ class SignalPersistenceTests(unittest.TestCase):
 
 class CopySummaryTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = f"{self.tmp.name}/c.sqlite"
 
     def tearDown(self):
@@ -314,7 +314,7 @@ class CopySummaryTests(unittest.TestCase):
 
 class CopyTraderTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = f"{self.tmp.name}/c.sqlite"
 
     def tearDown(self):

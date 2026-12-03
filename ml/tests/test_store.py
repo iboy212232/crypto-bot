@@ -20,7 +20,7 @@ FEATURES = {
 
 class StoreTests(unittest.TestCase):
     def test_capture_and_label_once(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("mint-A", FEATURES, ts=100, db_path=db)
             label_outcome(decision_id, -4.5, "stop", labelled_at=200, db_path=db)
@@ -43,7 +43,7 @@ class StoreTests(unittest.TestCase):
 
     def test_non_finite_feature_rejected(self):
         bad_features = dict(FEATURES, liquidity_usd=math.inf)
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             with self.assertRaises(ValueError):
                 record_decision(
                     "mint-C", bad_features,
@@ -51,7 +51,7 @@ class StoreTests(unittest.TestCase):
                 )
 
     def test_shadow_prediction_is_linked_and_metrics_wait_for_label(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("mint-A", FEATURES, ts=100, db_path=db)
             record_shadow_prediction(decision_id, "candidate-A", -2.0, db_path=db)
@@ -66,7 +66,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(after["by_candidate"]["candidate-A"]["mae"], 2.5)
 
     def test_shadow_prediction_rejects_unknown_duplicate_and_nonfinite(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             db = Path(directory) / "events.sqlite3"
             decision_id = record_decision("mint-A", FEATURES, db_path=db)
             with self.assertRaisesRegex(ValueError, "Unknown decision"):
