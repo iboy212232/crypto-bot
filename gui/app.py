@@ -2163,7 +2163,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/admin/notifications":
             if self._admin_ok():
                 from settings_admin import notify
-                self._json({"ok": True, "history": notify.history()})
+                self._json({"ok": True, "history": notify.history(), "status": notify.status()})
         elif route == "/api/admin/settings/history":
             if self._admin_ok():
                 self._json({"ok": True, "history": settings_admin.history()})
@@ -2625,6 +2625,8 @@ button{min-height:36px;font-size:14px;border-radius:10px}
     <div id="a_settings"></div>
     <h3>Powiadomienia (ntfy)</h3>
     <div class="actions"><button id="a_ntfy_test">Wyślij test</button></div>
+    <div id="a_ntfy_cfg" class="hint"></div>
+    <div id="a_ntfy_events"></div>
     <pre id="a_ntfy" class="hint"></pre>
     <h3>Kopie zapasowe</h3>
     <div class="actions"><button id="a_backup">Utwórz kopię</button></div>
@@ -3643,11 +3645,20 @@ function adminMsg(t, bad) { const m = $('a_msg'); m.textContent = t; m.style.col
 async function adminLoad() {
   try {
     const [st, nt, bk] = await Promise.all([adminCall('/api/admin/settings'), adminCall('/api/admin/notifications'), adminCall('/api/admin/backups')]);
-    $('a_settings').innerHTML = Object.entries(st.settings).map(([k, v]) =>
+    $('a_settings').innerHTML = Object.entries(st.settings).filter(([k]) => k !== 'NTFY_MUTE').map(([k, v]) =>
       `<div class="field"><label>${esc(k)}${v.restart_required ? ' (restart)' : ''}</label>` +
       `<input data-key="${esc(k)}" value="${esc(v.value ?? '')}" placeholder="z .env / domyślne"></div>`).join('') +
       '<div class="actions"><button id="a_save">Zapisz ustawienia</button></div>';
     $('a_save').onclick = adminSave;
+    const ns = nt.status || {};
+    $('a_ntfy_cfg').textContent = (ns.enabled ? 'włączone' : 'wyłączone') + ' · serwer: ' + (ns.url || 'brak (NTFY_URL w środowisku)') + ' · temat: ' + (ns.topic || 'brak');
+    $('a_ntfy_events').innerHTML = (ns.events || []).map(e =>
+      `<label class="chk"><input type="checkbox" data-ev="${esc(e.name)}" ${(ns.muted || []).includes(e.name) ? '' : 'checked'}> ${esc(e.name)}${e.critical ? ' (krytyczne)' : ''}</label>`).join(' ') +
+      ((ns.events || []).length ? ' <button id="a_ev_save">Zapisz zdarzenia</button>' : '');
+    if ($('a_ev_save')) $('a_ev_save').onclick = async () => {
+      const muted = [...document.querySelectorAll('#a_ntfy_events input[data-ev]')].filter(i => !i.checked).map(i => i.dataset.ev).join(',');
+      try { await adminCall('/api/admin/settings', {changes: {NTFY_MUTE: muted}}); adminMsg('Zdarzenia zapisane'); adminLoad(); } catch (e) { adminMsg(e.message, true); }
+    };
     $('a_ntfy').textContent = (nt.history || []).slice(0, 5).map(h => `${adminTime(h.created_at)} ${h.event} ${h.status}`).join('\n') || 'brak historii';
     $('a_backups').textContent = (bk.backups || []).slice(0, 5).map(b => `${adminTime(b.created)} ${b.name}`).join('\n') || 'brak kopii';
   } catch (e) { adminMsg(e.message, true); }

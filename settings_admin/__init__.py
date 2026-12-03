@@ -25,6 +25,8 @@ SCHEMA = {
     # (NTFY_TOKEN, NTFY_URL) są tylko w środowisku: zmieniony z panelu adres wysłałby token obcemu hostowi.
     "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False),
     "NTFY_TOPIC": dict(type=str, regex=r"[A-Za-z0-9_-]{1,64}", restart=False),
+    # zdarzenia wyciszone z panelu (lista po przecinku); puste = wszystkie wysyłane
+    "NTFY_MUTE": dict(type=str, regex=r"[a-z_,]{0,200}", restart=False),
     "NTFY_QUIET": dict(type=str, regex=r"|([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d",
                        restart=False),
 }

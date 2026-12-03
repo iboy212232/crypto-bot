@@ -43,6 +43,21 @@ class NotifyTests(unittest.TestCase):
         self.assertFalse(self.emit())
         self.assertEqual(notify.history(path=self.path), [])
 
+    def test_muted_event_is_not_queued_but_test_always_is(self):
+        sa.update({"NTFY_MUTE": "position_closed,test"}, "owner", self.path)
+        self.assertFalse(self.emit("position_closed"))
+        self.assertTrue(self.emit("needs_review"))
+        self.assertTrue(notify.emit("test", "t1", "T", "B", self.path))
+        sa.update({"NTFY_MUTE": ""}, "owner", self.path)             # odciszenie z panelu
+        self.assertTrue(self.emit("position_closed", "k2"))
+
+    def test_status_hides_token_and_userinfo(self):
+        with patch.dict("os.environ", {"NTFY_URL": "https://user:pw@ntfy.example"}):
+            st = notify.status(self.path)
+        self.assertEqual((st["url"], st["token_set"], st["topic"]), ("https://ntfy.example", True, "bot"))
+        self.assertNotIn("tk_secret", repr(st))
+        self.assertIn("needs_review", [e["name"] for e in st["events"]])
+
     def test_success_sends_json_with_bearer_and_marks_sent(self):
         self.emit()
         with patch.object(notify.requests, "post", return_value=resp(200)) as post:

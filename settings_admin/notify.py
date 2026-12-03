@@ -3,7 +3,7 @@
 ``emit`` tylko zapisuje wiersz (szybkie, bez sieci), więc nie spowalnia handlu.
 Wysyła wątek ``start_worker``. Treść to krótki tekst bez sekretów; wywołujący
 przekazują nazwy i powody, nigdy kluczy ani adresów portfela. Szablonów i
-subskrypcji per zdarzenie nie ma (skip: wszystkie zdarzenia, gdy NTFY_ENABLED=on).
+szablonów nie ma. Zdarzenia można wyciszyć pojedynczo (NTFY_MUTE z panelu).
 """
 
 import os
@@ -40,6 +40,7 @@ def config(path=None):
     return dict(enabled=get("NTFY_ENABLED", "off") == "on",
                 url=os.environ.get("NTFY_URL", "").strip(),     # tylko środowisko, patrz SCHEMA
                 topic=get("NTFY_TOPIC"), quiet=get("NTFY_QUIET"),
+                muted={e for e in get("NTFY_MUTE").split(",") if e},
                 token=os.environ.get("NTFY_TOKEN", ""))
 
 
@@ -69,6 +70,8 @@ def emit(event, key, title, body, path=None):
     cfg = config(path)
     if not (cfg["enabled"] and cfg["url"] and cfg["topic"]) or event not in EVENTS:
         return False
+    if event in cfg["muted"] and event != "test":      # test z panelu zawsze przechodzi
+        return False
     priority, critical = EVENTS[event]
     con = _db(path)
     try:
@@ -80,6 +83,17 @@ def emit(event, key, title, body, path=None):
         return cur.rowcount == 1
     finally:
         con.close()
+
+
+def status(path=None):
+    """Podsumowanie dla panelu: bez tokenu, adres bez danych logowania."""
+    cfg = config(path)
+    parts = urlsplit(cfg["url"])
+    host = parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1]).geturl() if cfg["url"] else ""
+    return dict(enabled=cfg["enabled"], url=host, topic=cfg["topic"], quiet=cfg["quiet"],
+                muted=sorted(cfg["muted"]), token_set=bool(cfg["token"]),
+                events=[dict(name=n, priority=p, critical=c) for n, (p, c) in EVENTS.items()
+                        if n != "test"])
 
 
 def _redact(text, cfg):
