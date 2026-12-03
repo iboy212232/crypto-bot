@@ -39,6 +39,12 @@ def sources():
     return {k: v for k, v in found.items() if v.is_file()}
 
 
+def model_files():
+    """Pliki modeli zapisywane przez train.py (ml/models); sam katalog nie jest konfigurowalny."""
+    import ml.ml_base
+    return sorted((Path(ml.ml_base.__file__).resolve().parents[1] / "models").glob("*.joblib"))
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -76,10 +82,12 @@ def _copy(name, src, dest):
 def create(root=None, srcs=None, keep=KEEP_DEFAULT):
     """Tworzy zestaw kopii, weryfikuje go i dopiero potem stosuje retencję. Zwraca manifest."""
     root = Path(root or backup_root())
+    explicit = srcs
     srcs = srcs if srcs is not None else sources()
     if not srcs:
         raise RuntimeError("brak baz do skopiowania")
-    need = sum(p.stat().st_size for p in srcs.values())
+    models = model_files() if explicit is None else []   # jawne srcs (testy, wąskie kopie) = bez modeli
+    need = sum(p.stat().st_size for p in [*srcs.values(), *models])
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free < need * 1.1:
         raise RuntimeError(f"za mało miejsca na kopię (potrzeba ok. {need // 2**20} MB)")
@@ -92,9 +100,16 @@ def create(root=None, srcs=None, keep=KEEP_DEFAULT):
             _copy(fname, Path(src), folder / fname)
             files[fname] = dict(source=str(src), bytes=(folder / fname).stat().st_size,
                                 sha256=_sha256(folder / fname))
+        if models:
+            (folder / "models").mkdir()
+        for mf in models:
+            shutil.copy2(mf, folder / "models" / mf.name)
+            files[f"models/{mf.name}"] = dict(source=str(mf), bytes=mf.stat().st_size,
+                                              sha256=_sha256(folder / "models" / mf.name))
         manifest = dict(name=name, created=time.time(), files=files, format=1,
                         ledger_schema=LEDGER_SCHEMA_VERSION, secrets_excluded=SECRETS_EXCLUDED,
-                        models="nie dołączone (brak ścieżki artefaktów; import nie promuje modeli)",
+                        models=[f"models/{mf.name}" for mf in models],
+                        note="import nie promuje modeli",
                         postgres="nie kopiowany" if os.getenv("DATABASE_URL") else None)
         if "ledger.sqlite3" in files:
             manifest["inventory"] = _counts(folder / "ledger.sqlite3")
@@ -123,7 +138,7 @@ def verify(folder):
             problems.append(f"{fname}: brak pliku")
         elif _sha256(path) != info["sha256"]:
             problems.append(f"{fname}: suma SHA-256 się nie zgadza")
-        elif not _integrity(path):
+        elif path.suffix == ".sqlite3" and not _integrity(path):
             problems.append(f"{fname}: integrity_check nieudany")
     return problems
 
@@ -334,7 +349,7 @@ def _ml_con(db, ledger=None):
 
 
 # Dodatkowe zakresy tylko w bazie: (tabela, warunek WHERE albo None = cała). Modeli (rejestr + pliki
-# .joblib) tu nie ma: pliki nie są w kopii zapasowej, więc ich reset byłby nieodwracalny.
+# .joblib) tu nie ma: pliki są już w kopii, ale reset modeli wymaga jeszcze strażnika aktywnego modelu.
 # Aktywnego/rekomendowanego profilu adaptacji i adaptive_state (stan bezpieczeństwa) nie ruszamy.
 ML_SCOPES = {
     "events": ("RESET ML EVENTS", tuple((t, None) for t in ML_EVENT_TABLES)),

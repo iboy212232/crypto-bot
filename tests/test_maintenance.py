@@ -40,6 +40,21 @@ class BackupTests(LedgerTestCase):
         self.assertFalse(m.due(1, self.root, now=created + 3599))
         self.assertTrue(m.due(1, self.root, now=created + 3600))
 
+    def test_default_backup_includes_model_files_with_checksums(self):
+        from unittest.mock import patch
+        model = self.dir / "candidate_1.joblib"
+        model.write_bytes(b"model-bytes")
+        with patch.object(m, "model_files", return_value=[model]),                 patch.object(m, "sources", return_value=self.srcs):
+            manifest = m.create(self.root)
+        folder = self.root / manifest["name"]
+        self.assertIn("models/candidate_1.joblib", manifest["files"])
+        self.assertEqual(m.verify(folder), [])
+        self.assertEqual((folder / "models" / "candidate_1.joblib").read_bytes(), b"model-bytes")
+        plan = m.restore_plan(manifest["name"], self.root)
+        self.assertIn(str(model), [x["restore_to"] for x in plan["steps"]])
+        (folder / "models" / "candidate_1.joblib").write_bytes(b"tampered")
+        self.assertTrue(m.verify(folder))
+
     def test_import_dry_run_reports_new_duplicates_and_changes_nothing(self):
         self.repo.open_position(position("p1"))
         self.repo.close_position(closed("p1"))
