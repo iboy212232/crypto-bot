@@ -42,6 +42,8 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import live_gate
+import live_stage
+import shadow
 import paper_wallet
 import price_trail
 import trade_retention
@@ -156,6 +158,34 @@ HARD_LIMIT_CLOSE_ALL = os.getenv("HARD_LIMIT_CLOSE_ALL", "true").lower() in ("1"
 LIVE_ARM = os.getenv("LIVE_ARM", "").strip()      # puste = tylko champion
 LIVE_MIN_SOL = float(os.getenv("LIVE_MIN_SOL", "0.02"))  # bufor na opłaty
 LIVE_TICK_SEC = float(os.getenv("LIVE_TICK_SEC", "5"))
+# Drabinka etapów LIVE (w SOL): puste/0 = wyłączona, zachowanie bez zmian. Obecny etap
+# zapisany jest w pliku stanu (start: 1); .env może tylko zaostrzyć limity etapu.
+_ls_raw = os.getenv("LIVE_STAGE", "").strip()
+LIVE_STAGE = 0
+if _ls_raw not in ("", "0"):
+    try:
+        LIVE_STAGE = int(_ls_raw)
+        live_stage.effective_limits(LIVE_STAGE, live_stage.STAGES[1])
+    except (ValueError, KeyError):
+        raise SystemExit(f"LIVE_STAGE={_ls_raw!r} - dozwolone: puste | {sorted(live_stage.STAGES)}")
+LIVE_STAGE_FILE = os.getenv("DEX_LIVE_STAGE_FILE") or os.path.join(
+    os.path.dirname(STATE_FILE), "dex_live_stage.json")
+_ENV_CAPS = live_stage.StageCaps(TRADE_SOL, LIVE_MAX_OPEN, MAX_LIVE_LOSS_SOL, MAX_LIVE_DRAWDOWN_SOL)
+
+
+def _apply_stage(stage):
+    """Nakłada limity etapu na globalne stałe (min z .env). Czytane przy każdym użyciu."""
+    global TRADE_SOL, LIVE_MAX_OPEN, MAX_LIVE_LOSS_SOL, MAX_LIVE_DRAWDOWN_SOL
+    global MAX_POOL_EXPOSURE_SOL, MAX_GLOBAL_EXPOSURE_SOL
+    caps = live_stage.effective_limits(stage, _ENV_CAPS)
+    TRADE_SOL, LIVE_MAX_OPEN = caps.trade_sol, caps.max_open
+    MAX_LIVE_LOSS_SOL, MAX_LIVE_DRAWDOWN_SOL = caps.loss_sol, caps.drawdown_sol
+    if not os.getenv("MAX_POOL_EXPOSURE_SOL"):
+        MAX_POOL_EXPOSURE_SOL = TRADE_SOL * MAX_RISK_MULT
+    if not os.getenv("MAX_GLOBAL_EXPOSURE_SOL"):
+        MAX_GLOBAL_EXPOSURE_SOL = MAX_POOL_EXPOSURE_SOL * max(1, LIVE_MAX_OPEN)
+    log.warning(f"[STAGE] etap {stage}: {TRADE_SOL} SOL/pozycja, max {LIVE_MAX_OPEN} otwarte, "
+                f"strata {MAX_LIVE_LOSS_SOL} SOL, drawdown {MAX_LIVE_DRAWDOWN_SOL} SOL")
 MAX_EXIT_SLIPPAGE_BPS = int(os.getenv("MAX_EXIT_SLIPPAGE_BPS", "1500"))
 LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
 # Audyt decyzji LIVE (BLOCKED/WAIT/ABANDONED/NEEDS_REVIEW...). Domyślnie obok historii LIVE.
@@ -272,6 +302,8 @@ except Exception as e:  # copy trading niedostępne - bot działa bez niego
     LiveExecutionAdapter = LiveKillSwitch = None
     LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
 SOL_MINT = "So11111111111111111111111111111111111111112"
+# Shadow-live: obok wejścia papierowego zapisujemy prawdziwą wycenę Jupitera (quote-only, bez portfela).
+SHADOW_ENABLED = os.getenv("SHADOW_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 
 # ---------- Ramiona strategii ----------
 ARMS = {
@@ -836,6 +868,9 @@ class Engine:
 
     def __init__(self, now=time.time, persist=True, executor=None):
         self.now, self.persist, self.executor, self.live_net = now, persist, executor, 0.0
+        self._stage = live_stage.StageState(LIVE_STAGE_FILE) if LIVE_STAGE else None
+        if self._stage is not None:
+            _apply_stage(self._stage.stage)
         self.watch, self.pos, self.done, self.trades = {}, {}, OrderedSet(), []
         self._holder_cache = {}          # mint -> (liczba holderów albo None, kiedy)
         # Historia transakcji (PAPER) żyje w ledgerze; bez zapisu (persist=False) nic nie trafia do bazy.
@@ -1583,8 +1618,25 @@ class Engine:
                 del self.pos[key]
                 self.done.discard(key)
                 continue
+            self._shadow_entry(self.pos[key], slip)
             log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
                      f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
+
+    def _shadow_entry(self, pos, slip):
+        """Fire-and-forget: wycena Jupitera obok wejścia papierowego. Nigdy nie blokuje ani nie rzuca."""
+        try:
+            if not SHADOW_ENABLED or JupiterQuoteAdapter is None:
+                return
+            # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
+            adapter = getattr(self, "_copy_quote_client", None) or getattr(self, "_shadow_adapter", None)
+            if adapter is None:
+                adapter = self._shadow_adapter = JupiterQuoteAdapter()
+            threading.Thread(
+                target=shadow.record_entry_quote, name="shadow-entry", daemon=True,
+                args=(adapter, pos.get("position_id"), pos["mint"], pos.get("arm"),
+                      pos["sol_target"], slip * 100)).start()
+        except Exception as e:
+            log.debug(f"shadow: pominięto ({e})")
 
     # --- wejścia LIVE
     def _live_audit(self, status, key, p, reason, **extra):
@@ -1675,6 +1727,7 @@ class Engine:
         reason = detail.pop("reason", status.lower())
         if status == "NEEDS_REVIEW":
             self.live_review[key].update(status="needs_review", reason=reason, **detail)
+            self._stage_demote(f"needs_review: {reason}")
             self._live_audit(status, key, p, reason, **detail)
         else:
             del self.live_review[key]
@@ -2166,11 +2219,15 @@ class Engine:
                 log.error("[LIVE] limit straty osiągnięty, nowe prawdziwe wejścia wyłączone")
             pos["_live_sold"] = True
             del pos["sell_unresolved"]
+            self._stage_trade(slip is None)   # czysta = sprzedaż za pierwszym razem, bez eskalacji poślizgu
             return got, pnl
         except Exception as e:
             self._record_execution("sell", pos, {}, "ambiguous_or_failed",
                                    error_type=type(e).__name__, reason=reason)
             log.error(f"[LIVE] sprzedaż nieudana ({pos['name']}): {e}")
+            self._stage_trade(False)
+            if submitted and getattr(e, "outcome", "unknown") != "not_sent":
+                self._stage_demote("sprzedaż nieudana lub niejednoznaczna")
             if not submitted:
                 return None
             if getattr(e, "outcome", "unknown") in ("not_sent", "onchain_failed"):
@@ -2386,6 +2443,21 @@ class Engine:
         """Zwraca True, gdy którykolwiek twardy limit strat jest aktualnie przekroczony."""
         return bool(self._current_hard_limit_reasons())
 
+    def _stage_demote(self, reason):
+        st = getattr(self, "_stage", None)
+        if st is not None:
+            st.demote(reason)
+            if self.persist:
+                st.save()
+            _apply_stage(st.stage)
+
+    def _stage_trade(self, clean):
+        st = getattr(self, "_stage", None)
+        if st is not None:
+            st.record_trade(clean)
+            if self.persist:
+                st.save()
+
     def _enforce_limits(self):
         """Twardy limit strat: dzienny, drawdown i netto. Ustawia halted i opcjonalnie zamyka wszystkie pozycje."""
         if self.halted and not self.halt_reasons:
@@ -2407,6 +2479,8 @@ class Engine:
             log.error(f"[LIVE] TWARDY LIMIT: strata dzienna {self.day_loss:.4f} SOL >= {MAX_DAILY_LOSS_SOL} SOL")
         if "drawdown" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - self.live_net:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
+        if reasons - self.halt_reasons:
+            self._stage_demote("twardy limit: " + ",".join(sorted(reasons)))
         self.halt_reasons |= reasons
         self.halted = bool(self.halt_reasons)
         if reasons and HARD_LIMIT_CLOSE_ALL:

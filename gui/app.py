@@ -48,8 +48,11 @@ except ImportError:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
 if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy `python gui/app.py`
     sys.path.insert(0, ROOT)
+import fx
+import live_stage
 import paper_wallet
 import price_trail
+import shadow
 ENV_FILE = os.path.join(ROOT, ".env")
 
 try:
@@ -546,6 +549,43 @@ def state_json(include_copy=False):
         return body
 
 
+def _fx_payload():
+    return fx.get_rates()
+
+
+def _shadow_payload():
+    rows = shadow.load_rows(path(shadow.SHADOW_FILE))
+    return dict(shadow.summarize(rows), recent=rows[-20:])
+
+
+def _stage_file():
+    return config_get("DEX_LIVE_STAGE_FILE", "") or os.path.join(
+        os.path.dirname(path(STATE_FILE)), "dex_live_stage.json")
+
+
+def _stage_payload():
+    if config_get("LIVE_STAGE", "").strip() in ("", "0"):
+        return {"enabled": False}
+    st = live_stage.StageState(_stage_file())
+    return dict(enabled=True, stage=st.stage, caps=live_stage.STAGES[st.stage]._asdict(),
+                clean_streak=st.clean_streak, clean_needed=live_stage.CLEAN_TRADES_FOR_PROMOTION,
+                top_stage=st.stage >= max(live_stage.STAGES),
+                promotion_suggested=st.promotion_suggested())
+
+
+def _promote_stage():
+    """Potwierdzenie awansu przez człowieka; bot podejmie nowy etap przy następnym starcie."""
+    if not _stage_payload()["enabled"]:
+        return {"ok": False, "stage": 0, "msg": "drabina etapów wyłączona (LIVE_STAGE)"}
+    st = live_stage.StageState(_stage_file())
+    ok = st.confirm_promotion()
+    if ok:
+        st.save()
+    return {"ok": ok, "stage": st.stage,
+            "msg": "etap podniesiony; zacznie działać po restarcie bota" if ok
+            else "awans nie jest teraz sugerowany"}
+
+
 def snapshot(include_copy=True):
     state = read_json(STATE_FILE, {}) or {}
     positions, now = [], time.time()
@@ -678,6 +718,7 @@ def snapshot(include_copy=True):
         status=status, pid=pid, ext_pid=ext,
         state_age=state_age, champion=champion_from(paper),
         live_net=round(num(state.get("live_net")), 6),
+        fx=_fx_payload(), stage=_stage_payload(), shadow=_shadow_payload(),
         positions=positions, paper=paper_sum,
         live=dict(trades=live),
         memory=lessons[:40], logs=list(BOT.logs),
@@ -1958,6 +1999,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(events)
         elif route == "/api/copy_trading":
             self._json(_copy_trading_payload())
+        elif route == "/api/fx":
+            self._json(_fx_payload())
+        elif route == "/api/shadow":
+            self._json(_shadow_payload())
         elif route == "/api/state":
             copy = "copy" in parse_qs(urlparse(self.path).query)
             self._send(state_json(copy), "application/json; charset=utf-8")
@@ -2058,6 +2103,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/stage/promote":
+            self._json(_promote_stage())
+            return
         if self.path == "/api/start":
             ok, msg = BOT.start()
         elif self.path == "/api/stop":
@@ -2417,6 +2465,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
   <div style="display:flex;align-items:center;gap:8px">
     <input id="global_search" type="search" placeholder="Szukaj tokena, minta, portfela…" aria-label="Szukaj">
     <span id="msg"></span>
+    <select id="cur" aria-label="Waluta" title="Waluta wyświetlania (tylko podgląd)" onchange="setCur(this.value)"><option>SOL</option><option>USD</option><option>EUR</option></select>
     <button id="config">Konfiguracja</button>
     <button id="start">Start</button>
     <button id="stop" class="danger">Stop</button>
@@ -2556,7 +2605,9 @@ button{min-height:36px;font-size:14px;border-radius:10px}
     <div class="card"><div class="k">Najlepsza strategia</div><div class="v" id="c_champ">—</div><div class="s">wybierana po min. 30 transakcjach</div></div>
     <div class="card hero" id="card_wallet"><div class="k">Wolne środki (portfel papierowy)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div>
       <div class="deposit"><input id="dep_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="Kwota w USD" aria-label="Kwota wpłaty w USD"><button class="primary" onclick="deposit()">Wpłać</button></div></div>
-    <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
+    <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s" id="c_live_s">SOL</div></div>
+    <div class="card"><div class="k">Etap LIVE</div><div class="v" id="c_stage">—</div><div class="s" id="c_stage_s"></div><button id="promote_btn" class="primary" style="display:none" onclick="promoteStage()">Potwierdź awans</button></div>
+    <div class="card"><div class="k">Shadow: wycena vs papier</div><div class="v" id="c_shadow">—</div><div class="s" id="c_shadow_s"></div></div>
     <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
     <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki (Stage 9)</div></div>
     <div class="card"><div class="k">Skaner</div><div class="v" id="c_scan">—</div><div class="s" id="c_scan_s">przepustowość</div></div>
@@ -2990,8 +3041,28 @@ async function saveSetup() {
   }
 }
 
+let CUR = localStorage.getItem('cur') || 'SOL';
+let FX = {};
+function fmtMoney(sol, d = 4, signed = false) {
+  if (sol === null || sol === undefined || isNaN(sol)) return '—';
+  const rate = CUR === 'USD' ? FX.sol_usd : CUR === 'EUR' ? FX.sol_eur : 1;
+  if (!rate) return '—';
+  const v = Number(sol) * rate;
+  const dd = CUR === 'SOL' ? d : 2;
+  return (signed && v >= 0 ? '+' : '') + v.toFixed(dd) + ' ' + CUR;
+}
+function setCur(c) { CUR = c; localStorage.setItem('cur', c); if (lastState) render(lastState); }
+async function promoteStage() {
+  const r = await fetch('/api/stage/promote', {method: 'POST', headers: {'X-GUI': '1'}});
+  const j = await r.json();
+  $('msg').textContent = j.msg || '';
+  refresh();
+}
+
 function render(s) {
   lastState = s;
+  FX = s.fx || {};
+  $('cur').value = CUR;
   $('mode').textContent = s.mode.toUpperCase();
   $('mode').className = 'badge ' + s.mode;
   const live = s.status === 'running';
@@ -3005,7 +3076,7 @@ function render(s) {
   $('stop').disabled = s.status !== 'running';
 
   $('c_mode').textContent = s.mode.toUpperCase();
-  $('c_mode_s').textContent = s.mode === 'live' ? `${s.trade_sol} SOL / poz.` :
+  $('c_mode_s').textContent = s.mode === 'live' ? `${fmtMoney(s.trade_sol)} / poz.` :
     s.mode === 'quote' ? `papier + wyceny · $${s.trade_usd} / poz.` : `$${s.trade_usd} / poz.`;
   const ai = $('ai_badge');
   if (s.config.ai_configured) {
@@ -3030,11 +3101,22 @@ function render(s) {
     : `Start ${nstr(s.paper.start_usd, 0)}$, jeszcze bez transakcji.`;
   const locked = s.paper.open_cost_usd ? ` W otwartych pozycjach: ${nstr(s.paper.open_cost_usd, 2)}$.` : '';
   $('c_paper_s').textContent = result + locked + (cash < 1 ? ' Bot nie otworzy nowych pozycji, dopóki nie wpłacisz pieniędzy.' : '');
-  $('c_live').textContent = (s.live_net >= 0 ? '+' : '') + Number(s.live_net).toFixed(4);
+  $('c_live').textContent = fmtMoney(s.live_net, 4, true);
+  $('c_live_s').textContent = CUR === 'SOL' || !FX.age_sec ? '' :
+    `kurs ${Math.round(FX.age_sec / 60)} min temu${FX.stale ? ' · NIEAKTUALNY' : ''}`;
+  const st = s.stage || {};
+  $('c_stage').textContent = st.enabled ? `Etap ${st.stage}` : 'wyłączona';
+  $('c_stage_s').textContent = st.enabled
+    ? `${fmtMoney(st.caps.trade_sol)} / poz. · max ${st.caps.max_open} · strata ${fmtMoney(st.caps.loss_sol)} · czyste ${st.clean_streak}/${st.clean_needed}`
+    : 'LIVE_STAGE nie ustawione';
+  $('promote_btn').style.display = st.enabled && st.promotion_suggested ? '' : 'none';
+  const sh = s.shadow || {};
+  $('c_shadow').textContent = sh.n ? (sh.share_quote_worse == null ? `${sh.n} wierszy` : `${Math.round(sh.share_quote_worse * 100)}% gorzej`) : '—';
+  $('c_shadow_s').textContent = sh.n ? `mediana luki ${sh.median_gap_pct == null ? '—' : sh.median_gap_pct.toFixed(1) + ' pkt'} · brak trasy ${sh.no_route}` : 'brak danych';
   $('c_live').className = 'v ' + cls(s.live_net);
   const wallet = s.wallet || {};
   $('c_wallet').textContent = wallet.available && wallet.balance_native != null
-    ? `${Number(wallet.balance_native).toFixed(4)} SOL`
+    ? fmtMoney(wallet.balance_native)
     : wallet.available ? 'brak migawki' : '—';
   $('c_wallet_s').textContent = wallet.available
     ? `${wallet.total || 0} migawek · ${wallet.confidence || 'nieznane'}`
@@ -3112,9 +3194,9 @@ function render(s) {
     <td>${esc(t.time)}</td>
     <td><span class="b p">${esc(t.arm)}</span></td>
     <td>${esc(t.name)}</td>
-    <td class="num">${t.sol_in.toFixed(4)}</td>
-    <td class="num">${t.sol_out.toFixed(4)}</td>
-    <td class="num ${cls(t.pnl_sol)}">${t.pnl_sol >= 0 ? '+' : ''}${t.pnl_sol.toFixed(4)}</td>
+    <td class="num">${fmtMoney(t.sol_in)}</td>
+    <td class="num">${fmtMoney(t.sol_out)}</td>
+    <td class="num ${cls(t.pnl_sol)}">${fmtMoney(t.pnl_sol, 4, true)}</td>
     <td>${reasonBadge(t.reason)}</td>
   </tr>`).join('') : empty(7, 'brak transakcji LIVE'));
 
