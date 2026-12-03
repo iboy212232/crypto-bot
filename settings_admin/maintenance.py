@@ -16,13 +16,14 @@ import uuid
 from pathlib import Path
 
 from ml.ml_base.db import DEFAULT_DB
-from ml.ml_base.ledger_schema import default_ledger_path
+from ml.ml_base.ledger_schema import SCHEMA_VERSION as LEDGER_SCHEMA_VERSION, default_ledger_path
 from ml.ml_base.trade_repository import SqliteTradeRepository
 
 from . import settings_path
 
 MANIFEST = "manifest.json"
 KEEP_DEFAULT = 7
+SECRETS_EXCLUDED = [".env", "WALLET_PRIVATE_KEY i pliki kluczy", "NTFY_TOKEN", "klucze API"]
 _OPS = {}          # op_id -> status; w pamięci procesu panelu
 
 
@@ -91,8 +92,12 @@ def create(root=None, srcs=None, keep=KEEP_DEFAULT):
             _copy(fname, Path(src), folder / fname)
             files[fname] = dict(source=str(src), bytes=(folder / fname).stat().st_size,
                                 sha256=_sha256(folder / fname))
-        manifest = dict(name=name, created=time.time(), files=files,
+        manifest = dict(name=name, created=time.time(), files=files, format=1,
+                        ledger_schema=LEDGER_SCHEMA_VERSION, secrets_excluded=SECRETS_EXCLUDED,
+                        models="nie dołączone (brak ścieżki artefaktów; import nie promuje modeli)",
                         postgres="nie kopiowany" if os.getenv("DATABASE_URL") else None)
+        if "ledger.sqlite3" in files:
+            manifest["inventory"] = _counts(folder / "ledger.sqlite3")
         (folder / MANIFEST).write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         problems = verify(folder)
         if problems:
@@ -153,6 +158,42 @@ def restore_plan(name, root=None):
         warnings=["zatrzymaj bota i panel przed podmianą plików",
                   "zachowaj bieżące pliki jako .before-restore",
                   "po odtworzeniu LIVE_MODE ma pozostać quote"])
+
+
+def import_dry_run(name, root=None, target=None):
+    """Tylko odczyt: czy paczka jest poprawna i co by się stało z ledgerem celu.
+
+    Duplikaty to ``trade_id`` obecne po obu stronach; konflikt to ten sam id z innymi
+    wynikami. Polityka: istniejące rekordy celu wygrywają, nic nie jest nadpisywane.
+    Zastosowanie paczki to ``restore_plan`` (ręcznie, przy zatrzymanym bocie).
+    """
+    folder = Path(root or backup_root()) / Path(name).name
+    problems = verify(folder)
+    out = dict(name=name, verified=not problems, problems=problems, applies=False,
+               policy="skip-existing")
+    if problems:
+        return out
+    manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    out["compatible"] = manifest.get("ledger_schema") == LEDGER_SCHEMA_VERSION
+    out["promotes_models"] = False
+    target = Path(target or default_ledger_path())
+    if not out["compatible"] or "ledger.sqlite3" not in manifest["files"] or not target.is_file():
+        out["ledger"] = None
+        return out
+    query = "SELECT trade_id, mode, pnl_usd, pnl_sol, exit_ts FROM trades"
+    src = sqlite3.connect(f"file:{folder / 'ledger.sqlite3'}?mode=ro", uri=True)
+    dst = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+    try:
+        mine = {r[0]: r[1:] for r in dst.execute(query)}
+        theirs = {r[0]: r[1:] for r in src.execute(query)}
+    finally:
+        src.close()
+        dst.close()
+    dup = [t for t in theirs if t in mine]
+    out["ledger"] = dict(package_trades=len(theirs), new=len(theirs) - len(dup),
+                         duplicates=len(dup),
+                         conflicts=sorted(t for t in dup if mine[t] != theirs[t])[:50])
+    return out
 
 
 def start(root=None):

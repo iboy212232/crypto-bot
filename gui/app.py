@@ -2152,7 +2152,10 @@ class Handler(BaseHTTPRequestHandler):
                 qs = parse_qs(urlparse(self.path).query)
                 op = (qs.get("op") or [None])[0]
                 plan = (qs.get("restore_plan") or [None])[0]
-                if plan:
+                dry = (qs.get("import_dry_run") or [None])[0]
+                if dry:
+                    self._json({"ok": True, "import": maintenance.import_dry_run(dry)})
+                elif plan:
                     self._json({"ok": True, "plan": maintenance.restore_plan(plan)})
                 else:
                     self._json({"ok": True, "backups": maintenance.list_backups(),

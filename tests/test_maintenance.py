@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 from settings_admin import maintenance as m
-from tests.ledger_helpers import LedgerTestCase, closed, live
+from ml.ml_base.ledger_schema import initialize_ledger
+from tests.ledger_helpers import LedgerTestCase, closed, live, position
 
 
 def plain_db(path):
@@ -38,6 +39,24 @@ class BackupTests(LedgerTestCase):
         created = m.create(self.root, self.srcs)["created"]
         self.assertFalse(m.due(1, self.root, now=created + 3599))
         self.assertTrue(m.due(1, self.root, now=created + 3600))
+
+    def test_import_dry_run_reports_new_duplicates_and_changes_nothing(self):
+        self.repo.open_position(position("p1"))
+        self.repo.close_position(closed("p1"))
+        manifest = m.create(self.root, self.srcs)
+        self.assertEqual(manifest["inventory"]["paper_trades"], 1)
+        self.assertIn(".env", manifest["secrets_excluded"])
+        empty = self.dir / "empty.sqlite3"
+        initialize_ledger(empty)
+        fresh = m.import_dry_run(manifest["name"], self.root, target=empty)
+        self.assertEqual((fresh["ledger"]["new"], fresh["ledger"]["duplicates"]), (1, 0))
+        same = m.import_dry_run(manifest["name"], self.root, target=self.path)
+        self.assertEqual((same["ledger"]["new"], same["ledger"]["duplicates"],
+                          same["ledger"]["conflicts"]), (0, 1, []))
+        self.assertFalse(same["applies"] or same["promotes_models"])
+        with open(self.root / manifest["name"] / "ledger.sqlite3", "ab") as fh:
+            fh.write(b"x")
+        self.assertFalse(m.import_dry_run(manifest["name"], self.root, target=empty)["verified"])
 
     def test_tampered_file_fails_verification(self):
         folder = self.root / m.create(self.root, self.srcs)["name"]
