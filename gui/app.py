@@ -84,7 +84,7 @@ SETUP = _load_setup_module()
 HOST = os.getenv("GUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("GUI_PORT", "8765"))
 GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
-# Generowany przy każdym starcie panelu; na razie nie jest wymagany (każdy jest administratorem do czasu
+# Generowany przy każdym starcie panelu, nigdzie nie wypisywany; na razie nie jest wymagany (każdy jest administratorem do czasu
 # wprowadzenia użytkowników). Z tokenem w nagłówku Authorization: Bearer działają skrypty, gdy włączymy wymóg.
 SESSION_TOKEN = secrets.token_urlsafe(32)
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
@@ -4153,7 +4153,6 @@ def exposure_warning(host, token, bind=None):
 
 
 def main():
-    print(f"Token sesji panelu (jeszcze niewymagany): {SESSION_TOKEN}", flush=True)
     warning = exposure_warning(HOST, GUI_AUTH_TOKEN, os.getenv("GUI_BIND_ADDRESS"))
     if warning:
         print(warning, flush=True)
