@@ -467,6 +467,29 @@ def read_paper_rows(_name=None):
     return [dict(r, _ordinal=i + 1) for i, r in enumerate(rows)], []
 
 
+def read_live_rows():
+    """Historia LIVE z ledgera (tylko odczyt), w kształcie dawnego dex_live_trades.csv."""
+    try:
+        from ml.ml_base.trade_repository import (
+            Filters, SqliteTradeRepository, default_ledger_path)
+        path_ = default_ledger_path()
+        if not path_.is_file():
+            return []
+        with SqliteTradeRepository(path_, read_only=True) as repo:
+            items = repo.page(Filters(mode="LIVE"), sort="exit_ts",
+                              descending=False, limit=None).items
+    except Exception:
+        return []
+    return [dict(trade_id=t.trade_id, ts=t.exit_ts, arm=t.arm, name=t.name, mint=t.mint,
+                 pool=t.pool, entry_ts=t.entry_ts, entry_price=t.entry_price,
+                 exit_price=t.exit_price, qty=t.qty, usd=t.size_usd,
+                 pnl_usd=t.pnl_usd, pnl_pct=t.pnl_pct, reason=t.reason,
+                 hold_min=t.hold_min, sol_in=t.size_sol, pnl_sol=t.pnl_sol,
+                 sol_out=None if t.size_sol is None or t.pnl_sol is None
+                 else t.size_sol + t.pnl_sol)
+            for t in items]
+
+
 def ts_label(ts):
     try:
         return datetime.fromtimestamp(int(ts)).strftime("%m-%d %H:%M")
@@ -609,7 +632,7 @@ def snapshot(include_copy=True):
     paper_rows, paper_errors = read_paper_rows()
     paper = [paper_row(_r, trade_id=(_r.get("trade_id") or _r["_ordinal"]))
              for _r in paper_rows]
-    live = [live_row(r) for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")]
+    live = [live_row(r) for r in read_live_rows() if r.get("arm")]
     paper.sort(key=lambda trade: trade["ts"], reverse=True)
     live.sort(key=lambda trade: trade["ts"], reverse=True)
     pnls = [r["pnl_pct"] for r in paper]
@@ -1294,7 +1317,7 @@ def _trade_history_payload(filters=None, **kwargs):
     if mode != "live":
         rows, paper_errors = read_paper_rows()
     else:
-        rows, paper_errors = [r for r in read_csv(LIVE_TRADES_FILE) if r.get("arm")], []
+        rows, paper_errors = [r for r in read_live_rows() if r.get("arm")], []
     out = []
     for idx, r in enumerate(rows):
         if not r.get("arm"):
@@ -1371,7 +1394,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         kwargs = {**trade_id, **kwargs}
         trade_id = kwargs.pop("trade_id", None)
     mode = str(kwargs.get("mode", mode) or mode or "paper").lower()
-    rows = read_paper_rows()[0] if mode != "live" else read_csv(LIVE_TRADES_FILE)
+    rows = read_paper_rows()[0] if mode != "live" else read_live_rows()
     selected = None
     # Resolve by durable trade_id first.
     if trade_id is not None:
