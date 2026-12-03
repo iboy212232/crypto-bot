@@ -2249,7 +2249,7 @@ button.sort-btn:hover:not(:disabled){border-color:transparent;color:var(--txt)}
 button.sort-btn:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
 .sort-mark{display:inline-block;width:1em;text-align:center;color:var(--accent)}
 label.chk{font-size:12px;color:var(--dim);display:inline-flex;gap:5px;align-items:center}
-#msg{font-size:12px;color:var(--dim);min-width:110px}
+#msg{font-size:12px;color:var(--dim);min-width:110px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
 pre#logs{margin:0;max-height:260px;overflow:auto;color:#aab6c8;
          font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
          white-space:pre-wrap;word-break:break-word}
@@ -3295,6 +3295,10 @@ async function action(route) {
 
 // Pole wpłaty przyjmuje tylko cyfry i jedną kropkę: bez minusa, liter i notacji "e".
 $('dep_usd').oninput = function () {
+  if (/[^0-9.,]/.test(this.value)) {
+    $('msg').textContent = 'tylko cyfry (bez minusa i liter)';
+    setTimeout(() => { $('msg').textContent = ''; }, 3000);
+  }
   let v = this.value.replace(',', '.').replace(/[^0-9.]/g, '');
   const i = v.indexOf('.');
   if (i >= 0) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, '');
@@ -3808,6 +3812,8 @@ document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
 });
 if ($('open_setup')) $('open_setup').addEventListener('click', () => openSetup());
 showView(location.hash.replace('#', '') || 'ov');
+window.addEventListener('hashchange', () => showView(location.hash.replace('#', '') || 'ov'));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('setup').hidden) closeSetup(); });
 
 setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
 if (window.__INITIAL__) render(window.__INITIAL__);
