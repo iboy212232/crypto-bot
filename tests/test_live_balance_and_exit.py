@@ -348,6 +348,15 @@ class LedgerRetryTests(LiveTestCase):
         self.assertEqual(self.engine.pos[KEY]["sell_unresolved"]["status"], "needs_review")
         self.assertEqual(self.engine.live_net, 0.0)
 
+    def test_confirmed_sale_with_failing_ledger_close_raises_needs_review(self):
+        self.enter()
+        with patch.object(self.engine.ledger, "close_position", side_effect=RuntimeError("disk")),                 patch.object(self.engine, "_live_audit") as audit:
+            self.executor.sell_all.return_value = dict(SELL_OK)
+            self.ticks(4)
+        self.assertEqual(self.executor.sell_all.call_count, 1)    # sprzedaż nie jest cofana ani powtarzana
+        self.assertIn("NEEDS_REVIEW", [c.args[0] for c in audit.call_args_list])
+        self.assertNotEqual(self.engine.live_net, 0.0)            # sprzedaż zaksięgowana mimo błędu księgi
+
     def test_balance_reconciled_sale_without_signature_needs_review(self):
         self.enter()
         sol = [int(1e9)]

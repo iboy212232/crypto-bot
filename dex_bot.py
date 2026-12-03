@@ -2429,8 +2429,9 @@ class Engine:
                         writeoff_evidence=None,
                     ).validated()
                     self.ledger.close_position(closed)
-                except LedgerError as e:
+                except Exception as e:      # sprzedaż już poszła on-chain: nie wolno jej cofnąć ani zgubić
                     log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze: {e}")
+                    self._sell_needs_review(key, pos, "ledger_close_failed")
             
             # Remove _write_live call - now using ledger
             self._record_execution("sell", pos, res, "confirmed", reason=reason)
