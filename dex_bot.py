@@ -3032,6 +3032,8 @@ def main():
     try:
         from settings_admin import notify
         notify.start_worker()
+        from settings_admin import maintenance
+        maintenance.start_scheduler()
         notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot", f"Start ({LIVE_MODE})")
     except Exception as e:
         log.warning(f"ntfy: nie uruchomiono: {e}")

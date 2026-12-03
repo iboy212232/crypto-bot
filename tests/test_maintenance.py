@@ -32,6 +32,13 @@ class BackupTests(LedgerTestCase):
         self.assertEqual(con.execute("SELECT COUNT(*) FROM position_journal").fetchone()[0], 1)
         con.close()
 
+    def test_schedule_is_off_by_default_and_due_follows_last_backup(self):
+        self.assertFalse(m.start_scheduler(0))
+        self.assertTrue(m.due(1, self.root))                      # no backups yet
+        created = m.create(self.root, self.srcs)["created"]
+        self.assertFalse(m.due(1, self.root, now=created + 3599))
+        self.assertTrue(m.due(1, self.root, now=created + 3600))
+
     def test_tampered_file_fails_verification(self):
         folder = self.root / m.create(self.root, self.srcs)["name"]
         with open(folder / "ml_events.sqlite3", "ab") as fh:

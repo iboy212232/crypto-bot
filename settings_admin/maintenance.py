@@ -178,6 +178,38 @@ def status(op):
     return _OPS.get(op)
 
 
+def due(every_hours, root=None, now=None):
+    """Czy minął okres od ostatniej kopii (po restarcie bota nie robi kopii na zapas)."""
+    last = max((b["created"] for b in list_backups(root)), default=0)
+    return (now or time.time()) - last >= every_hours * 3600
+
+
+def start_scheduler(every_hours=None, check_sec=600):
+    """Kopia co ``BACKUP_EVERY_HOURS`` (0 lub brak = wyłączone; baza ML bywa rzędu GB)."""
+    try:
+        hours = float(os.getenv("BACKUP_EVERY_HOURS", "0") if every_hours is None else every_hours)
+    except ValueError:
+        hours = 0
+    if hours <= 0:
+        return False
+
+    def loop():
+        while True:
+            try:
+                if due(hours):
+                    create()
+            except Exception as e:
+                try:
+                    from . import notify
+                    notify.emit("backup_failed", f"{time.time() // 3600:.0f}",
+                                "Kopia zapasowa nieudana", str(e)[:200])
+                except Exception:
+                    pass                      # dedupe po godzinie; błąd nie zatrzyma bota
+            time.sleep(check_sec)
+    threading.Thread(target=loop, name="backup-scheduler", daemon=True).start()
+    return True
+
+
 # --- reset PAPER -----------------------------------------------------------------------
 
 PAPER_CONFIRM = "RESET PAPER"
