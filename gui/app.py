@@ -389,8 +389,19 @@ scanner_summary = _scanner_summary
 query_scan_events = getattr(scan_events, "query_scan_events", None) if scan_events is not None else None
 
 
+def _settings_readable():
+    try:
+        return settings_admin.settings_path().is_file()
+    except Exception:
+        return False
+
+
 def config_get(key, default=""):
     """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
+    if key in settings_admin.SCHEMA:
+        stored = settings_admin.export().get(key) if _settings_readable() else None
+        if stored not in (None, ""):
+            return stored
     values = SETUP.read_env(ENV_FILE)
     value = values.get(key)
     if value not in (None, ""):
@@ -1893,6 +1904,17 @@ def save_setup(data):
         SETUP.write_env(values)
     except SystemExit as e:
         return False, str(e), {}
+    for key in settings_admin.SCHEMA:   # jedna prawda: .env i magazyn ustawień zgodne
+        if key not in values:
+            continue
+        try:
+            settings_admin.update({key: values[key]}, "setup")
+        except Exception as e:       # nieprawidłowa dla magazynu: niech wygra nowy .env
+            print(f"ustawienia: {key} poza zakresem magazynu, czyszczę nadpisanie ({e})", flush=True)
+            try:
+                settings_admin.clear(key, "setup")
+            except Exception:
+                pass
 
     # Natychmiast dla panelu i dla procesu bota startowanego po tej zmianie.
     for key, value in values.items():

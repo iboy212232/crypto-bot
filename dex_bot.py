@@ -58,6 +58,12 @@ except ImportError:
     pass
 
 try:
+    import settings_admin
+    settings_admin.apply_to_environ()   # przed odczytem stałych poniżej i w ai_advisor
+except Exception:
+    pass
+
+try:
     import ai_advisor
 except Exception:  # doradca jest opcjonalny, jego brak nie może wywalić bota
     ai_advisor = None

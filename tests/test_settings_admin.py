@@ -72,3 +72,32 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(sent[0][0], 403)
         with patch.object(app, "GUI_AUTH_TOKEN", "t"):
             self.assertTrue(app.Handler._admin_ok(h))
+
+
+class ResolverTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "s.sqlite3"
+
+    def test_store_wins_over_environment(self):
+        from unittest.mock import patch
+        sa.update({"MIN_LIQ": "9000"}, "owner", self.path)
+        with patch.dict("os.environ", {"MIN_LIQ": "15000", "SCAN_SEC": "99"}):
+            sa.apply_to_environ(self.path)
+            import os
+            self.assertEqual((os.environ["MIN_LIQ"], os.environ["SCAN_SEC"]), ("9000", "99"))
+
+    def test_broken_store_keeps_environment(self):
+        from unittest.mock import patch
+        self.path.write_bytes(b"not a database")
+        with patch.dict("os.environ", {"MIN_LIQ": "15000"}):
+            self.assertEqual(sa.apply_to_environ(self.path), {})
+            import os
+            self.assertEqual(os.environ["MIN_LIQ"], "15000")
+
+    def test_clear_removes_override_and_is_audited(self):
+        sa.update({"MIN_LIQ": "9000"}, "owner", self.path)
+        sa.clear("MIN_LIQ", "setup", self.path)
+        self.assertEqual(sa.export(self.path), {})
+        self.assertEqual(sa.history(path=self.path)[0]["outcome"], "cleared")

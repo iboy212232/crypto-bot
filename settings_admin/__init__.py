@@ -117,6 +117,35 @@ def update(changes, actor, path=None):
     return [k for k in clean if SCHEMA[k]["restart"]]
 
 
+def clear(key, actor, path=None):
+    """Usuwa zapisane nadpisanie, żeby znów obowiązywało środowisko (.env/compose)."""
+    con = _connect(path)
+    try:
+        row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        if row:
+            con.execute("DELETE FROM settings WHERE key = ?", (key,))
+            con.execute("INSERT INTO settings_history(ts, actor, key, old, new, outcome) "
+                        "VALUES (?,?,?,?,NULL,'cleared')", (time.time(), actor, key, row[0]))
+    finally:
+        con.close()
+
+
+def apply_to_environ(path=None):
+    """Zapisane ustawienia wygrywają z .env i compose (dla kluczy ze SCHEMA).
+
+    Wołane raz, przed odczytem stałych bota. Uszkodzona baza ustawień nie może
+    zatrzymać bota: wtedy zostają wartości z środowiska.
+    """
+    try:
+        if not Path(path or settings_path()).is_file():
+            return {}               # brak pliku = brak nadpisań; nie tworzymy go przy starcie
+        values = export(path)
+    except Exception:
+        return {}
+    os.environ.update(values)
+    return values
+
+
 def history(limit=100, path=None):
     con = _connect(path)
     try:
