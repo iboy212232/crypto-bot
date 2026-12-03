@@ -2180,7 +2180,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
-        if self.path == "/api/admin/reset/ml-events":
+        if self.path in ("/api/admin/reset/ml-events", "/api/admin/reset/ml-evaluations",
+                         "/api/admin/reset/ml-adaptive"):
             if not self._admin_ok():
                 return
             try:
@@ -2188,8 +2189,10 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get("apply") and (BOT.running() or external_pids()):
                     raise RuntimeError("zatrzymaj bota przed resetem ML")
                 from settings_admin import maintenance
+                scope = {"ml-events": "events", "ml-evaluations": "evaluations",
+                         "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
                 out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
-                                                  confirm=str(payload.get("confirm") or ""))
+                                                  confirm=str(payload.get("confirm") or ""), scope=scope)
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2631,6 +2634,8 @@ button{min-height:36px;font-size:14px;border-radius:10px}
       <select id="a_scope">
         <option value="paper">PAPER (historia i pozycje papierowe)</option>
         <option value="ml-events">ML: zdarzenia treningowe</option>
+        <option value="ml-evaluations">ML: oceny modeli</option>
+        <option value="ml-adaptive">ML: historia adaptacji (bez aktywnego profilu)</option>
         <option value="config">Ustawienia (tylko nadpisania z panelu)</option>
       </select>
     </div>

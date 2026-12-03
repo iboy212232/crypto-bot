@@ -227,6 +227,34 @@ class ResetMlEventsTests(unittest.TestCase):
                                            **self.kw)["deleted"], {"decision_audits": 0,
                                                                    "decisions": 0, "rejections": 0})
 
+    def test_evaluations_and_adaptive_scopes_keep_active_profile_and_state(self):
+        con = sqlite3.connect(self.db)
+        con.executescript("""
+            CREATE TABLE model_evaluations(evaluation_id TEXT);
+            CREATE TABLE adaptive_recommendations(recommendation_id TEXT);
+            CREATE TABLE adaptive_switches(switch_id TEXT);
+            CREATE TABLE adaptive_state(key TEXT, value TEXT);
+            CREATE TABLE adaptive_profiles(profile_id TEXT, status TEXT, activated_at REAL);
+            INSERT INTO model_evaluations VALUES ('e1'),('e2');
+            INSERT INTO adaptive_recommendations VALUES ('r1');
+            INSERT INTO adaptive_switches VALUES ('s1');
+            INSERT INTO adaptive_state VALUES ('k','v');
+            INSERT INTO adaptive_profiles VALUES ('old','ROLLED_BACK',NULL),('live','ACTIVE',1.0),
+                                                 ('rec','RECOMMENDED',NULL);""")
+        con.commit()
+        con.close()
+        prev = m.reset_ml_events(scope="adaptive", **self.kw)
+        self.assertEqual(prev["will_delete"], {"adaptive_recommendations": 1, "adaptive_switches": 1,
+                                               "adaptive_profiles": 1})
+        with self.assertRaises(PermissionError):         # fraza innego zakresu nie działa
+            m.reset_ml_events(apply=True, confirm="RESET ML EVENTS", scope="adaptive", **self.kw)
+        m.reset_ml_events(apply=True, confirm="RESET ML ADAPTIVE", scope="adaptive", **self.kw)
+        m.reset_ml_events(apply=True, confirm="RESET ML EVALUATIONS", scope="evaluations", **self.kw)
+        self.assertEqual((self.count("model_evaluations"), self.count("adaptive_state"),
+                          self.count("adaptive_profiles"), self.count("decisions")), (0, 1, 2, 2))
+        with self.assertRaises(ValueError):
+            m.reset_ml_events(scope="models", **self.kw)
+
     def test_failed_backup_blocks_the_reset(self):
         bad = dict(self.kw, srcs={"ml_events.sqlite3": self.dir / "missing.db"})
         with self.assertRaises(Exception):
