@@ -84,8 +84,7 @@ class CallSignatureTests(unittest.TestCase):
         with patch.object(executor, "token_balance", return_value=100), \
              patch.object(executor, "sol_balance", return_value=10**9), \
              patch.object(executor, "swap", return_value=result) as swap, \
-             patch.object(dex_bot, "record_execution", None), \
-             patch.object(dex_bot.Engine, "_write_live"):
+             patch.object(dex_bot, "record_execution", None):
             engine = dex_bot.Engine(persist=False, executor=executor)
             engine._live_sell({"mint": "m", "name": "t", "arm": "momentum_fast",
                                "real_qty": 100, "sol_in": 0.01}, "stop")

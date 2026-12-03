@@ -189,7 +189,6 @@ class SaleOutcomeTests(LiveTestCase):
         self.ticks(count=3)
         self.executor.sell_all.assert_called_once()
         self.assertNotIn(KEY, self.state()["pos"])
-        self.assertEqual(len((self.dir / "live.csv").read_text().splitlines()), 2)
 
     def test_intent_is_on_disk_while_sale_is_in_flight(self):
         self.hold()

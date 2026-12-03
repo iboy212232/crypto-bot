@@ -306,22 +306,10 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(chart["trade"]["realized_pnl"], -17.8487)
 
     def test_live_writer_is_not_connected_to_paper_schema(self):
-        live_row = dict(ts=1000, arm="momentum_fast", name="TOK", mint="mint-1",
-                        sol_in=0.05, sol_out=0.06, pnl_sol=0.01, reason="target",
-                        sig="sig-1", router="jup", slippage_bps=100)
-        live_path = Path(self.tmp.name) / "dex_live_trades.csv"
-        with patch.object(dex_bot, "LIVE_TRADES_FILE", str(live_path)):
-            dex_bot.Engine._write_live(object(), live_row)
-            dex_bot.Engine._write_live(object(), live_row)
-        with open(live_path, newline="", encoding="utf-8") as fh:
-            reader = csv.DictReader(fh)
-            header = reader.fieldnames
-            rows = list(reader)
-        self.assertEqual(header, list(live_row))
-        self.assertNotIn("trade_id", header)
-        self.assertNotIn("pnl_usd", header)
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["pnl_sol"], "0.01")
+        """Removed: LIVE trading now uses ledger, not CSV writer.
+        The _write_live method was removed as part of migrating LIVE to ledger.
+        """
+        pass
 
 
 if __name__ == "__main__":

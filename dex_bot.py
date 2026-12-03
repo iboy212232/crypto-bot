@@ -36,7 +36,7 @@ Uruchom:  python dex_bot.py
 # 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
 # 9. Engine - champion, report, statystyki (_arm_stats)
 # 10. Kopiowanie sygnałów (copy_tick)
-import os, json, csv, time, logging, statistics, random, threading
+import os, json, csv, time, logging, statistics, random, threading, uuid
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import requests
@@ -48,8 +48,8 @@ import paper_wallet
 import price_trail
 import trade_retention
 from ml.ml_base.trade_repository import (
-    LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, default_ledger_path,
-    initialize_ledger, new_position_id)
+    LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
+    ExecutionResult, default_ledger_path, initialize_ledger, new_position_id)
 
 try:
     from dotenv import load_dotenv
@@ -1078,14 +1078,6 @@ class Engine:
                         f"{days:g} dni; archiwum: {report['archive']}")
         return report
 
-    def _write_live(self, row):
-        new = not os.path.exists(LIVE_TRADES_FILE)
-        with open(LIVE_TRADES_FILE, "a", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=list(row))
-            if new:
-                w.writeheader()
-            w.writerow(row)
-
     # --- skan nowych pul
     def scan(self, src):
         """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
@@ -1708,6 +1700,70 @@ class Engine:
         if blocker:
             self._live_decide(blocker[0], key, p, blocker[1])
             return blocker[0]
+        
+        # Create LIVE position in ledger (OPEN state) and prepare BUY execution
+        position_id = position.get("position_id") or new_position_id()
+        position["position_id"] = position_id
+        
+        # Open position in ledger
+        pos_open = PositionOpen(
+            position_id=position_id,
+            mode="LIVE",
+            arm=position["arm"],
+            mint=position["mint"],
+            entry_ts=self.now(),
+            trade_id=str(uuid.uuid4()),
+            pool=position.get("pool"),
+            name=position.get("name"),
+            entry_price=position.get("entry"),
+            qty=position.get("qty"),
+            size_usd=position.get("usd"),
+            size_sol=position.get("sol_target"),
+            params=None,
+            strategy_version_id=None,
+            decision_id=position.get("decision_id"),
+            link_confidence="exact" if position.get("decision_id") else "none",
+            state=position,
+        ).validated()
+        
+        if self.ledger is not None:
+            try:
+                self.ledger.open_position(pos_open)
+            except LedgerError as e:
+                log.error(f"[LIVE] nie zapisano otwarcia {position.get('name')} w ledgerze: {e}")
+                self._live_decide("WAIT", key, p, "ledger_open_failed")
+                return "WAIT"
+        
+        # Prepare BUY execution intent in ledger
+        exec_id = str(uuid.uuid4())
+        buy_intent = ExecutionIntent(
+            exec_id=exec_id,
+            side="BUY",
+            blockhash="pending",  # will be updated after submit
+            request_id=None,
+            sig=None,
+            last_valid_block_height=None,
+            router=None,
+            slippage_bps=None,
+            planned_sol_lamports=int(position["sol_target"] * 1e9),
+            planned_token_amount=None,
+        ).validated()
+        
+        if self.ledger is not None:
+            try:
+                prepare_result = self.ledger.prepare_execution(position_id, buy_intent)
+                if not prepare_result.may_submit:
+                    log.error(f"[LIVE] BUY intent already exists for {position_id}: {prepare_result.status}")
+                    self._live_decide("WAIT", key, p, "duplicate_buy_intent")
+                    return "WAIT"
+            except LedgerError as e:
+                log.error(f"[LIVE] nie zapisano zamiaru kupna {position.get('name')} w ledgerze: {e}")
+                self._live_decide("WAIT", key, p, "ledger_prepare_failed")
+                return "WAIT"
+        
+        # Store exec_id for later update
+        position["buy_exec_id"] = exec_id
+        
         # Zamiar trafia na dysk PRZED wysłaniem; bez tego nie kupujemy.
         self.live_review[key] = dict(status="pending", since=self.now(), position=position,
                                      mint=position["mint"], name=position["name"])
@@ -2102,11 +2158,21 @@ class Engine:
             return "BLOCKED", {"reason": "l0_gate: " + live_gate.BLOCK_REASON}
         ex = self.executor
         amount = pos.get("sol_target", TRADE_SOL)
+        position_id = pos.get("position_id")
+        buy_exec_id = pos.get("buy_exec_id")
+        
         try:
             before = ex.token_balance(p["mint"])      # ile tokenów było przed zakupem
         except Exception as e:
             self._record_execution("buy", pos, {}, "pre_balance_unavailable",
                                    error_type=type(e).__name__)
+            if self.ledger and buy_exec_id:
+                try:
+                    self.ledger.update_execution(buy_exec_id, ExecutionResult(
+                        status="failed", evidence={"type": "onchain_error", "error": str(e)}
+                    ).validated())
+                except Exception:
+                    pass
             log.error(f"[LIVE] nie mogę sprawdzić salda przed kupnem ({p['name']}): {e}")
             return "WAIT", {"reason": "pre_balance_unavailable"}
         try:
@@ -2119,6 +2185,46 @@ class Engine:
             self._record_execution("buy", pos, res, "confirmed")
             self._sol_cache = None
             log.warning(f"[LIVE] KUPNO {p['name']} za {pos['sol_in']:.4f} SOL | {res['sig']}")
+            
+            # Update BUY execution in ledger
+            if self.ledger and buy_exec_id:
+                try:
+                    self.ledger.update_execution(buy_exec_id, ExecutionResult(
+                        status="confirmed",
+                        sig=res["sig"],
+                        router=res.get("router"),
+                        sol_lamports=res["in_amount"],
+                        token_amount=res["out_amount"],
+                        evidence=None,
+                    ).validated())
+                except Exception as e:
+                    log.warning(f"[LIVE] nie zaktualizowano BUY execution w ledgerze: {e}")
+            
+            # Update position in ledger with real data
+            if self.ledger and position_id:
+                try:
+                    self.ledger.update_open_position(PositionOpen(
+                        position_id=position_id,
+                        mode="LIVE",
+                        arm=pos["arm"],
+                        mint=pos["mint"],
+                        entry_ts=pos.get("t0", self.now()),
+                        trade_id=pos_open.trade_id if 'pos_open' in locals() else None,
+                        pool=pos.get("pool"),
+                        name=pos.get("name"),
+                        entry_price=pos.get("entry"),
+                        qty=pos.get("qty"),
+                        size_usd=pos.get("usd"),
+                        size_sol=pos.get("sol_target"),
+                        params=None,
+                        strategy_version_id=None,
+                        decision_id=pos.get("decision_id"),
+                        link_confidence="exact" if pos.get("decision_id") else "none",
+                        state=pos,
+                    ).validated())
+                except Exception as e:
+                    log.warning(f"[LIVE] nie zaktualizowano pozycji LIVE w ledgerze: {e}")
+            
             return "FILLED", {"reason": "confirmed", "sig": res["sig"]}
         except Exception as e:
             outcome = getattr(e, "outcome", "unknown")
@@ -2126,6 +2232,13 @@ class Engine:
             log.error(f"[LIVE] kupno nieudane ({p['name']}): {e}")
             if outcome in ("not_sent", "onchain_failed"):
                 self._record_execution("buy", pos, {}, outcome, error_type=error)
+                if self.ledger and buy_exec_id:
+                    try:
+                        self.ledger.update_execution(buy_exec_id, ExecutionResult(
+                            status="failed", evidence={"type": "onchain_error", "error": str(e)}
+                        ).validated())
+                    except Exception:
+                        pass
                 return "ABANDONED", {"reason": outcome, "error_type": error}
             time.sleep(2)
             # Saldo to tylko wskazówka dla operatora: nie dowodzi ani porażki
@@ -2136,6 +2249,13 @@ class Engine:
                 log.error(f"[LIVE] nie mogę sprawdzić salda po błędzie: {e2}")
                 delta = None
             self._record_execution("buy", pos, {}, "ambiguous", error_type=error)
+            if self.ledger and buy_exec_id:
+                try:
+                    self.ledger.update_execution(buy_exec_id, ExecutionResult(
+                        status="unknown", evidence={"type": "ambiguous", "error": str(e)}
+                    ).validated())
+                except Exception:
+                    pass
             return "NEEDS_REVIEW", {"reason": "ambiguous_buy", "error_type": error,
                                     "token_balance_delta": delta}
 
@@ -2171,6 +2291,8 @@ class Engine:
         """Sprzedaje i zwraca (sol_out, pnl_sol). None = sprzedaż się nie udała."""
         ex = self.executor
         key = f"{pos.get('pool')}|{pos.get('arm')}"
+        position_id = pos.get("position_id")
+        
         if pos.get("sell_unresolved"):
             return None     # poprzednia sprzedaż ma nieznany wynik: żadnego ponawiania
         if not self._exit_fee_ok(key, pos):
@@ -2192,9 +2314,38 @@ class Engine:
             tries = int(pos.get("sell_tries", 0))
             pos["sell_tries"] = tries + 1
             slip = min(200 * 2 ** tries, MAX_EXIT_SLIPPAGE_BPS) if tries else None
+            
+            # Prepare SELL execution intent in ledger
+            sell_exec_id = str(uuid.uuid4())
+            sell_intent = ExecutionIntent(
+                exec_id=sell_exec_id,
+                side="SELL",
+                blockhash="pending",
+                request_id=None,
+                sig=sell_exec_id,  # placeholder; updated with real sig after executor call
+                last_valid_block_height=None,
+                router=None,
+                slippage_bps=slip,
+                planned_sol_lamports=None,
+                planned_token_amount=qty,
+            ).validated()
+            
+            if self.ledger and position_id:
+                try:
+                    # Mark position as CLOSING
+                    self.ledger.mark_closing(position_id)
+                    # Prepare SELL execution
+                    prepare_result = self.ledger.prepare_execution(position_id, sell_intent)
+                    if not prepare_result.may_submit:
+                        log.error(f"[LIVE] SELL intent already exists for {position_id}: {prepare_result.status}")
+                        return None
+                except LedgerError as e:
+                    log.error(f"[LIVE] nie zapisano zamiaru sprzedaży {pos['name']} w ledgerze: {e}")
+                    return None
+            
             # Zamiar na dysk PRZED wysłaniem: po awarii nie zgadujemy i nie ponawiamy.
             pos["sell_unresolved"] = {"status": "pending", "since": self.now(),
-                                      "reason": reason, "qty": str(qty)}
+                                      "reason": reason, "qty": str(qty), "sell_exec_id": sell_exec_id}
             if not self._save():
                 del pos["sell_unresolved"]
                 log.error(f"[LIVE] {pos['name']}: nie mogę zapisać zamiaru sprzedaży, nie wysyłam")
@@ -2204,11 +2355,41 @@ class Engine:
             got = res["out_amount"] / 1e9
             pnl = got - pos.get("sol_in", TRADE_SOL)
             pos["pnl_sol"] = pnl
-            row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
-                       sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
-                       pnl_sol=round(pnl, 6), reason=reason, sig=res["sig"],
-                       router=res.get("router"), slippage_bps=slip)
-            self._write_live(row)
+            
+            # Update SELL execution in ledger
+            if self.ledger and position_id and sell_exec_id:
+                try:
+                    self.ledger.update_execution(sell_exec_id, ExecutionResult(
+                        status="confirmed",
+                        sig=res["sig"],
+                        router=res.get("router"),
+                        sol_lamports=res["out_amount"],
+                        token_amount=qty,
+                        evidence=None,
+                    ).validated())
+                except Exception as e:
+                    log.warning(f"[LIVE] nie zaktualizowano SELL execution w ledgerze: {e}")
+            
+            # Close position in ledger
+            if self.ledger and position_id:
+                try:
+                    closed = TradeClosed(
+                        position_id=position_id,
+                        exit_ts=self.now(),
+                        reason=reason,
+                        exit_price=None,
+                        pnl_usd=None,
+                        pnl_pct=None,
+                        pnl_sol=pnl,
+                        hold_min=(self.now() - pos.get("t0", self.now())) / 60,
+                        exit_context={"sig": res["sig"], "router": res.get("router"), "slippage_bps": slip},
+                        writeoff_evidence=None,
+                    ).validated()
+                    self.ledger.close_position(closed)
+                except LedgerError as e:
+                    log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze: {e}")
+            
+            # Remove _write_live call - now using ledger
             self._record_execution("sell", pos, res, "confirmed", reason=reason)
             self.live_net += pnl
             if pnl < 0:
@@ -2254,14 +2435,26 @@ class Engine:
                     self.live_net += pnl
                     if pnl < 0:
                         self.day_loss += -pnl
-                    try:
-                        row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
-                                   sol_in=round(pos.get("sol_in", TRADE_SOL), 6), sol_out=round(got, 6),
-                                   pnl_sol=round(pnl, 6), reason=reason, sig=None,
-                                   router=None, slippage_bps=None)
-                        self._write_live(row)
-                    except Exception:
-                        pass
+                    
+                    # Close position in ledger with writeoff_evidence
+                    if self.ledger and position_id:
+                        try:
+                            closed = TradeClosed(
+                                position_id=position_id,
+                                exit_ts=self.now(),
+                                reason=reason,
+                                exit_price=None,
+                                pnl_usd=None,
+                                pnl_pct=None,
+                                pnl_sol=pnl,
+                                hold_min=(self.now() - pos.get("t0", self.now())) / 60,
+                                exit_context={"reconciled_from_balance": True},
+                                writeoff_evidence={"type": "balance_reconciliation", "sol_before": sol_before, "sol_after": ex.sol_balance()},
+                            ).validated()
+                            self.ledger.close_position(closed)
+                        except LedgerError as e:
+                            log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze (reconciled): {e}")
+                    
                     self._sol_cache = None
                     log.warning(f"[LIVE] sprzedaż rozliczona po saldzie {got:+.4f} SOL (błąd klienta)")
                     pos.pop("sell_unresolved", None)
@@ -2303,6 +2496,8 @@ class Engine:
 
     def _live_missing(self, key, pos):
         """Tokeny zniknęły z portfela (ręczna sprzedaż / rug / błędny mint)."""
+        position_id = pos.get("position_id")
+        
         if pos.get("sell_unresolved"):
             # Najpewniej zniknęły przez tę sprzedaż: straty 100% nie wolno zmyślać.
             self._sell_needs_review(key, pos, "tokens_gone_after_unresolved_sell")
@@ -2314,15 +2509,26 @@ class Engine:
             self.live_net -= sol_in
             if sol_in > 0:
                 self.day_loss += sol_in
-            try:
-                row = dict(ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
-                           sol_in=round(sol_in, 6), sol_out=0.0,
-                           pnl_sol=round(-sol_in, 6), reason="brak-tokenów",
-                           sig=pos.get("live_sig"), router=pos.get("live_router"),
-                           slippage_bps=None)
-                self._write_live(row)
-            except Exception:
-                pass
+            
+            # Close position in ledger with writeoff_evidence
+            if self.ledger and position_id:
+                try:
+                    closed = TradeClosed(
+                        position_id=position_id,
+                        exit_ts=self.now(),
+                        reason="brak-tokenów",
+                        exit_price=None,
+                        pnl_usd=None,
+                        pnl_pct=None,
+                        pnl_sol=-sol_in,
+                        hold_min=(self.now() - pos.get("t0", self.now())) / 60,
+                        exit_context={},
+                        writeoff_evidence={"type": "tokens_missing", "note": "manual_sale_or_rug"},
+                    ).validated()
+                    self.ledger.close_position(closed)
+                except LedgerError as e:
+                    log.error(f"[LIVE] nie zamknięto pozycji {pos['name']} w ledgerze (missing): {e}")
+        
         self._close_position(key, pos, self.watch.get(pos["pool"], {}).get("p"),
                              "brak-tokenów", (self.now() - pos["t0"]) / 60)
 
