@@ -60,7 +60,7 @@ services:
       NTFY_BEHIND_PROXY: "false"
       NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
     volumes:
-      - /DATA/AppData/cryptobot/ntfy:/var/cache/ntfy
+      - /DATA/AppData/cryptobot/data/ntfy:/var/cache/ntfy
     ports:
       # Bez uwierzytelniania: domyślnie tylko localhost. NTFY_BIND_ADDRESS=0.0.0.0 udostępnia go w LAN (telefon).
       - "${NTFY_BIND_ADDRESS:-127.0.0.1}:7777:7777"
