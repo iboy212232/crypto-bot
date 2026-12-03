@@ -132,3 +132,83 @@ class ResetPaperTests(LedgerTestCase):
             with self.assertRaises(Exception):
                 m.reset_paper(apply=True, confirm="RESET PAPER", **self.kw)
         self.assertEqual(m._counts(self.path)["paper_trades"], 1)
+
+
+class ResetMlEventsTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        from unittest.mock import patch
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.db = self.dir / "ml.db"
+        con = sqlite3.connect(self.db)
+        con.executescript("""
+            CREATE TABLE decisions(decision_id TEXT PRIMARY KEY);
+            CREATE TABLE decision_audits(decision_id TEXT REFERENCES decisions(decision_id));
+            CREATE TABLE rejections(rejection_id TEXT);
+            CREATE TABLE copy_live_module_state(state_key TEXT, status TEXT);
+            CREATE TABLE model_registry(model_id TEXT);
+            INSERT INTO decisions VALUES ('d1'),('d2');
+            INSERT INTO decision_audits VALUES ('d1');
+            INSERT INTO rejections VALUES ('r1');
+            INSERT INTO copy_live_module_state VALUES ('kill_switch','ACTIVE');
+            INSERT INTO model_registry VALUES ('m1');""")
+        con.commit()
+        con.close()
+        self.ledger = self.dir / "trades.sqlite3"
+        con = sqlite3.connect(self.ledger)
+        con.executescript("CREATE TABLE trades(trade_id TEXT, decision_id TEXT);"
+                          "INSERT INTO trades VALUES ('t1','d1'),('t2',NULL);")
+        con.commit()
+        con.close()
+        self.root = self.dir / "backups"
+        self.kw = dict(db=self.db, ledger=self.ledger, root=self.root,
+                       srcs={"ml_events.sqlite3": self.db})
+        p = patch.dict(os.environ, {"SETTINGS_DB": str(self.dir / "s.sqlite3"),
+                                    "DATABASE_URL": ""})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def count(self, table):
+        con = sqlite3.connect(self.db)
+        try:
+            return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        finally:
+            con.close()
+
+    def test_preview_counts_and_reports_detached_ledger_links(self):
+        out = m.reset_ml_events(**self.kw)
+        self.assertEqual(out["will_delete"], {"decision_audits": 1, "decisions": 2, "rejections": 1})
+        self.assertEqual(out["detached_ledger_trades"], 1)
+        self.assertEqual(self.count("decisions"), 2)
+
+    def test_apply_needs_confirmation(self):
+        with self.assertRaises(PermissionError):
+            m.reset_ml_events(apply=True, **self.kw)
+        self.assertFalse(self.root.exists())
+
+    def test_apply_keeps_kill_switch_models_and_ledger(self):
+        out = m.reset_ml_events(apply=True, confirm="RESET ML EVENTS", **self.kw)
+        self.assertEqual((self.count("decisions"), self.count("decision_audits"),
+                          self.count("rejections")), (0, 0, 0))
+        self.assertEqual((self.count("copy_live_module_state"), self.count("model_registry")), (1, 1))
+        con = sqlite3.connect(self.ledger)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM trades").fetchone()[0], 2)
+        con.close()
+        self.assertEqual(m.verify(self.root / out["backup"]), [])
+        self.assertEqual(m.reset_ml_events(apply=True, confirm="RESET ML EVENTS",
+                                           **self.kw)["deleted"], {"decision_audits": 0,
+                                                                   "decisions": 0, "rejections": 0})
+
+    def test_failed_backup_blocks_the_reset(self):
+        bad = dict(self.kw, srcs={"ml_events.sqlite3": self.dir / "missing.db"})
+        with self.assertRaises(Exception):
+            m.reset_ml_events(apply=True, confirm="RESET ML EVENTS", **bad)
+        self.assertEqual(self.count("decisions"), 2)
+
+    def test_postgres_is_refused(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"DATABASE_URL": "postgres://x"}):
+            with self.assertRaises(RuntimeError):
+                m.reset_ml_events(**self.kw)

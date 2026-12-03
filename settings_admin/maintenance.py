@@ -239,3 +239,69 @@ def reset_paper(apply=False, confirm="", actor="owner", ledger=None, root=None, 
     _log(actor, "reset_paper", backup, f"deleted {report['deleted']}")
     return dict(applied=True, deleted=report["deleted"], archive=report["archive"],
                 backup=backup, keeps=after)
+
+
+# --- reset ML: zdarzenia treningowe / obserwacje ---------------------------------------
+
+ML_EVENTS_CONFIRM = "RESET ML EVENTS"
+# Dzieci przed rodzicem (FK -> decisions). Nie ma tu: copy_live_*, copy_audit_events,
+# model_registry, model_evaluations, adaptive_*, memory_* ani żadnych snapshotów.
+ML_EVENT_TABLES = ("shadow_predictions", "decision_audits", "decisions", "rejections",
+                   "observation_schedules", "scan_events", "scan_cycles")
+
+
+def _ml_con(db, ledger=None):
+    con = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=rw", uri=True, timeout=30,
+                          isolation_level=None)
+    ledger = Path(ledger) if ledger else default_ledger_path()
+    attached = ledger.is_file()
+    if attached:
+        con.execute("ATTACH DATABASE ? AS led", (ledger.resolve().as_uri() + "?mode=ro",))
+    return con, attached
+
+
+def _ml_counts(con, attached):
+    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    counts = {t: con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+              for t in ML_EVENT_TABLES if t in have}
+    orphaned = 0
+    if attached and "decisions" in have:       # transakcje ledgera wskazujące te decyzje
+        orphaned = con.execute("SELECT COUNT(*) FROM led.trades WHERE decision_id IN "
+                               "(SELECT decision_id FROM decisions)").fetchone()[0]
+    return counts, orphaned
+
+
+def reset_ml_events(apply=False, confirm="", actor="owner", db=None, ledger=None,
+                    root=None, srcs=None):
+    """Kasuje zdarzenia treningowe i obserwacje z bazy ML. Zostają: LIVE copy-trading, kill switch,
+    modele i ich rejestr, oceny, historia adaptacji, pamięć, snapshoty, ledger i ustawienia.
+
+    Ledger zachowuje transakcje; te z ``decision_id`` do usuwanych decyzji stają się „odłączone”
+    (zgłaszane w ``detached_ledger_trades``). Wymaga zatrzymanego bota (wywołujący sprawdza).
+    """
+    if (os.getenv("DATABASE_URL") or "").strip():
+        raise RuntimeError("reset ML dla PostgreSQL nie jest obsługiwany")
+    db = Path(db or DEFAULT_DB)
+    con, attached = _ml_con(db, ledger)
+    try:
+        counts, orphaned = _ml_counts(con, attached)
+        if not apply:
+            return dict(applied=False, will_delete=counts, detached_ledger_trades=orphaned)
+        if confirm != ML_EVENTS_CONFIRM:
+            raise PermissionError(f"wpisz potwierdzenie: {ML_EVENTS_CONFIRM}")
+        backup = create(root, srcs)["name"]           # błąd kopii przerywa, nic nie kasujemy
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            for table in ML_EVENT_TABLES:
+                if table in counts:
+                    con.execute(f'DELETE FROM "{table}"')
+            con.execute("COMMIT")
+        except BaseException as e:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            _log(actor, "reset_ml_events", backup, f"failed: {type(e).__name__}: {str(e)[:200]}")
+            raise
+        _log(actor, "reset_ml_events", backup, f"deleted {sum(counts.values())}: {counts}")
+        return dict(applied=True, deleted=counts, detached_ledger_trades=orphaned, backup=backup)
+    finally:
+        con.close()
