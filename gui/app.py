@@ -22,6 +22,7 @@ jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
 import os
 import sys
 import csv
+import gzip
 import hmac
 import json
 import math
@@ -524,7 +525,28 @@ def trail_candles(trail, bucket=60):
     return [out[k] for k in sorted(out)]
 
 
-def snapshot():
+_STATE_CACHE = {}              # include_copy -> (czas, JSON); odświeżenia z kilku kart liczą się raz
+_STATE_CACHE_LOCK = threading.Lock()
+STATE_CACHE_TTL = 2.0
+STATE_TRADES_SHOWN = 200       # tabela pokazuje najnowsze; statystyki (n, win, pnl) liczone z całości
+
+
+def state_json(include_copy=False):
+    now = time.time()
+    with _STATE_CACHE_LOCK:
+        hit = _STATE_CACHE.get(include_copy)
+        if hit and now - hit[0] < STATE_CACHE_TTL:
+            return hit[1]
+        snap = snapshot(include_copy)
+        snap["paper"]["trades"] = snap["paper"]["trades"][:STATE_TRADES_SHOWN]
+        if snap.get("copy_trading") is None:
+            snap.pop("copy_trading", None)         # brak klucza = panel zostawia poprzednie dane copy
+        body = json.dumps(snap, ensure_ascii=False)
+        _STATE_CACHE[include_copy] = (time.time(), body)
+        return body
+
+
+def snapshot(include_copy=True):
     state = read_json(STATE_FILE, {}) or {}
     positions, now = [], time.time()
     for key, p in (state.get("pos") or {}).items():
@@ -633,7 +655,7 @@ def snapshot():
     onchain = _onchain_payload()
     wallet = _wallet_payload()
     watched_wallets = _watchlist_payload()
-    copy_trading = _copy_trading_payload()
+    copy_trading = _copy_trading_payload() if include_copy else None
     rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
         "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
     }
@@ -1843,8 +1865,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, body, ctype, code=200):
         data = body.encode("utf-8")
+        gz = len(data) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
+        if gz:                                      # JSON i HTML kurczą się ~10x: kluczowe na telefonie
+            data = gzip.compress(data, 5)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -1866,10 +1894,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         route = self.path.split("?")[0]
         if route in ("/", "/index.html"):
-            # Pierwszy render od razu z danymi - bez mignięcia pustych kart.
-            initial = json.dumps(snapshot(), ensure_ascii=False).replace("</", "<\\/")
+            # Sama powłoka strony, bez danych: otwiera się od razu, dane dociąga /api/state.
             page = (HTML.replace("__REFRESH__", str(REFRESH_MS))
-                        .replace("__INITIAL_DATA__", initial))
+                        .replace("__INITIAL_DATA__", "null"))
             self._send(page, "text/html; charset=utf-8")
         elif route == "/api/ohlcv":
             qs = parse_qs(urlparse(self.path).query)
@@ -1932,7 +1959,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/copy_trading":
             self._json(_copy_trading_payload())
         elif route == "/api/state":
-            self._json(snapshot())
+            copy = "copy" in parse_qs(urlparse(self.path).query)
+            self._send(state_json(copy), "application/json; charset=utf-8")
         elif route == "/api/wallets":
             self._json(_wallets_list_payload())
         elif route.startswith("/api/wallets/"):
@@ -2029,6 +2057,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-GUI") != "1":
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
+        _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
         if self.path == "/api/start":
             ok, msg = BOT.start()
         elif self.path == "/api/stop":
@@ -2313,6 +2342,57 @@ textarea:focus{outline:none;border-color:var(--accent)}
 @media (max-width:1100px){.board{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.board .span2{grid-column:span 2}}
 @media (max-width:900px){.board{grid-template-columns:minmax(0,1fr)}.board .span2{grid-column:auto}
   #global_search{width:140px}}
+
+/* ---- design 2: czytelne liczby, jedno główne miejsce na pieniądze, wygoda na telefonie ---- */
+:root{--bg:#0f1217;--panel:#161a22;--card:#161a22;--line:#262c38;--txt:#ece9e3;--dim:#9ba2af;
+      --pos:#6fd6a0;--neg:#f2877b;--accent:#6aa7ff;--warn:#f2c46d;--active:#1d2a44;--active-txt:#a9c7ff;
+      --sidebar:#12151c;--topbar:#12151c}
+body{font:14px/1.5 "Segoe UI",system-ui,-apple-system,"Inter",Roboto,sans-serif}
+main{padding:16px}
+.cards{gap:14px;margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.card{padding:14px 16px;border-radius:14px}
+.card .k{font-size:12px;text-transform:none;letter-spacing:0}
+.card .v{font-family:inherit;font-size:24px;font-weight:650;letter-spacing:-.01em;margin-top:4px}
+.card .s{font-size:12px;line-height:1.45;margin-top:4px}
+.card.hero{grid-column:span 2;order:-1;background:#1a2030;border-color:#2c3550}
+.card.hero .v{font-size:36px}
+.card.hero.broke{background:#2a2216;border-color:#6b5524}
+.card.hero.broke .s{color:var(--warn)}
+.deposit{display:flex;gap:8px;margin-top:12px}
+.deposit input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:10px;
+               color:var(--txt);padding:10px 12px;font:inherit;font-size:16px}
+.deposit input:focus{outline:2px solid var(--accent);outline-offset:1px}
+.deposit button{min-height:44px;padding:0 20px;font-weight:600}
+section{border-radius:14px}
+section>h2{font-size:14px;font-weight:600;color:var(--txt);padding:12px 16px}
+section>.pad{padding:12px 16px}
+th{font-size:12px;text-transform:none;letter-spacing:0;font-weight:600;padding:8px 12px}
+td{font-size:13px;padding:6px 12px;height:40px}
+button{min-height:36px;font-size:14px;border-radius:10px}
+.badge,.b{font-size:12px}
+.pill{font-size:12px;padding:6px 12px}
+#global_search,.field input[type=search]{font-size:14px;padding:8px 12px;border-radius:10px}
+@media (max-width:900px){
+  header{position:static;padding:10px 12px;gap:10px}
+  #age,#ai_badge{display:none}
+  header>div:last-child{display:grid !important;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  header>div:last-child #global_search{grid-column:1 / -1;order:-1}
+  header>div:last-child #msg{display:none}
+  header>div:last-child button{min-height:44px}
+  header>div:last-child label.chk{justify-content:center;grid-column:1 / -1}
+  main{padding:12px 10px 76px}
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .card{padding:12px 14px}
+  .card .v{font-size:20px}
+  .card.hero .v{font-size:32px}
+  td{height:46px}
+  /* na telefonie tylko kolumny, które coś mówią: token, wynik, kwota, powód */
+  table:has(#positions) :is(th,td):is(:nth-child(1),:nth-child(3),:nth-child(4),:nth-child(7)),
+  table:has(#paper) :is(th,td):is(:nth-child(1),:nth-child(2),:nth-child(7)){display:none}
+}
+@media (max-width:480px){
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 </style>
 </head>
 <body>
@@ -2474,9 +2554,9 @@ textarea:focus{outline:none;border-color:var(--accent)}
   <div class="cards">
     <div class="card"><div class="k">Tryb</div><div class="v" id="c_mode">—</div><div class="s" id="c_mode_s"></div></div>
     <div class="card"><div class="k">Otwarte pozycje</div><div class="v" id="c_open">—</div><div class="s" id="c_open_s"></div></div>
-    <div class="card"><div class="k">Champion</div><div class="v" id="c_champ">—</div><div class="s">min. 30 transakcji</div></div>
-    <div class="card"><div class="k">Demo (papier)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div>
-      <div class="s"><input id="dep_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="USD" style="width:5.5em"> <button onclick="deposit()">Wpłać</button></div></div>
+    <div class="card"><div class="k">Najlepsza strategia</div><div class="v" id="c_champ">—</div><div class="s">wybierana po min. 30 transakcjach</div></div>
+    <div class="card hero" id="card_wallet"><div class="k">Wolne środki (portfel papierowy)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div>
+      <div class="deposit"><input id="dep_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="Kwota w USD" aria-label="Kwota wpłaty w USD"><button class="primary" onclick="deposit()">Wpłać</button></div></div>
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s">SOL</div></div>
     <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
     <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki (Stage 9)</div></div>
@@ -2942,11 +3022,15 @@ function render(s) {
   const real = s.positions.filter(p => p.real).length;
   $('c_open_s').textContent = real ? `${real} LIVE` : 'tylko papier';
   $('c_champ').textContent = s.champion || 'brak';
-  $('c_paper').textContent = '$' + nstr(s.paper.equity_usd, 2);
-  $('c_paper').className = 'v ' + cls(s.paper.pnl_usd);
-  $('c_paper_s').textContent = s.paper.n
-    ? `${s.paper.n} transakcji · win ${s.paper.win}% · ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ (${pct(s.paper.return_pct)}) · wolne $${nstr(s.paper.cash_usd, 2)}`
-    : `start $${nstr(s.paper.start_usd, 0)} · brak transakcji · wolne $${nstr(s.paper.cash_usd, 2)}`;
+  const cash = s.paper.cash_usd;
+  $('c_paper').textContent = '$' + nstr(cash, 2);
+  $('c_paper').className = 'v ' + (cash <= 0 ? 'neg' : '');
+  $('card_wallet').classList.toggle('broke', cash < 1);
+  const result = s.paper.n
+    ? `Wynik ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ z ${s.paper.n} transakcji, ${s.paper.win}% wygranych.`
+    : `Start ${nstr(s.paper.start_usd, 0)}$, jeszcze bez transakcji.`;
+  const locked = s.paper.open_cost_usd ? ` W otwartych pozycjach: ${nstr(s.paper.open_cost_usd, 2)}$.` : '';
+  $('c_paper_s').textContent = result + locked + (cash < 1 ? ' Bot nie otworzy nowych pozycji, dopóki nie wpłacisz pieniędzy.' : '');
   $('c_live').textContent = (s.live_net >= 0 ? '+' : '') + Number(s.live_net).toFixed(4);
   $('c_live').className = 'v ' + cls(s.live_net);
   const wallet = s.wallet || {};
@@ -3173,14 +3257,26 @@ function render(s) {
   updateTradeSortHeaders();
 }
 
+let refreshing = false, lastCopy = null;
 async function refresh() {
+  if (refreshing) return;                    // wolna sieć: nie kolejkujemy zapytań co 3 s
+  refreshing = true;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch('/api/state', {cache: 'no-store'});
+    // Dane Copy Trading są ciężkie (setki kB): dociągamy je tylko, gdy ta karta jest otwarta.
+    const copy = $('view-cp') && $('view-cp').classList.contains('active') ? '?copy=1' : '';
+    const r = await fetch('/api/state' + copy, {cache: 'no-store', signal: ctl.signal});
     if (!r.ok) throw new Error();
-    render(await r.json());
+    const j = await r.json();
+    if (j.copy_trading) lastCopy = j.copy_trading; else if (lastCopy) j.copy_trading = lastCopy;
+    render(j);
   } catch (e) {
     $('status').textContent = '● brak połączenia z panelem';
     $('status').className = 'neg';
+  } finally {
+    clearTimeout(timer);
+    refreshing = false;
   }
 }
 
@@ -3705,6 +3801,7 @@ function showView(name) {
   try { history.replaceState(null, '', '#' + target); } catch (e) {}
   window.scrollTo(0, 0);
   if (target === 'sc') loadScanner(true);
+  if (target === 'cp' && typeof refresh === 'function') refresh();
 }
 document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
   b.addEventListener('click', () => showView(b.dataset.view));
