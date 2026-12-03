@@ -488,7 +488,9 @@ class Jupiter:
         raise JupiterError(f"RPC {method}: nie udało się po {MAX_RETRIES} próbach ({last})")
 
     def sol_balance(self):
-        """Saldo SOL w lamportach."""
+        """Saldo SOL w lamportach. Zwraca 0 jeśli brakuje adresu."""
+        if not self.pub:
+            return 0
         return self._rpc("getBalance", [self.pub, {"commitment": "confirmed"}])["value"]
 
     def token_balance(self, mint):
