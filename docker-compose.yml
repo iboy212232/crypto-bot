@@ -87,6 +87,9 @@ services:
       TZ: Europe/Warsaw
       # Serwer ntfy ze stacku; włączenie i temat ustawia panel (Administracja). Adres tylko tutaj.
       NTFY_URL: http://ntfy:7777
+      # Domyślne dla świeżego wdrożenia; zapisane w panelu (Administracja) ma pierwszeństwo.
+      NTFY_ENABLED: ${NTFY_ENABLED:-on}
+      NTFY_TOPIC: ${NTFY_TOPIC:-bot}
       # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
       # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
       DATABASE_URL: ${DATABASE_URL:-}
@@ -132,6 +135,9 @@ services:
       TZ: Europe/Warsaw
       # Serwer ntfy ze stacku; włączenie i temat ustawia panel (Administracja). Adres tylko tutaj.
       NTFY_URL: http://ntfy:7777
+      # Domyślne dla świeżego wdrożenia; zapisane w panelu (Administracja) ma pierwszeństwo.
+      NTFY_ENABLED: ${NTFY_ENABLED:-on}
+      NTFY_TOPIC: ${NTFY_TOPIC:-bot}
       # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
       # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
       DATABASE_URL: ${DATABASE_URL:-}
