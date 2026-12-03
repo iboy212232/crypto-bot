@@ -52,6 +52,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    env_file:
+      # Ustawienia bota z .env (opcjonalny). Klucze z sekcji environment poniżej mają pierwszeństwo,
+      # więc LIVE_MODE można zmienić tylko tutaj, świadomą edycją pliku.
+      - path: .env
+        required: false
     restart: unless-stopped
     init: true
     environment:
@@ -88,6 +93,11 @@ services:
       context: .
       dockerfile: Dockerfile
     command: ["python", "gui/app.py"]
+    env_file:
+      # Ustawienia bota z .env (opcjonalny). Klucze z sekcji environment poniżej mają pierwszeństwo,
+      # więc LIVE_MODE można zmienić tylko tutaj, świadomą edycją pliku.
+      - path: .env
+        required: false
     restart: unless-stopped
     init: true
     environment:

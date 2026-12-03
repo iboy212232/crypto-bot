@@ -6,57 +6,37 @@ pieniędzy** — gra na papierze, zapisuje wyniki i uczy się na własnych błę
 > **To nie jest maszyna do zarabiania.** Memecoiny potrafią stracić większość
 > wartości w kilka minut (rug pull, honeypot, zawalenie płynności). Bot ma
 > filtry bezpieczeństwa, ale **żaden filtr nie gwarantuje zysku ani ochrony
-> kapitału**. Najpierw uruchom tryb `off`, poczytaj raporty i dopiero potem
-> myśl o `quote`/`live`.
+> kapitału**. Najpierw zostaw tryb `quote` (papier), poczytaj raporty i dopiero potem
+> myśl o `live`.
 
 ---
 
-## 1. Najkrótsza droga: 5 minut na sucho
+## 1. Najkrótsza droga: Docker, 5 minut
 
-Nie potrzebujesz portfela, konta ani kluczy API.
-
-### Windows (PowerShell)
-
-```powershell
-py -3.12 -m venv venv
-.\venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-python tools/setup.py
-python dex_bot.py
-```
-
-W drugim terminalu uruchom panel:
-
-```powershell
-.\venv\Scripts\Activate.ps1
-python gui/app.py
-```
-
-Otwórz <http://127.0.0.1:8765>.
-
-### Linux / macOS
+Bot działa wyłącznie w Dockerze. Nie potrzebujesz Pythona, portfela, konta ani kluczy API.
+Wymagane: Docker z Compose v2 (`docker compose version`, najlepiej 2.24 lub nowszy).
 
 ```bash
-./setup.sh
-source venv/bin/activate
-python dex_bot.py
-# drugi terminal:
-python gui/app.py
+git clone <adres-repozytorium> cryptobot   # albo rozpakuj archiwum z Releases
+cd cryptobot
+cp .env.example .env                        # w .env ustaw POSTGRES_PASSWORD
+docker compose up -d --build
 ```
 
+Otwórz panel: <http://127.0.0.1:8765>.
+
 ### Co powinieneś zobaczyć
+
+```bash
+docker compose logs -f bot
+```
 
 - `Skan GeckoTerminal: pobrano ... pul` — bot widzi nowe pule.
 - `[momentum_fast] WEJŚCIE ...` — papierowa pozycja (bez realnych środków).
 - `RAPORT | obserwowane: ... | otwarte: ... | champion: ...` — wyniki ramion.
 - Panel pod `http://127.0.0.1:8765` pokazuje pozycje, transakcje, pamięć i logi.
 
-Zatrzymanie: `Ctrl+C` w terminalu z botem.
-
-> **Python:** najłatwiej użyć 3.11 lub 3.12. Na 3.13/3.14 część pakietów
-> (np. `solders`) może wymagać kompilacji albo nie mieć gotowej paczki.
-> Sprawdź wersję: `python --version`.
+Zatrzymanie: `docker compose down` (dane zostają na dysku hosta).
 
 ---
 
@@ -138,15 +118,13 @@ odrzuceń), Wallets (śledzone portfele), Copy Trading, Security/On-chain
 
 | `LIVE_MODE` | Prawdziwe pieniądze? | Portfel? | Do czego służy |
 |---|---|---|---|
-| `off` **(domyślny)** | Nie | Nie | nauka, demo, wirtualne `DEMO_START_USD` |
-| `quote` | Nie | Nie | papier + prawdziwe wyceny Jupitera (test routingu) |
+| `quote` **(domyślny)** | Nie | Nie | papier z wirtualnym saldem (`DEMO_START_USD`) + prawdziwe wyceny Jupitera |
 | `live` | **Tak** | **Tak** | prawdziwe transakcje; wymaga `LIVE_CONFIRM=YES` |
 
 ### Zanim włączysz `live` — checklista
 
-- [ ] Bot działał w `off` przez co najmniej kilka godzin i rozumiesz raport.
-- [ ] `quote` działało 30–60 minut, a w logach widać sensowne wyceny Jupitera.
-- [ ] `python live_check.py` kończy się sukcesem (kod wyjścia 0).
+- [ ] Bot działał w `quote` przez co najmniej tydzień, a raport shadow (`docker compose exec bot python tools/shadow_report.py`) nie pokazuje, że papier jest zbyt optymistyczny.
+- [ ] `docker compose exec bot python live_check.py` kończy się sukcesem (kod wyjścia 0).
 - [ ] Masz **osobny portfel** z kwotą, której utrata Cię nie zaboli.
 - [ ] Ustawiłeś małe limity: `TRADE_SOL`, `LIVE_MAX_OPEN`,
       `MAX_LIVE_LOSS_SOL`, `MAX_DAILY_LOSS_SOL`, `MAX_POS_LOSS_SOL`.
@@ -155,76 +133,66 @@ odrzuceń), Wallets (śledzone portfele), Copy Trading, Security/On-chain
 
 Pełna instrukcja LIVE: [`LIVE.md`](LIVE.md).
 
+### Etapowe wejście w LIVE (nowość)
+
+- **Shadow-live:** w trybie `quote` obok każdego wejścia papierowego bot zapisuje prawdziwą
+  wycenę Jupitera (bez portfela) do `dex_shadow.jsonl`. Raport: `tools/shadow_report.py`
+  i karta „Shadow” w panelu. Wyłączysz to przez `SHADOW_ENABLED=false`.
+- **Drabina etapów (`LIVE_STAGE`):** limity w **SOL** rosną stopniowo (etap 1: 0.02 SOL
+  na pozycję, 1 otwarta, strata 0.05 SOL). `.env` może limity tylko zaostrzyć. Awans bot
+  tylko *sugeruje* po 20 czystych transakcjach, a potwierdzasz go w panelu; naruszenie
+  limitu lub nieudana sprzedaż cofa o etap.
+- **Brama wejść:** nowe wejścia LIVE nadal blokuje `live_gate.py`; zdejmujesz ją
+  samodzielnie, edytując ten plik i budując obraz ponownie.
+- **Waluta w panelu:** przełącznik SOL / USD / EUR (tylko podgląd, nie wpływa na decyzje).
+
+Szczegóły: [`docs/LIVE_ROLLOUT_RUNBOOK.md`](docs/LIVE_ROLLOUT_RUNBOOK.md).
+
 ---
 
-## 4. Instalacja krok po kroku
+## 4. Instalacja (Docker)
 
 ### Wymagania
 
-- Python 3.11–3.12 (zalecane),
+- Docker z Compose v2 (Docker Desktop na Windows/macOS albo Docker Engine na Linuksie),
 - połączenie z internetem,
-- opcjonalnie: klucz Jupitera (lepsze limity wycen),
-  własny RPC Solany (stabilność).
+- opcjonalnie: klucz Jupitera (lepsze limity wycen), własny RPC Solany (stabilność).
 
-Do trybu `off` **nie potrzebujesz żadnego klucza API**.
+Do trybu `quote` **nie potrzebujesz żadnego klucza API**.
 
-### Windows — szczegóły
-
-1. Zainstaluj Pythona z <https://www.python.org/downloads/> i zaznacz
-   „Add Python to PATH”.
-2. Otwórz PowerShell w katalogu projektu.
-3. Wykonaj polecenia z sekcji 1.
-4. Jeśli PowerShell blokuje aktywację venv:
-
-   ```powershell
-   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-   ```
-
-5. Jeśli `python` nie jest rozpoznawany, użyj `py` zamiast `python`.
-
-### Linux / macOS — szczegóły
-
-`setup.sh` tworzy `venv`, instaluje zależności i uruchamia kreator `.env`:
+### Kroki
 
 ```bash
-chmod +x setup.sh
-./setup.sh
+git clone <adres-repozytorium> cryptobot
+cd cryptobot
+cp .env.example .env
 ```
 
-Ręcznie:
+W `.env` ustaw co najmniej `POSTGRES_PASSWORD` (Compose odmawia startu bez niego).
+Reszta zmiennych ma sensowne domyślne wartości; pełna lista z komentarzami jest w
+[`.env.example`](.env.example). Następnie:
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python tools/setup.py
+docker compose up -d --build
 ```
 
-### Co zapisuje kreator?
+Obraz buduje się lokalnie z `Dockerfile` (ten sam obraz `cryptobot:latest` uruchamia bota
+i panel). `.env` nie trafia do obrazu: Compose przekazuje go kontenerom w czasie
+działania.
 
-`tools/setup.py` tworzy lub aktualizuje `.env`:
+### Gdzie są dane
 
-- tryb (`off`/`quote`/`live`),
-- źródło RPC,
-- rozmiar pozycji i wirtualne saldo demo,
-- portfel **tylko** dla `live`,
-- opcjonalny klucz Jupitera.
+Dane (stan, historia, pamięć) leżą w `/DATA/AppData/cryptobot/data` na hoście
+(domyślna ścieżka CasaOS/Linux), baza PostgreSQL w `/DATA/AppData/cryptobot/postgres-new`.
+Na innym układzie dysków zmień ścieżki w sekcji `volumes:` w `docker-compose.yml`.
 
-Kreator można uruchomić ponownie w każdej chwili:
+### Zmiana ustawień
 
-```bash
-python tools/setup.py
-```
+Edytuj `.env` i zrestartuj: `docker compose up -d`. **`LIVE_MODE` ustawia
+`docker-compose.yml`** (domyślnie `quote`) i ma pierwszeństwo przed `.env` — przejście na
+`live` wymaga świadomej edycji tego pliku (oraz `LIVE_CONFIRM=YES` w `.env`).
 
-Wszystkie zmienne (z komentarzami) są w [`.env.example`](.env.example).
-Skopiuj go ręcznie, jeśli wolisz edytować plik:
-
-```bash
-cp .env.example .env        # Linux/macOS
-Copy-Item .env.example .env # Windows PowerShell
-```
-
-> `.env` zawiera sekrety. Jest w `.gitignore` — **nigdy go nie commituj**.
+> `.env` zawiera sekrety. Jest w `.gitignore` i `.dockerignore` — **nigdy go nie commituj**.
 
 ---
 
@@ -233,10 +201,11 @@ Copy-Item .env.example .env # Windows PowerShell
 ### Sam bot
 
 ```bash
-python dex_bot.py
+docker compose logs -f bot        # logi na żywo
+docker compose restart bot        # restart
 ```
 
-Tryb `off` nie potrzebuje portfela. Bot zapisuje:
+Tryb `quote` nie potrzebuje portfela. Bot zapisuje (w katalogu danych z sekcji 4):
 
 - `dex_state.json` — otwarte pozycje i limity,
 - `dex_trades.csv` — wyniki papierowe,
@@ -245,12 +214,10 @@ Tryb `off` nie potrzebuje portfela. Bot zapisuje:
 
 ### Panel WWW
 
-```bash
-python gui/app.py
-```
+Panel to osobny kontener `webui` (uruchamia się razem z botem).
 
 - adres: <http://127.0.0.1:8765>,
-- port zmienisz przez `GUI_PORT`,
+- dostęp z sieci lokalnej wymaga jawnego `GUI_BIND_ADDRESS` w `.env`,
 - panel czyta pliki bota i pozwala go uruchomić/zatrzymać,
 - widoki: Overview, Scanner, Wallets, Copy Trading, Security/On-chain, Logs, Settings,
 - **nie wystawiaj panelu do internetu** — nie ma własnego logowania (opcjonalnie
@@ -258,15 +225,15 @@ python gui/app.py
 
 ### Zatrzymanie i restart
 
-- `Ctrl+C` zatrzymuje bota.
+- `docker compose stop bot` zatrzymuje bota (`docker compose down` — całość).
 - Po restarcie otwarte pozycje są odtwarzane z `dex_state.json`.
 - Po halcie nowe realne wejścia są wstrzymane, ale otwarte pozycje nadal są
   pilnowane i zamykane.
 - Dzienny limit strat (`MAX_DAILY_LOSS_SOL`) zeruje się o północy. Limity netto
   i drawdown (`MAX_LIVE_LOSS_SOL`, `MAX_LIVE_DRAWDOWN_SOL`) przetrwają restart
   do świadomego resetu — patrz `LIVE.md`, sekcja 9.
-- Aby zresetować demo: zatrzymaj bota, zrób kopię plików stanu i usuń
-  `dex_state.json` oraz `dex_trades.csv`.
+- Aby zresetować demo: zatrzymaj stos (`docker compose down`), zrób kopię plików stanu
+  w katalogu danych i usuń `dex_state.json` oraz `dex_trades.csv`.
 
 ---
 
@@ -333,7 +300,7 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 
 | Zmienna | Domyślnie | Co robi |
 |---|---|---|
-| `LIVE_MODE` | `off` | `off` / `quote` / `live` |
+| `LIVE_MODE` | `quote` | `quote` / `live` (ustawiane w `docker-compose.yml`) |
 | `DEMO_START_USD` | `1000` | wirtualne saldo w panelu |
 | `TRADE_USD` | `10` | rozmiar pozycji papierowej |
 | `SCAN_SEC` | `150` | co ile sekund szukać nowych pul |
@@ -422,50 +389,29 @@ Pamięć jest lokalna (SQLite) albo współdzielona (PostgreSQL przez
 
 ## 11. Testy
 
-Runtime (bez ML):
+Testy uruchamiasz w kontenerze (bez startu bota):
 
 ```bash
-PYTHONPATH=. python -m unittest tests.test_token_safety tests.test_execution_quality tests.test_bot_logic
-```
-
-Windows PowerShell:
-
-```powershell
-$env:PYTHONPATH="."
-python -m unittest tests.test_token_safety tests.test_execution_quality tests.test_bot_logic
-```
-
-Pełny zestaw runtime:
-
-```bash
-PYTHONPATH=. python -m unittest discover -s tests
-```
-
-ML (opcjonalnie, wymaga `ml/requirements-ml.txt`):
-
-```bash
-pip install -r ml/requirements-ml.txt
-PYTHONPATH=. python -m unittest discover -s ml/tests
+docker compose run --rm --no-deps -e PYTHONPATH=. bot python -m unittest discover -s tests
+docker compose run --rm --no-deps -e PYTHONPATH=. bot python -m unittest discover -s ml/tests   # ML, opcjonalnie
 ```
 
 Testy nie są dowodem rentowności. Sprawdzają logikę i zachowanie kodu.
 
 Stały schemat `dex_trades.csv` i bezpieczna migracja starego nagłówka:
 [`docs/PAPER_TRADES_CSV_SCHEMA.md`](docs/PAPER_TRADES_CSV_SCHEMA.md)
-(`python paper_trades.py --file dex_trades.csv --dry-run`).
+(`docker compose exec bot python paper_trades.py --file /app/data/dex_trades.csv --dry-run`).
 
 ---
 
-## 12. Docker / CasaOS (opcjonalnie)
-
-Docker uruchamia osobny proces bota i PostgreSQL:
+## 12. Docker — administracja
 
 ```bash
-docker build -t cryptobot:latest .
-docker compose up -d --build
+docker compose up -d --build     # start / aktualizacja po zmianie kodu
 docker compose logs -f bot
 docker compose logs -f webui
-docker compose down          # dane zostają w katalogach hosta
+docker compose ps
+docker compose down              # dane zostają w katalogach hosta
 ```
 
 Konfiguracja PostgreSQL + Redis, wymagane zmienne i runbook backup/restore:
@@ -473,7 +419,7 @@ Konfiguracja PostgreSQL + Redis, wymagane zmienne i runbook backup/restore:
 W Dockerze panel domyślnie wiąże się z `127.0.0.1`; dostęp z LAN wymaga jawnego
 ustawienia `GUI_BIND_ADDRESS`.
 
-CasaOS: zbuduj oba obrazy i zaimportuj `casaos-compose.yml`.
+CasaOS: zbuduj obraz (`docker compose build`) i zaimportuj `casaos-compose.yml`.
 
 - panel: `http://<adres-serwera>:8765`,
 - dane: `/DATA/AppData/cryptobot/data`,
@@ -498,32 +444,19 @@ CasaOS: zbuduj oba obrazy i zaimportuj `casaos-compose.yml`.
 
 ## 14. FAQ i typowe problemy
 
-### `python` nie jest rozpoznawany
+### „Set POSTGRES_PASSWORD” przy starcie
 
-- Windows: zainstaluj Pythona i zaznacz „Add Python to PATH”; spróbuj `py`.
-- Linux: `sudo apt install python3 python3-venv python3-pip`.
-
-### `ModuleNotFoundError: requests` / `solders`
-
-Venv nie jest aktywny albo zależności nie zostały zainstalowane:
-
-```bash
-pip install -r requirements.txt
-```
-
-### Błąd budowania `solders` na Windows
-
-Użyj Pythona 3.11/3.12. Na nowszych wersjach może brakować gotowych paczek.
+Ustaw `POSTGRES_PASSWORD` w `.env` (obok `docker-compose.yml`) i uruchom ponownie.
 
 ### Port 8765 zajęty
 
-Zmień `GUI_PORT` w `.env` albo zamknij proces, który zajmuje port:
+Zatrzymaj proces, który go zajmuje, albo zmień lewą część mapowania portu w sekcji
+`ports:` serwisu `webui` w `docker-compose.yml`.
 
-```powershell
-Get-NetTCPConnection -LocalPort 8765 |
-  Select-Object -ExpandProperty OwningProcess |
-  ForEach-Object { Stop-Process -Id $_ -Force }
-```
+### Panel nie pokazuje danych
+
+Sprawdź `docker compose ps` i `docker compose logs webui`. Panel czyta pliki z katalogu
+danych bota; świeżo po starcie kilka sekund bywa pusto.
 
 ### `429` i długie pauzy
 
@@ -538,21 +471,17 @@ To często **poprawne** zachowanie — filtry są celowo ostre. Sprawdź:
 - czy w logach nie ma `PAMIĘĆ blokuje` / `BLOKADA poślizg`,
 - czy działa połączenie z API (komunikaty `Skan ...`).
 
-### `UnicodeDecodeError` na Windows
-
-Projekt wymusza UTF-8 dla plików tekstowych. Jeśli błąd wraca, zgłoś go z
-pełnym tracebackiem — to bug, nie konfiguracja.
-
 ### Straciłem pieniądze w LIVE
 
-Zatrzymaj bota (`Ctrl+C`), sprawdź `dex_live_trades.csv` i `dex_state.json`,
+Zatrzymaj bota (`docker compose stop bot`), sprawdź `dex_live_trades.csv` i `dex_state.json`,
 a następnie **nie uruchamiaj go ponownie bez analizy**. Kill switch blokuje
 nowe wejścia po przekroczeniu limitu, ale nie cofa strat.
 
 ### Chcę zmienić strategię
 
-Ramiona są w `ARMS` na początku `dex_bot.py`. Zmiana parametrów to zmiana
-zachowania bota — najpierw przetestuj ją na papierze i porównaj raporty.
+Ramiona są w `ARMS` na początku `dex_bot.py`. Po zmianie przebuduj obraz
+(`docker compose up -d --build`). Zmiana parametrów to zmiana zachowania bota —
+najpierw przetestuj ją na papierze i porównaj raporty.
 
 ---
 
@@ -565,5 +494,5 @@ zachowania bota — najpierw przetestuj ją na papierze i porównaj raporty.
   opłaty, płynność, konkurencja).
 - Nie ma gwarancji, że bot będzie zyskowny. Możesz stracić wszystkie środki.
 
-Jeśli to czytasz pierwszy raz: uruchom `off`, zostaw go na kilka godzin,
+Jeśli to czytasz pierwszy raz: zostaw tryb `quote`, zostaw go na kilka godzin,
 przeczytaj raport i wróć do dokumentacji. Powodzenia — i uważaj na memecoiny.
