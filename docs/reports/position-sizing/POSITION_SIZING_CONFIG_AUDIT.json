@@ -1,0 +1,86 @@
+{
+  "audit_timestamp": "2026-11-27T00:00:00Z",
+  "configuration_sources": {
+    ".env_file": {
+      "TRADE_USD": 1000,
+      "MAX_RISK_MULT": 2,
+      "MAX_POSITION_USD": 0,
+      "PAPER_ADAPTIVE_MODE": false,
+      "PAPER_ADAPTIVE_ALLOCATION": true,
+      "note": "Użytkownik intencjonalnie ustawił 1000 USD. Aby uruchomić z 10000 USD, edytuj .env ręcznie i restartuj bota."
+    },
+    "dex_bot.py_runtime": {
+      "TRADE_USD": 1000,
+      "MAX_RISK_MULT": 2,
+      "MAX_POSITION_USD": 2000,
+      "calculation": "MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT (fallback when <=0, semantics preserved)"
+    },
+    "gui/app.py": {
+      "TRADE_USD_display": 10000,
+      "TRADE_USD_source": "config_get() reads .env via SETUP.read_env(), fallback to os.getenv()",
+      "note": "GUI displays 10000 but .env has 1000 - discrepancy must be resolved by user editing .env"
+    }
+  },
+  "position_sizing_formula": {
+    "primary_formula": "usd = min(TRADE_USD * risk_mult * alloc_mult, MAX_POSITION_USD)",
+    "source": "dex_bot.py:1135",
+    "MAX_POSITION_USD_semantics": "MAX_POSITION_USD=0 means: MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT fallback",
+    "components": {
+      "TRADE_USD": {
+        "value": 1000,
+        "source": "os.getenv('TRADE_USD', '10') from .env - NOT TO BE CHANGED SECRETLY"
+      },
+      "risk_mult": {
+        "description": "starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT",
+        "max_value": 1.75,
+        "source": "dex_bot.py:_risk_mult(), lines 1028-1037"
+      },
+      "alloc_mult": {
+        "value": 1.0,
+        "calculation": "PAPER_ADAPTIVE_MODE=false -> _adaptive_allocation_for_arm returns 1.0",
+        "source": "dex_bot.py:_adaptive_allocation_for_arm(), lines 1084-1107"
+      },
+      "MAX_POSITION_USD": {
+        "value": 2000,  # calculated as TRADE_USD * MAX_RISK_MULT
+        "calculation": "1000 * 2 = 2000 (fallback from 0 in .env)",
+        "source": "dex_bot.py:97-98"
+      }
+    }
+  },
+  "log_anomaly_17500_usd": {
+    "log_message": "modelowany poślizg 572.7% > limit 10.0% (pozycja 17500.00$, płynność 6,123$)",
+    "analysis": "Position 17500 USD can ONLY be produced when TRADE_USD=10000:",
+    "calculation": "usd = min(10000 * 1.75 * 1.0, 20000) = min(17500, 20000) = 17500",
+    "slippage_verification": "slip = 0.01 + 2 * 17500 / 6123 = 0.01 + 5.716 = 5.726 = 572.6% ≈ 572.7%",
+    "root_cause": "Configuration mismatch: GUI shows TRADE_USD=10000, runtime uses TRADE_USD=1000 from .env\n\nCORRECTED: Log reference value for TRADE_USD=10000, not current runtime value.",
+    "affected_component": "Position sizing calculation in _entries() method, dex_bot.py:1135"
+  },
+  "slippage_correction": {
+    "BASE_SLIP": 0.01,  # 1%
+    "liq_6123_usd_formula": "slip = 0.01 + 2 * usd / 6123",
+    "usd_1750_slippage": "0.01 + 2 * 1750 / 6123 = 0.01 + 0.5716 = 58.16% (NOT 10%)",
+    "usd_17500_slippage": "0.01 + 2 * 17500 / 6123 = 0.01 + 5.716 = 572.6% ≈ 572.7%",
+    "max_acceptable_usd_liq_6123": "abby slip <= 10%: usd <= (0.10 - 0.01) * 6123 / 2 = 275.54 USD",
+    "note": "Previous plan incorrectly stated 10% slippage for 1750 USD position. Corrected to 58.16%."
+  },
+  "allocation_multiplier_info": {
+    "adaptive_allocation": "disabled (PAPER_ADAPTIVE_MODE=false)",
+    "effective_alloc_mult": 1.0,
+    "rationale": "When PAPER_ADAPTIVE_MODE=false, _adaptive_allocation_for_arm returns 1.0 regardless of adaptive state",
+    "source": "dex_bot.py:1086"
+  },
+  "configuration_instructions": {
+    "to_use_trade_usd_10000": "1. Edit .env file\n2. Change TRADE_USD from 1000 to 10000\n3. Restart the bot\n4. Runtime will then use TRADE_USD=10000, MAX_POSITION_USD=20000, usd max = 17500",
+    "do_not": "Do not secretly overwrite .env TRADE_USD value in code. User must intentionally change it.",
+    "current_state": ".env has TRADE_USD=1000 - respect user's intentional setting"
+  },
+  "summary": {
+    "configuration_mismatch": "GUI displays TRADE_USD=10000, runtime uses TRADE_USD=1000 from .env (intentional user setting)",
+    "position_size_runtime_current": "1750 USD (max with risk_mult=1.75, TRADE_USD=1000)",
+    "position_size_reference_17500": "17500 USD reference value from log (requires TRADE_USD=10000)",
+    "slippage_runtime_1750": "58.16% at liquidity 6123 USD (corrected from incorrect 10%)",
+    "slippage_log_reference": "572.7% at liquidity 6123 USD (reference for TRADE_USD=10000)",
+    "max_affordable_usd_liq_6123_10pct": "275.54 USD (to keep slippage <= 10% at liq=6123)",
+    "recommendation": "User must manually edit .env TRADE_USD to 10000 if they want 10000 USD position sizing. Runtime respects .env values."
+  }
+}

@@ -38,3 +38,8 @@ graphify-out/
 .DS_Store
 ai_verdicts.jsonl
 ai_asks.jsonl
+
+# runtime bota i lokalne wyniki
+dex_shadow.jsonl
+dex_live_stage.json
+test_output*.txt
