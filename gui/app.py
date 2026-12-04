@@ -24,6 +24,7 @@ import sys
 import csv
 import gzip
 import hmac
+import html
 import json
 import secrets
 import math
@@ -1949,6 +1950,14 @@ def save_setup(data):
 
 # --- HTTP ----------------------------------------------------------------
 
+_ERROR_PAGE = """<!doctype html><html lang="pl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Błąd __CODE__</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e1116;color:#d7dce2;
+font:16px system-ui,sans-serif}main{text-align:center;padding:24px;max-width:480px}
+h1{font-size:72px;margin:0;color:#e5534b}p{color:#9aa4b0}a{color:#58a6ff}</style></head>
+<body><main><h1>__CODE__</h1><p>__MSG__</p><a href="/">Wróć do panelu</a></main></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "cryptobot-gui"
     protocol_version = "HTTP/1.1"
@@ -1972,7 +1981,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    # Strona błędu dla stdlib (send_error: zła składnia żądania, 414, 501...).
+    error_message_format = _ERROR_PAGE.replace("%", "%%").replace("__CODE__", "%(code)d").replace(
+        "__MSG__", "%(message)s")
+    error_content_type = "text/html;charset=utf-8"
+
     def _json(self, obj, code=200):
+        # Przeglądarka wpisana w adres (Accept: text/html) dostaje stronę; fetch panelu (Accept: */*) dalej JSON.
+        if code >= 400 and "text/html" in self.headers.get("Accept", ""):
+            msg = html.escape(str(obj.get("msg", "")) if isinstance(obj, dict) else "")
+            page = _ERROR_PAGE.replace("__CODE__", str(code)).replace("__MSG__", msg)
+            self._send(page, "text/html; charset=utf-8", code)
+            return
         self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
 
     def _auth_ok(self):
