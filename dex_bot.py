@@ -2191,13 +2191,7 @@ class Engine:
         except Exception as e:
             self._record_execution("buy", pos, {}, "pre_balance_unavailable",
                                    error_type=type(e).__name__)
-            if self.ledger and buy_exec_id:
-                try:
-                    self.ledger.update_execution(buy_exec_id, ExecutionResult(
-                        status="failed", evidence={"type": "onchain_error", "error": str(e)}
-                    ).validated())
-                except Exception:
-                    pass
+            self._fail_execution(position_id, buy_exec_id, e)
             log.error(f"[LIVE] nie mogę sprawdzić salda przed kupnem ({p['name']}): {e}")
             return "WAIT", {"reason": "pre_balance_unavailable"}
         try:
@@ -2257,13 +2251,7 @@ class Engine:
             log.error(f"[LIVE] kupno nieudane ({p['name']}): {e}")
             if outcome in ("not_sent", "onchain_failed"):
                 self._record_execution("buy", pos, {}, outcome, error_type=error)
-                if self.ledger and buy_exec_id:
-                    try:
-                        self.ledger.update_execution(buy_exec_id, ExecutionResult(
-                            status="failed", evidence={"type": "onchain_error", "error": str(e)}
-                        ).validated())
-                    except Exception:
-                        pass
+                self._fail_execution(position_id, buy_exec_id, e)
                 return "ABANDONED", {"reason": outcome, "error_type": error}
             time.sleep(2)
             # Saldo to tylko wskazówka dla operatora: nie dowodzi ani porażki
@@ -2324,8 +2312,8 @@ class Engine:
             log.error(f"[LIVE] nie zamknięto pozycji {position_id} w ledgerze: {e}")
             return False
 
-    def _fail_sell_execution(self, position_id, exec_id, error):
-        """Zamyka nieudany zamiar SELL w ledgerze, inaczej ponowna próba jest blokowana."""
+    def _fail_execution(self, position_id, exec_id, error):
+        """Zamyka nieudany zamiar BUY/SELL w ledgerze, inaczej ponowna próba jest blokowana."""
         if not (self.ledger and position_id and exec_id):
             return
         try:
@@ -2396,7 +2384,7 @@ class Engine:
                                       "reason": reason, "qty": str(qty), "sell_exec_id": sell_exec_id}
             if not self._save():
                 del pos["sell_unresolved"]
-                self._fail_sell_execution(position_id, sell_exec_id, "intent not persisted, nothing sent")
+                self._fail_execution(position_id, sell_exec_id, "intent not persisted, nothing sent")
                 log.error(f"[LIVE] {pos['name']}: nie mogę zapisać zamiaru sprzedaży, nie wysyłam")
                 return None
             submitted = True
@@ -2472,7 +2460,7 @@ class Engine:
                 return None
             if getattr(e, "outcome", "unknown") in ("not_sent", "onchain_failed"):
                 pos.pop("sell_unresolved", None)     # udowodnione: można ponowić
-                self._fail_sell_execution(position_id, sell_exec_id, e)
+                self._fail_execution(position_id, sell_exec_id, e)
                 self._save()
                 return None
             # Sprzedaż mogła dojść on-chain mimo błędu klienta: jeśli tokenów już
