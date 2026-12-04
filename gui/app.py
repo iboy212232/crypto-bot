@@ -1986,6 +1986,20 @@ class Handler(BaseHTTPRequestHandler):
         "__MSG__", "%(message)s")
     error_content_type = "text/html;charset=utf-8"
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (ConnectionError, TimeoutError):
+            raise                                   # klient się rozłączył: nie ma komu odpowiedzieć
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            self.close_connection = True
+            try:                                    # shortcut: po częściowo wysłanej odpowiedzi 500 się nie uda, zostaje log
+                self._json({"ok": False, "msg": "błąd serwera, szczegóły w logu panelu"}, 500)
+            except OSError:
+                pass
+
     def _json(self, obj, code=200):
         # Przeglądarka wpisana w adres (Accept: text/html) dostaje stronę; fetch panelu (Accept: */*) dalej JSON.
         if code >= 400 and "text/html" in self.headers.get("Accept", ""):
