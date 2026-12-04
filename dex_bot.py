@@ -2749,12 +2749,26 @@ class Engine:
             log.error(f"[LIVE] TWARDY LIMIT: strata dzienna {self.day_loss:.4f} SOL >= {MAX_DAILY_LOSS_SOL} SOL")
         if "drawdown" in reasons:
             log.error(f"[LIVE] TWARDY LIMIT: drawdown {self.live_peak - self.live_net:.4f} SOL >= {MAX_LIVE_DRAWDOWN_SOL} SOL")
-        if reasons - self.halt_reasons:
+        new_reasons = reasons - self.halt_reasons
+        if new_reasons:
             self._stage_demote("twardy limit: " + ",".join(sorted(reasons)))
+            self._notify_hard_limit(new_reasons)
         self.halt_reasons |= reasons
         self.halted = bool(self.halt_reasons)
         if reasons and HARD_LIMIT_CLOSE_ALL:
             self._close_all_live("hard-limit")
+
+    def _notify_hard_limit(self, new_reasons):
+        """ntfy przy nowo trafionym twardym limicie (dzienny, drawdown, netto)."""
+        day = f"{self.now() // 86400:.0f}"
+        for r in sorted(new_reasons):
+            # "net" ma ten sam klucz co alert ze ścieżki sprzedaży: deduplikacja
+            # w kolejce ntfy nie wyśle go drugi raz tego samego dnia.
+            key = day if r == "net" else f"{day}:{r}"
+            _notify("kill_switch", key, "LIVE: twardy limit",
+                    f"Bot zatrzymany ({r}): netto {self.live_net:+.4f} SOL, "
+                    f"strata dzienna {self.day_loss:.4f} SOL, "
+                    f"drawdown {self.live_peak - self.live_net:.4f} SOL")
 
     def _close_all_live(self, reason):
         """Wymuszone wyjście ze wszystkich otwartych pozycji po trafieniu twardego limitu straty."""
