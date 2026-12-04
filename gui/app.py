@@ -2014,7 +2014,7 @@ class Handler(BaseHTTPRequestHandler):
             # Bez tokenu tylko lokalny Host: blokuje DNS rebinding (obca strona z domeną wskazującą na 127.0.0.1).
             host = (self.headers.get("Host") or "").strip().lower()
             host = host[:host.index("]") + 1] if host.startswith("[") else host.split(":")[0]
-            return not host or host in _ALLOWED_HOSTS
+            return not host or "*" in _ALLOWED_HOSTS or host in _ALLOWED_HOSTS   # "*" = każdy Host (tylko w zaufanej sieci)
         sent = self.headers.get("Authorization", "").strip()
         return any(hmac.compare_digest(sent.encode(), ("Bearer " + t).encode())
                    for t in (GUI_AUTH_TOKEN, SESSION_TOKEN))
