@@ -112,6 +112,14 @@ odrzuceń), Wallets (śledzone portfele), Copy Trading, Security/On-chain
 (wywiad łańcuchowy + inteligencja strategii), Logs, Settings. Wymaga nagłówka
 `X-GUI: 1` dla operacji zapisu. Opcjonalny token autoryzacji: `GUI_AUTH_TOKEN`.
 
+Wykres pozycji (Overview) używa TradingView Lightweight Charts v5.3.0 (Apache-2.0),
+trzymanej w repo w `gui/vendor/` i serwowanej przez panel pod `/vendor/lightweight-charts.js`,
+więc przeglądarka nie łączy się z żadnym CDN. Świece pochodzą z GeckoTerminal (serwer panelu,
+limit 8 zapytań/min), a gdy ten odmawia, z własnych cen bota. Linie TP/SL/trailing liczy
+`gui/app.py:exit_levels` z `dex_bot.ARMS`; otwarta pozycja odświeża ostatnią świecę z cen bota.
+Aktualizacja biblioteki: podmień plik w `gui/vendor/` na `dist/lightweight-charts.standalone.production.js`
+z paczki npm i sprawdź sumę `integrity` z rejestru.
+
 ---
 
 ## 3. Tryby pracy — przeczytaj przed startem
