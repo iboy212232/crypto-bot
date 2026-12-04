@@ -1985,6 +1985,13 @@ class Handler(BaseHTTPRequestHandler):
         return any(hmac.compare_digest(sent.encode(), ("Bearer " + t).encode())
                    for t in (GUI_AUTH_TOKEN, SESSION_TOKEN))
 
+    def _deny(self):
+        if GUI_AUTH_TOKEN:
+            self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+        else:
+            self._json({"ok": False, "msg": "Host niedozwolony: otwórz panel przez localhost albo ustaw "
+                                            "GUI_ALLOWED_HOSTS (lub GUI_AUTH_TOKEN)"}, 403)
+
     def _admin_ok(self):
         """Na razie każdy jest administratorem; to jedyne miejsce, które zaostrzy system użytkowników."""
         ok = True
@@ -1995,14 +2002,14 @@ class Handler(BaseHTTPRequestHandler):
     def _read_small(self, limit=4096):
         """Treść żądania do ``limit`` bajtów; większa = ValueError (nie zostawiamy reszty w gnieździe)."""
         n = int(self.headers.get("Content-Length") or 0)
-        if n > limit:
+        if not 0 <= n <= limit:
             self.close_connection = True
             raise ValueError("za duże żądanie")
         return self.rfile.read(n)
 
     def do_GET(self):
         if not self._auth_ok():
-            self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+            self._deny()
             return
         route = self.path.split("?")[0]
         if route in ("/", "/index.html"):
@@ -2190,7 +2197,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._auth_ok():
-            self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+            self._deny()
             return
         # Custom header = prosty CSRF guard: obca strona nie wyśle go bez preflightu,
         # a my nie odpowiadamy na OPTIONS/CORS.

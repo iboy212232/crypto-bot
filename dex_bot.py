@@ -2557,14 +2557,10 @@ class Engine:
             # Najpewniej zniknęły przez tę sprzedaż: straty 100% nie wolno zmyślać.
             self._sell_needs_review(key, pos, "tokens_gone_after_unresolved_sell")
             return
-        # Jeden zerowy odczyt (RPC w tyle, świeży zakup) to nie dowód straty: sprawdzamy drugi raz.
-        time.sleep(MISSING_RECHECK_SEC)
-        try:
-            if self.executor.token_balance(pos["mint"]) > 0:
-                log.warning(f"[LIVE] {pos['name']}: saldo wróciło po ponownym odczycie, nie księguję straty")
-                return
-        except Exception as e:
-            log.warning(f"[LIVE] {pos['name']}: nie mogę potwierdzić braku tokenów ({e}), próbuję później")
+        # Jeden zerowy odczyt (RPC w tyle, świeży zakup) to nie dowód straty: księgujemy dopiero,
+        # gdy saldo 0 trwa MISSING_RECHECK_SEC (kolejny live_tick), bez blokowania pętli.
+        since = pos.setdefault("missing_since", self.now())
+        if self.now() - since < MISSING_RECHECK_SEC:
             return
         log.error(f"[LIVE] {pos['name']}: tokeny zniknęły z portfela, zamykam jako stratę")
         sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
@@ -2639,6 +2635,7 @@ class Engine:
         if bal <= 0:
             self._live_missing(key, pos)
             return
+        pos.pop("missing_since", None)
         pos["real_qty"] = min(int(pos.get("real_qty") or bal), bal)
         try:
             q = ex.quote(pos["mint"], SOL_MINT, pos["real_qty"])

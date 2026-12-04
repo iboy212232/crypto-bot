@@ -14,7 +14,7 @@ pieniędzy** — gra na papierze, zapisuje wyniki i uczy się na własnych błę
 ## 1. Najkrótsza droga: Docker, 5 minut
 
 Bot działa wyłącznie w Dockerze. Nie potrzebujesz Pythona, portfela, konta ani kluczy API.
-Wymagane: Docker z Compose v2 (`docker compose version`, najlepiej 2.24 lub nowszy).
+Wymagane: Docker z Compose v2 (`docker compose version`, minimum 2.20, najlepiej 2.24 lub nowszy).
 
 ```bash
 git clone <adres-repozytorium> cryptobot   # albo rozpakuj archiwum z Releases
@@ -347,6 +347,7 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `TRADE_RETENTION_DAYS` | `0` | usuwaj zamknięte transakcje (paper i LIVE CSV) starsze niż N dni; `0` = nie usuwaj; kopia `.bak` przed każdym usunięciem |
 | `GUI_PORT` | `8765` | port panelu WWW |
 | `GUI_AUTH_TOKEN` | — | opcjonalny token autoryzacji panelu |
+| `GUI_ALLOWED_HOSTS` | — | bez tokenu: dodatkowe nazwy Host (po przecinku) dopuszczone do panelu; domyślnie tylko localhost |
 | `GUI_REFRESH_MS` | `3000` | odświeżanie panelu (ms) |
 
 Zasada: **najpierw zmieniaj jedną rzecz, potem patrz na raport.** Zmiana

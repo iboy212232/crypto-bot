@@ -19,7 +19,7 @@ services:
       retries: 10
 
   ntfy:
-    image: binwiederhier/ntfy:v2.11.0
+    image: binwiederhier/ntfy:latest
     command: ["serve"]
     restart: unless-stopped
     environment:
