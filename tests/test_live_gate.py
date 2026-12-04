@@ -87,7 +87,7 @@ class NewEntryTests(unittest.TestCase):
     def executor_without_network(self):
         executor = jupiter_exec.Jupiter(None)
         executor.kp = MagicMock()
-        for name in ("order", "_request", "_rpc", "_jito_submit"):
+        for name in ("order", "_request", "_rpc"):
             patcher = patch.object(executor, name, side_effect=AssertionError("network used"))
             patcher.start()
             self.addCleanup(patcher.stop)

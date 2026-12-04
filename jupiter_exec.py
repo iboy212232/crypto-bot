@@ -26,7 +26,6 @@ Używaj OSOBNEGO portfela z małą kwotą. Klucza nie wpisuj w kod.
 # 1. Konfiguracja i zmienne środowiskowe
 # 2. Klasa Jupiter: wyceny, swap, potwierdzenia
 # 3. Odczyt sald i RPC (sol_balance, token_balance, slot)
-# 4. Jito bundles (opcjonalne)
 import os, json, base64, time, random, stat, logging
 import requests
 
@@ -56,20 +55,6 @@ CHECK_TTL = int(os.getenv("JUPITER_CHECK_TTL", "120"))
 HTTP_TIMEOUT = float(os.getenv("JUPITER_TIMEOUT", "15"))
 MAX_RETRIES = int(os.getenv("JUPITER_RETRIES", "3"))
 MAX_POSITIVE_SLIPPAGE_BPS = int(os.getenv("MAX_EXIT_SLIPPAGE_BPS", "1500"))
-# --- Jito bundles (opcjonalne, przyspieszają lądowanie transakcji)
-JITO_ENABLED = os.getenv("JITO_ENABLED", "").lower() in ("1", "true", "yes")
-JITO_TIP_LAMPORTS = int(os.getenv("JITO_TIP_LAMPORTS", "100000"))   # 0.0001 SOL
-JITO_BLOCK_ENGINE = os.getenv("JITO_BLOCK_ENGINE", "https://mainnet.block-engine.jito.wtf").rstrip("/")
-JITO_TIP_ACCOUNTS = [
-    "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyL9Hgv3aY3a",
-    "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
-    "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
-    "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
-    "DfXygSm4jCyNCybVYYK6DwvWqjKee8frNaSfRkPA1JjJ",
-    "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
-    "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
-    "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
-]
 
 
 class JupiterError(RuntimeError):
@@ -293,47 +278,6 @@ class Jupiter:
         sigs[keys.index(me)] = self.kp.sign_message(to_bytes_versioned(msg))
         return VersionedTransaction.populate(msg, sigs)
 
-    # --- Jito bundles
-    def _tip_account(self):
-        return random.choice(JITO_TIP_ACCOUNTS)
-
-    def latest_blockhash(self):
-        r = self._rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
-        return r["value"]["blockhash"]
-
-    def _tip_tx_b64(self, blockhash_str):
-        from solders.pubkey import Pubkey
-        from solders.system_program import transfer, TransferParams
-        from solders.message import MessageV0
-        from solders.transaction import VersionedTransaction
-        from solders.hash import Hash
-        tip_acct = Pubkey.from_string(self._tip_account())
-        ix = transfer(TransferParams(from_pubkey=self.kp.pubkey(),
-                                    to_pubkey=tip_acct, lamports=JITO_TIP_LAMPORTS))
-        bh = Hash.from_string(blockhash_str)
-        msg = MessageV0.try_compile(self.kp.pubkey(), [ix], [], bh)
-        tx = VersionedTransaction(msg, [self.kp])
-        return base64.b64encode(bytes(tx)).decode()
-
-    def _jito_submit(self, txs_b64):
-        url = f"{JITO_BLOCK_ENGINE}/api/v1/bundles"
-        payload = {"jsonrpc": "2.0", "id": 1, "method": "sendBundle",
-                   "params": [txs_b64, {"encoding": "base64"}]}
-        try:
-            r = self.s.post(url, json=payload, timeout=HTTP_TIMEOUT,
-                            headers={"Content-Type": "application/json"})
-        except requests.RequestException as e:
-            raise JupiterError(f"Jito sieć: {type(e).__name__}: {e}")
-        if r.status_code >= 400:
-            raise JupiterError(f"Jito HTTP {r.status_code}: {r.text[:200]}")
-        try:
-            j = r.json()
-        except ValueError:
-            raise JupiterError(f"Jito odpowiedź nie-JSON: {r.text[:200]}")
-        if "error" in j and j["error"]:
-            raise JupiterError(f"Jito bundle error: {j['error']}")
-        return j.get("result")
-
     def _confirm_sig(self, sig, timeout=30):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -379,44 +323,11 @@ class Jupiter:
             raise
         except Exception as e:
             raise JupiterNotSent(str(e)) from e
-        try:
-            swap_sig = str(signed.signatures[0]) if signed.signatures else None
-        except Exception:
-            swap_sig = None
         rid = o.get("requestId")
-
-        jito_attempted = False
-        # --- ścieżka Jito bundle (opcjonalna, szybsze lądowanie) ---
-        router_low = (o.get("_router") or "").lower()
-        if JITO_ENABLED and swap_sig and router_low not in ("jupiterz",):
-            bundle_id = None
-            try:
-                bh = self.latest_blockhash()
-                tip_b64 = self._tip_tx_b64(bh)
-                jito_attempted = True
-                bundle_id = self._jito_submit([signed_b64, tip_b64])
-            except Exception as e:
-                log.warning(f"[JITO] submit nieudany, fallback /execute: {e}")
-            if bundle_id is not None:
-                log.info(f"[JITO] bundle {bundle_id} (sig {swap_sig})")
-                if not self._confirm_sig(swap_sig, timeout=30):
-                    # nie potwierdzono - nie ponawiamy (ryzyko podwójnego wysłania)
-                    raise JupiterError(f"Jito bundle nie potwierdzony w 30s (sig {swap_sig})")
-                quote_out = int(o["_out"])
-                return dict(sig=swap_sig,
-                            in_amount=int(o["_in"]), out_amount=quote_out,
-                            route_in=int(o["_in"]), route_out=int(o["_out"]),
-                            router=o["_router"], fee_bps=o["_fee_bps"], impact_pct=o["_impact"],
-                            via="jito", quote_in_amount=int(o["_in"]),
-                            quote_out_amount=quote_out, execution_actual=False,
-                            execution_ms=round((time.perf_counter() - started) * 1000, 1),
-                            output_delta_pct=None)
 
         # --- ścieżka standardowa /execute ---
         if not rid:
-            # Po nieudanym zgłoszeniu do Jito bundle mógł jednak dotrzeć.
-            error = JupiterError if jito_attempted else JupiterNotSent
-            raise error(f"/order nie zwrócił requestId [{o['_router']}]")
+            raise JupiterNotSent(f"/order nie zwrócił requestId [{o['_router']}]")
         # /execute ma własny bucket limitów i liczy się czas życia kwotingu -
         # nie dodajemy tu throttle, żeby nie postarzać transakcji.
         # retries=1: ponowienie po timeoucie/5xx mogłoby wysłać transakcję drugi raz.

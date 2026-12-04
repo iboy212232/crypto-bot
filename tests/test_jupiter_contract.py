@@ -118,7 +118,6 @@ class SwapContractTests(unittest.TestCase):
             patch.object(self.executor, "order", return_value=order),
             patch.object(jupiter_exec.VersionedTransaction, "from_bytes", return_value=object()),
             patch.object(self.executor, "_sign", return_value=_Signed(signed)),
-            patch.object(jupiter_exec, "JITO_ENABLED", False),
         ]
         for patcher in patches:
             patcher.start()

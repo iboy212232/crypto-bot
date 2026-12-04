@@ -66,7 +66,7 @@ zarządzanie wyjściem: target / stop / trailing / czas / zawalenie płynności
 raport + pamięć (WARN/PATTERN) + skaner z historią odrzuceń + opcjonalna analityka ML
 ```
 
-Dodatkowo: Jito bundles (opcjonalne, przyspieszają lądowanie transakcji), failover RPC
+Dodatkowo: failover RPC
 (Solany), weryfikacja X/Twitter (opcjonalny gate), doradca AI (veto/helper).
 
 Bot **nie jest snajperem**. Nowe pule widzi po `SCAN_SEC` (domyślnie 150 s),
@@ -343,7 +343,6 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `PAPER_ADAPTIVE_MODE` | `true` | automatyczny wybór ramion (tylko PAPER) |
 | `PAPER_ADAPTIVE_ALLOCATION` | `true` | alokacja kapitału między ramionami |
 | `PAPER_ADAPTIVE_WAIT` | `true` | pozwól stanowi WAIT (brak wejść) |
-| `JITO_ENABLED` | `false` | wysyłanie swapów przez Jito (opcjonalne) |
 | `TRADE_RETENTION_DAYS` | `0` | usuwaj zamknięte transakcje (paper i LIVE CSV) starsze niż N dni; `0` = nie usuwaj; kopia `.bak` przed każdym usunięciem |
 | `GUI_PORT` | `8765` | port panelu WWW |
 | `GUI_AUTH_TOKEN` | — | opcjonalny token autoryzacji panelu |
