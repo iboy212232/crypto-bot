@@ -3,7 +3,8 @@ Prosty doradca AI - każdy może wkleić swój endpoint OpenAI-compatible.
 Tylko odpowiada na pytania, nigdy nie dotyka portfela ani transakcji.
 
 Zmienne środowiskowe:
-  AI_MODE            off | veto | review | helper
+  AI_MODE            off | shadow | veto | review | helper
+                     (shadow = tylko zapis werdyktów do AI_VERDICT_FILE, bez wpływu na bota)
   AI_ADVISOR_URL     pełny URL endpointu /chat/completions
                      (np. https://api.openai.com/v1/chat/completions
                       lub https://api.x.ai/v1/chat/completions itp.)
@@ -50,6 +51,7 @@ TIMEOUT = float(os.getenv("AI_TIMEOUT", "20"))
 FAIL_MODE = os.getenv("AI_FAIL_MODE", "open").strip().lower()
 VERDICT_TTL = float(os.getenv("AI_VERDICT_TTL", "600"))
 MAX_INPUT = int(os.getenv("AI_MAX_INPUT_CHARS", "6000"))
+VERDICT_FILE = os.getenv("AI_VERDICT_FILE", "ai_verdicts.jsonl")
 
 SYSTEM = (
     "Jesteś analitykiem ryzyka na Solanie. Oceniasz, czy bot powinien kupić świeży memecoin. "
@@ -166,19 +168,36 @@ def _context(p):
     }
 
 
+def _log_verdict(mint, verdict, latency, error=None):
+    """Dopisuje werdykt do pliku, żeby po fakcie porównać go z wynikiem papieru. Nie rzuca."""
+    # shortcut: JSONL jak dex_shadow.jsonl, gdy test wypadnie dobrze przenieść do DB
+    try:
+        row = dict(ts=time.time(), mint=mint, model=MODEL, mode=MODE,
+                   latency_s=round(latency, 2), verdict=verdict, error=error)
+        with _lock, open(VERDICT_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log.warning(f"[AI] nie zapisałem werdyktu {mint}: {e}")
+
+
 def _veto_call(mint, ctx):
+    t0 = time.time()
     try:
         txt = _post([{"role": "system", "content": SYSTEM},
                      {"role": "user", "content": "<dane>" + json.dumps(ctx, ensure_ascii=False) + "</dane>"}])
-        return _parse(txt)
+        verdict = _parse(txt)
+        _log_verdict(mint, verdict, time.time() - t0)
+        return verdict
     except Exception as e:
         log.warning(f"[AI] brak werdyktu dla {mint}: {e}")
+        _log_verdict(mint, None, time.time() - t0, error=str(e)[:200])
         return None
 
 
 def schedule(p):
     """Startuje analizę w tle (raz na mint). Nie blokuje pętli bota."""
-    if not enabled() or MODE != "veto" or not p.get("mint"):
+    # shadow: analiza i zapis werdyktu, ale allow()/confidence() nadal nie wpływają na bota
+    if not enabled() or MODE not in ("veto", "shadow") or not p.get("mint"):
         return
     mint = p["mint"]
     now = time.time()

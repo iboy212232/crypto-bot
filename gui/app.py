@@ -1868,7 +1868,7 @@ def save_setup(data):
 
     # --- Doradca AI ---
     ai_mode = str(data.get("ai_mode") or "off").strip().lower()
-    if ai_mode not in ("off", "veto", "helper"):
+    if ai_mode not in ("off", "shadow", "veto", "helper"):
         ai_mode = "off"
     values["AI_MODE"] = ai_mode
 

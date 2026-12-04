@@ -20,7 +20,7 @@ SCHEMA = {
     "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True),
     "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True),
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True),
-    "AI_MODE": dict(type=str, choices=("off", "veto", "helper"), restart=True),
+    "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True),
     # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera
     # (NTFY_TOKEN, NTFY_URL) są tylko w środowisku: zmieniony z panelu adres wysłałby token obcemu hostowi.
     "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False),
