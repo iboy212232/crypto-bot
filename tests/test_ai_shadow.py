@@ -17,12 +17,14 @@ class AiShadowTest(unittest.TestCase):
             patch.object(ai_advisor, "KEY", "k"),
             patch.object(ai_advisor, "MODEL", "m"),
             patch.object(ai_advisor, "VERDICT_FILE", self.path),
+            patch.object(ai_advisor, "ASK_FILE", self.path + ".asks"),
         ]
         for p in self.patches:
             p.start()
         ai_advisor._verdicts.clear()
         ai_advisor._pending.clear()
         ai_advisor._asked.clear()
+        ai_advisor._counted.clear()
 
     def tearDown(self):
         for p in self.patches:
@@ -61,6 +63,15 @@ class AiShadowTest(unittest.TestCase):
                 ai_advisor._pending.clear()   # nawet gdy poprzednie zapytanie już się skończyło
                 ai_advisor.schedule({"mint": "M5"})
         self.assertEqual(ex.return_value.submit.call_count, 1)
+
+    def test_counter_works_without_api_and_dedupes(self):
+        with patch.object(ai_advisor, "MODE", "off"), patch.object(ai_advisor, "KEY", ""):
+            for _ in range(3):
+                ai_advisor.note_ask({"mint": "M6", "name": "t", "liq": 1, "age": 2}, "entry", "momentum_fast")
+            ai_advisor.note_ask({"mint": "M6"}, "safe")
+        with open(self.path + ".asks", encoding="utf-8") as f:
+            rows = [json.loads(l) for l in f]
+        self.assertEqual([(r["stage"], r["mint"]) for r in rows], [("entry", "M6"), ("safe", "M6")])
 
     def test_empty_content_is_a_clear_error(self):
         class R:

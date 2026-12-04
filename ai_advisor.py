@@ -171,6 +171,30 @@ def _context(p):
     }
 
 
+ASK_FILE = os.getenv("AI_ASK_FILE") or os.path.join(
+    os.path.dirname(os.getenv("DEX_STATE_FILE", "")), "ai_asks.jsonl")
+_counted = {}   # (stage, mint) -> ts
+
+
+def note_ask(p, stage, arm=None):
+    """Licznik: ile razy bot MÓGŁBY zapytać AI (raz na mint i etap na 6 h). Bez API, działa też przy AI_MODE=off.
+    stage: "safe" = kandydat po filtrze bezpieczeństwa (stary punkt), "entry" = ramię chce wejść (nowy punkt)."""
+    try:
+        mint, now = p.get("mint"), time.time()
+        if not mint:
+            return
+        with _lock:
+            if now - _counted.get((stage, mint), 0) < 6 * 3600:
+                return
+            _counted[(stage, mint)] = now
+            row = dict(ts=now, stage=stage, mint=mint, name=p.get("name"), arm=arm,
+                       liq=p.get("liq"), age=p.get("age"))
+            with open(ASK_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + chr(10))
+    except Exception as e:
+        log.warning(f"[AI] licznik: {e}")
+
+
 def _log_verdict(mint, verdict, latency, error=None):
     """Dopisuje werdykt do pliku, żeby po fakcie porównać go z wynikiem papieru. Nie rzuca."""
     # shortcut: JSONL jak dex_shadow.jsonl, gdy test wypadnie dobrze przenieść do DB
