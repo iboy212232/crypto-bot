@@ -54,6 +54,14 @@ class AiShadowTest(unittest.TestCase):
             ai_advisor.schedule({"mint": "M3"})
         self.assertTrue(ex.return_value.submit.called)
 
+    def test_empty_content_is_a_clear_error(self):
+        class R:
+            def raise_for_status(self): pass
+            def json(self): return {"choices": [{"message": {"content": None}}]}
+        with patch.object(ai_advisor.requests, "post", return_value=R()):
+            with self.assertRaises(ValueError):
+                ai_advisor._post([{"role": "user", "content": "x"}])
+
     def test_schedule_with_real_executor_does_not_deadlock(self):
         # regresja: schedule() trzymało _lock i wołało _get_executor(), które bierze ten sam _lock
         import threading

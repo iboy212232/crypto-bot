@@ -113,7 +113,10 @@ def _post(messages, max_tokens=300):
     body = {"model": MODEL, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
     r = requests.post(URL, headers=headers, json=body, timeout=TIMEOUT)
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"]
+    text = r.json()["choices"][0]["message"].get("content")
+    if not text:   # modele "myślące" potrafią zużyć cały limit tokenów na rozumowanie
+        raise ValueError("pusta odpowiedź modelu (limit tokenów?)")
+    return text
 
 
 def ask(question, system=None, max_tokens=500):
@@ -183,7 +186,8 @@ def _veto_call(mint, ctx):
     t0 = time.time()
     try:
         txt = _post([{"role": "system", "content": SYSTEM},
-                     {"role": "user", "content": "<dane>" + json.dumps(ctx, ensure_ascii=False) + "</dane>"}])
+                     {"role": "user", "content": "<dane>" + json.dumps(ctx, ensure_ascii=False) + "</dane>"}],
+                    max_tokens=1000)
         verdict = _parse(txt)
         _log_verdict(mint, verdict, time.time() - t0)
         return verdict
