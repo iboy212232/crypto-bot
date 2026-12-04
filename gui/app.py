@@ -401,6 +401,39 @@ def _settings_readable():
         return False
 
 
+def admin_settings_view():
+    """Ustawienia dla panelu: schemat, zapisane nadpisanie i wartość, której bot użyje.
+
+    ``source``: "panel" (nadpisanie z panelu), "env" (.env/compose) albo "default" (domyślna bota).
+    Klucze ze SCHEMA nie są sekretami, więc wartości można pokazać wprost.
+    """
+    out = settings_admin.get_all() if _settings_readable() else {
+        k: settings_admin.spec_info(k) for k in settings_admin.SCHEMA}
+    env = SETUP.read_env(ENV_FILE)
+    for key, info in out.items():
+        stored, from_env = info.get("value"), env.get(key) or os.getenv(key)
+        info["env_value"] = from_env or ""      # co wróci po „Przywróć” (usunięciu nadpisania)
+        if stored not in (None, ""):
+            info.update(effective=stored, source="panel")
+        elif from_env not in (None, ""):
+            info.update(effective=from_env, source="env")
+        else:
+            info.update(effective=info.get("default", ""), source="default")
+    return out
+
+
+def admin_settings_clear(keys, actor="owner"):
+    """Usuwa nadpisania z panelu (znów obowiązuje .env/domyślne). Zwraca klucze wymagające restartu."""
+    if not isinstance(keys, list) or not keys:
+        raise settings_admin.SettingsError("brak ustawień do przywrócenia")
+    unknown = [k for k in keys if k not in settings_admin.SCHEMA]
+    if unknown:
+        raise settings_admin.SettingsError(f"{', '.join(map(str, unknown))}: nieznane ustawienie")
+    for key in keys:
+        settings_admin.clear(key, actor)
+    return [k for k in keys if settings_admin.SCHEMA[k]["restart"]]
+
+
 def config_get(key, default=""):
     """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
     if key in settings_admin.SCHEMA:
@@ -2202,7 +2235,7 @@ class Handler(BaseHTTPRequestHandler):
                                             interval=(qs.get("interval") or [None])[0]))
         elif route == "/api/admin/settings":
             if self._admin_ok():
-                self._json({"ok": True, "settings": settings_admin.get_all()})
+                self._json({"ok": True, "settings": admin_settings_view()})
         elif route == "/api/admin/backups":
             if self._admin_ok():
                 from settings_admin import maintenance
@@ -2297,8 +2330,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                restart = settings_admin.update(
-                    payload.get("changes") if isinstance(payload, dict) else None, "owner")
+                if not isinstance(payload, dict):
+                    payload = {}
+                if "clear" in payload:          # "Przywróć": usuń nadpisanie, wraca .env/domyślne
+                    restart = admin_settings_clear(payload.get("clear"))
+                else:
+                    restart = settings_admin.update(payload.get("changes"), "owner")
             except (ValueError, UnicodeDecodeError) as e:   # w tym SettingsError
                 self._json({"ok": False, "msg": str(e)}, 400)
                 return
