@@ -51,7 +51,9 @@ TIMEOUT = float(os.getenv("AI_TIMEOUT", "20"))
 FAIL_MODE = os.getenv("AI_FAIL_MODE", "open").strip().lower()
 VERDICT_TTL = float(os.getenv("AI_VERDICT_TTL", "600"))
 MAX_INPUT = int(os.getenv("AI_MAX_INPUT_CHARS", "6000"))
-VERDICT_FILE = os.getenv("AI_VERDICT_FILE", "ai_verdicts.jsonl")
+# Domyślnie obok pliku stanu (w kontenerze /app/data, wolumen), żeby przeżył odtworzenie kontenera.
+VERDICT_FILE = os.getenv("AI_VERDICT_FILE") or os.path.join(
+    os.path.dirname(os.getenv("DEX_STATE_FILE", "")), "ai_verdicts.jsonl")
 
 SYSTEM = (
     "Jesteś analitykiem ryzyka na Solanie. Oceniasz, czy bot powinien kupić świeży memecoin. "

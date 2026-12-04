@@ -80,8 +80,9 @@ def verdict_text(s):
 
 
 def main(argv):
-    path = argv[1] if len(argv) > 1 else os.getenv("AI_VERDICT_FILE", "ai_verdicts.jsonl")
+    from ai_advisor import VERDICT_FILE
     from ml.ml_base.ledger_schema import default_ledger_path
+    path = argv[1] if len(argv) > 1 else VERDICT_FILE
     db = default_ledger_path()
     if not Path(db).exists():
         print(f"Brak ledgera {db}. Uruchom raport tam, gdzie działa bot (albo ustaw DEX_LEDGER_DB).")
