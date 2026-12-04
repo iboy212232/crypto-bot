@@ -35,11 +35,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+import envfile
+envfile.load()
 
 log = logging.getLogger("ai")
 

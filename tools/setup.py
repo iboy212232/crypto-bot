@@ -42,7 +42,9 @@ except ImportError:
     requests = None
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENV = os.path.join(ROOT, ".env")
+sys.path.insert(0, ROOT)
+import envfile
+ENV = envfile.env_path()   # na wolumenie danych w kontenerze
 EXAMPLE = os.path.join(ROOT, ".env.example")
 PUBLIC_RPC = "https://api.mainnet-beta.solana.com"
 

@@ -41,11 +41,9 @@ from urllib.parse import urlparse, parse_qs, unquote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import envfile
+envfile.load()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
 if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy `python gui/app.py`
@@ -56,7 +54,7 @@ import settings_admin
 import paper_wallet
 import price_trail
 import shadow
-ENV_FILE = os.path.join(ROOT, ".env")
+ENV_FILE = envfile.env_path()
 
 try:
     import paper_trades

@@ -51,11 +51,8 @@ from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
     ExecutionResult, default_ledger_path, initialize_ledger, new_position_id)
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+import envfile
+envfile.load()
 
 try:
     import settings_admin
