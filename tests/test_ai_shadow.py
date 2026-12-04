@@ -54,6 +54,22 @@ class AiShadowTest(unittest.TestCase):
             ai_advisor.schedule({"mint": "M3"})
         self.assertTrue(ex.return_value.submit.called)
 
+    def test_schedule_with_real_executor_does_not_deadlock(self):
+        # regresja: schedule() trzymało _lock i wołało _get_executor(), które bierze ten sam _lock
+        import threading
+        reply = '{"action":"allow","confidence":0.5,"reasons":[]}'
+        old, ai_advisor._executor = ai_advisor._executor, None
+        try:
+            with patch.object(ai_advisor, "_post", return_value=reply):
+                t = threading.Thread(target=ai_advisor.schedule, args=({"mint": "M4"},), daemon=True)
+                t.start()
+                t.join(5)
+                self.assertFalse(t.is_alive(), "schedule() zawiesiło się")
+                ai_advisor._executor.shutdown(wait=True)
+        finally:
+            ai_advisor._executor = old
+        self.assertEqual(self._rows()[0]["mint"], "M4")
+
 
 if __name__ == "__main__":
     unittest.main()
