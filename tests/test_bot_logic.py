@@ -333,6 +333,46 @@ class HaltLifecycleTests(unittest.TestCase):
         self.assertTrue(loaded.halted)
         self.assertEqual(loaded.halt_reasons, {"net"})
 
+    def _enforce_today(self, engine):
+        engine.day = dt.date.today()
+        engine.halted = False
+        with (
+            patch.multiple(dex_bot, **self.LIMITS),
+            patch.object(engine, "_close_all_live"),
+            patch.object(engine, "_stage_demote"),
+            patch.object(dex_bot, "_notify") as notify,
+        ):
+            engine._enforce_limits()
+        return notify
+
+    def test_new_daily_and_drawdown_halts_send_kill_switch_alerts(self):
+        engine = self._engine()
+        engine.day_loss = 0.10
+        engine.live_peak = 0.05
+        engine.live_net = -0.05
+        notify = self._enforce_today(engine)
+        events = [c.args[0] for c in notify.call_args_list]
+        keys = [c.args[1] for c in notify.call_args_list]
+        self.assertEqual(events, ["kill_switch", "kill_switch"])
+        self.assertEqual(len(set(keys)), 2)
+        self.assertTrue(keys[0].endswith(":daily"))
+        self.assertTrue(keys[1].endswith(":drawdown"))
+
+    def test_net_halt_alert_shares_key_with_sell_path(self):
+        engine = self._engine()
+        engine.live_net = -0.15
+        engine.live_peak = -0.15
+        notify = self._enforce_today(engine)
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.args[1], f"{engine.now() // 86400:.0f}")
+
+    def test_already_latched_halt_does_not_alert_again(self):
+        engine = self._engine()
+        engine.halt_reasons = {"daily"}
+        engine.day_loss = 0.10
+        notify = self._enforce_today(engine)
+        notify.assert_not_called()
+
 
 class HaltedLiveTickTests(unittest.TestCase):
     def test_halted_bot_still_manages_real_positions(self):
