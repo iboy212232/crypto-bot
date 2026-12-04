@@ -30,7 +30,7 @@ Zmienne środowiskowe:
 # - review_async
 
 
-import os, json, time, logging, threading
+import os, json, time, logging, threading, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -158,10 +158,15 @@ def _parse(txt):
     return dict(action=action, confidence=conf, reasons=reasons)
 
 
+def _clean_name(name):
+    """Nazwa tokena to tekst od obcego autora: bez znaków sterujących i niewidocznych (np. odwracanie kierunku U+202E)."""
+    return "".join(c for c in str(name or "") if unicodedata.category(c) not in ("Cc", "Cf"))[:40]
+
+
 def _context(p):
     """Tylko metryki rynku. Żadnych kluczy, adresów portfela ani sald."""
     return {
-        "name": p.get("name"), "mint": p.get("mint"),
+        "name": _clean_name(p.get("name")), "mint": p.get("mint"),
         "pool_age_min": round(p.get("age", 0), 1),
         "liquidity_usd": round(p.get("liq", 0), 0),
         "price_usd": p.get("price"),

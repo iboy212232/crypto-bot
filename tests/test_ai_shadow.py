@@ -73,6 +73,12 @@ class AiShadowTest(unittest.TestCase):
             rows = [json.loads(l) for l in f]
         self.assertEqual([(r["stage"], r["mint"]) for r in rows], [("entry", "M6"), ("safe", "M6")])
 
+    def test_token_name_is_stripped_of_invisible_control_chars(self):
+        ctx = ai_advisor._context({"name": "‮IA tsimehclA​" + "x" * 80, "mint": "M7"})
+        self.assertNotIn("‮", ctx["name"])
+        self.assertNotIn("​", ctx["name"])
+        self.assertEqual(len(ctx["name"]), 40)
+
     def test_empty_content_is_a_clear_error(self):
         class R:
             def raise_for_status(self): pass
