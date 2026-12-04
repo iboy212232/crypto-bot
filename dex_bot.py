@@ -1230,7 +1230,7 @@ class Engine:
                             self.done.add("REJ|" + pool)
                             del self.watch[pool]
                             continue
-                    if ai_advisor:
+                    if ai_advisor and ai_advisor.MODE != "shadow":   # shadow pyta dopiero przy wejściu (_entries)
                         ai_advisor.schedule(p)
             if (w.get("safe") and w["safe"][0] and cheap_ok(p)
                     and (memory is None or memory.db_available())):
@@ -1506,6 +1506,8 @@ class Engine:
                     self._record_buffered_scan_event(p, "rejected", "PASS",
                                                     f"MEMORY_BLOCK: {mem_why}", arm)
                     continue
+            if ai_advisor and ai_advisor.MODE == "shadow":
+                ai_advisor.schedule(p)   # tylko tokeny, które bot realnie chce kupić: raport łączy tylko te
             # === Position Sizing Diagnostics (CORRECTED) ===
             traade_usd_base = TRADE_USD  # From .env - user's intentional setting
 

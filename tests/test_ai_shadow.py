@@ -22,6 +22,7 @@ class AiShadowTest(unittest.TestCase):
             p.start()
         ai_advisor._verdicts.clear()
         ai_advisor._pending.clear()
+        ai_advisor._asked.clear()
 
     def tearDown(self):
         for p in self.patches:
@@ -53,6 +54,13 @@ class AiShadowTest(unittest.TestCase):
         with patch.object(ai_advisor, "_get_executor") as ex:
             ai_advisor.schedule({"mint": "M3"})
         self.assertTrue(ex.return_value.submit.called)
+
+    def test_shadow_asks_once_per_mint(self):
+        with patch.object(ai_advisor, "_get_executor") as ex:
+            for _ in range(3):
+                ai_advisor._pending.clear()   # nawet gdy poprzednie zapytanie już się skończyło
+                ai_advisor.schedule({"mint": "M5"})
+        self.assertEqual(ex.return_value.submit.call_count, 1)
 
     def test_empty_content_is_a_clear_error(self):
         class R:
