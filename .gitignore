@@ -36,3 +36,5 @@ graphify-out/
 
 # systemowe
 .DS_Store
+ai_verdicts.jsonl
+ai_asks.jsonl
