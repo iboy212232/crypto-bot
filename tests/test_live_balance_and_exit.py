@@ -56,7 +56,7 @@ class StartupTests(LiveTestCase):
             with self.subTest(executor=executor):
                 engine = self.run_main(executor)
                 engine.reconcile.assert_called_once()
-                engine.live_tick.assert_called_once()
+                engine.pulse.assert_called_once()
 
     def test_main_still_requires_explicit_consent(self):
         with patch.object(jupiter_exec, "load_keypair"), \

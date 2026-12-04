@@ -900,6 +900,7 @@ class Engine:
         self.recovery_required = False
         self.halt_reasons = set()
         self._sol_cache = None
+        self._next_live = 0.0
         # Kupna LIVE o nieustalonym wyniku. To NIE są pozycje: nie są wyceniane ani
         # sprzedawane, blokują nowe wejścia LIVE do ręcznego rozstrzygnięcia.
         self.live_review = {}
@@ -1129,7 +1130,9 @@ class Engine:
         start = self.now()
         events = []
         self._scan_events_buffer = events
+        self.pulse()
         snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
+        self.pulse()
         if not snaps:
             log.debug("Brak snapshotów z multi; pomijam tick")
             self._record_scan_cycle_safe({
@@ -1151,8 +1154,10 @@ class Engine:
                 if w.get("safe") is None and w["p"].get("mint") and cheap_ok(w["p"])]
         if pend:
             src.prefetch(pend)
+            self.pulse()
         pos_before_keys = set(self.pos)
         for pool, w in list(self.watch.items()):
+            self.pulse()                    # src.safe / x_verify poniżej bywają wolne
             p = snaps.get(pool)
             if not p:
                 for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
@@ -2669,6 +2674,14 @@ class Engine:
             return      # brak sprzedaży; ponowienie tylko, gdy jest bezpieczne (_live_sell)
         self._close_position(key, pos, w.get("p"), reason, held)
 
+    def pulse(self):
+        """Wywołaj prawdziwe wyjścia, jeśli minął LIVE_TICK_SEC. Wołane z głównej pętli i z
+        bezpiecznych punktów długiego ticku, żeby stop-loss nie czekał na wolne API."""
+        t = time.time()
+        if t >= self._next_live:
+            self._next_live = t + LIVE_TICK_SEC
+            self.live_tick()
+
     def live_tick(self):
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
         if LIVE_MODE != "live" or not self.executor:
@@ -3063,7 +3076,7 @@ def main():
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_scan = next_tick = next_report = next_live = next_copy = next_adaptive = 0.0
+    next_scan = next_tick = next_report = next_copy = next_adaptive = 0.0
     next_retention = 0.0
     while True:
         try:
@@ -3077,9 +3090,7 @@ def main():
             if t >= next_tick:                  # wejścia + papierowe wyjścia
                 eng.tick(src)
                 next_tick = t + TICK_SEC
-            if t >= next_live:                  # prawdziwe wyjścia na wycenach Jupitera
-                eng.live_tick()
-                next_live = t + LIVE_TICK_SEC
+            eng.pulse()                         # prawdziwe wyjścia na wycenach Jupitera
             if t >= next_copy:                  # sygnały kopiowania z obserwowanych portfeli
                 eng.copy_tick()
                 next_copy = t + COPY_TICK_SEC
