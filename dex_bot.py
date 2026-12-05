@@ -109,6 +109,10 @@ PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() i
 PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
+PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
+PAPER_TAKE_PROFIT_PCT = float(os.getenv("PAPER_TAKE_PROFIT_PCT", "0"))
+if not 0 <= PAPER_TAKE_PROFIT_PCT < float("inf"):
+    raise SystemExit("PAPER_TAKE_PROFIT_PCT musi być skończonym procentem >= 0")
 X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
 
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
@@ -1075,6 +1079,7 @@ class Engine:
                 position_id=pos["position_id"], mode="PAPER", arm=pos["arm"], mint=pos["mint"],
                 entry_ts=float(pos["t0"]), pool=pos.get("pool"), name=pos.get("name"),
                 entry_price=pos.get("entry"), qty=pos.get("qty"), size_usd=pos.get("usd"),
+                params={"tp": pos["paper_tp"], "ref": pos["ref"]} if "paper_tp" in pos else None,
                 decision_id=pos.get("decision_id"),
                 link_confidence="exact" if pos.get("decision_id") else "none"))
             return True
@@ -1498,6 +1503,10 @@ class Engine:
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
+        if (LIVE_MODE == "quote" and PAPER_MIN_LIQUIDITY_USD > 0
+                and p["liq"] < PAPER_MIN_LIQUIDITY_USD):
+            self._record_buffered_scan_event(p, "rejected", "PASS", "PAPER_MIN_LIQUIDITY")
+            return
         # Jedna pula dostaje tylko jedną turę wejść. Po otwarciu pierwszego
         # ramienia kolejne skany jej nie dokładają; w tej samej turze może
         # otworzyć się kilka pasujących ramion (np. oba momentum).
@@ -1640,6 +1649,8 @@ class Engine:
             if live_decision:
                 self._live_entry(key, p, position)
                 continue
+            if LIVE_MODE == "quote" and PAPER_TAKE_PROFIT_PCT > 0:
+                position["paper_tp"] = PAPER_TAKE_PROFIT_PCT / 100
             self.pos[key] = position
             self.done.add(key)
             self._record_ml_decision(self.pos[key], p)
@@ -1921,7 +1932,7 @@ class Engine:
                                 confidence=None,
                                 reasons=["entry_signal"],
                                 entry_levels={"price": pos.get("entry"), "ref": pos.get("ref")},
-                                exit_levels={"tp": ARMS[pos["arm"]].get("tp"),
+                                exit_levels={"tp": pos.get("paper_tp", ARMS[pos["arm"]]["tp"]),
                                              "sl": ARMS[pos["arm"]].get("sl"),
                                              "trail": ARMS[pos["arm"]].get("trail")},
                                 recommended_risk=pos.get("risk"),
@@ -1962,20 +1973,22 @@ class Engine:
         del trail[:-600]
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60
+        arm = ARMS[pos["arm"]]
+        target = pos["ref"] * (1 + pos.get("paper_tp", arm["tp"]))
         reason = None
         # najpierw limit czasu - przeterminowana pozycja zamyka się jako "czas",
         # a nie jako sztuczny liq-collapse po nieświeżej cenie
-        if held >= ARMS[pos["arm"]]["max_min"]:
+        if held >= arm["max_min"]:
             reason = "czas"
         elif p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
             reason = "liq-collapse"
-        elif price <= pos["ref"] * (1 - ARMS[pos["arm"]]["sl"]):
+        elif price <= pos["ref"] * (1 - arm["sl"]):
             reason = "stop"
-        elif (pos["peak"] >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"])
-              and price <= pos["peak"] * (1 - ARMS[pos["arm"]]["trail"])):
+        elif (pos["peak"] >= target
+              and price <= pos["peak"] * (1 - arm["trail"])):
             # trailing stop may fire even while price is still above the TP level
             reason = "trailing"
-        elif price >= pos["ref"] * (1 + ARMS[pos["arm"]]["tp"]):
+        elif price >= target:
             # TP means an actual exit once observed, not just permission to trail.
             reason = "target"
         if reason:

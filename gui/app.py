@@ -615,7 +615,7 @@ def _arm_params(arm):
     return _ARM_PARAMS.get(arm) or {}
 
 
-def exit_levels(arm, ref, peak=None):
+def exit_levels(arm, ref, peak=None, *, take_profit=None):
     """Ceny wyjścia papierowej pozycji, liczone jak w dex_bot.Engine._manage.
 
     TP i SL są względem ``ref`` (cena bez poślizgu); trailing stop działa dopiero,
@@ -625,7 +625,7 @@ def exit_levels(arm, ref, peak=None):
     if not params or ref <= 0:
         return None
     try:
-        tp = ref * (1 + float(params["tp"]))
+        tp = ref * (1 + float(params["tp"] if take_profit is None else take_profit))
         sl = ref * (1 - float(params["sl"]))
     except (KeyError, TypeError, ValueError):
         return None
@@ -735,7 +735,8 @@ def snapshot(include_copy=True):
             entry_ts=num(p.get("t0")) or None,
             # LIVE liczy wyjścia w SOL (live_tick), więc linie TP/SL tylko dla papieru.
             levels=None if p.get("real") else exit_levels(
-                p.get("arm") or key.rsplit("|", 1)[-1], p.get("ref") or entry, p.get("peak")),
+                p.get("arm") or key.rsplit("|", 1)[-1], p.get("ref") or entry, p.get("peak"),
+                take_profit=p.get("paper_tp")),
             candles=trail_candles(p.get("trail")),
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
@@ -1656,6 +1657,9 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         "hold_min": hold_min,
     }
 
+    params = r.get("params") or {}
+    ref = _num(params.get("ref")) or entry_price
+    levels = exit_levels(arm, ref, take_profit=params.get("tp")) if ref else None
     return {
         "available": True,
         "mode": mode,
@@ -1666,8 +1670,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         "interval": timeframe,
         "entry_marker": {"price": entry_price, "ts": entry_ts},
         "exit_marker": {"price": exit_price, "ts": exit_ts, "reason": reason},
-        # CSV nie ma ceny ref (bez poślizgu), więc poziomy od entry_price są przybliżone.
-        "levels": dict(exit_levels(arm, entry_price) or {}, approx=True) if entry_price else None,
+        "levels": dict(levels, approx=not bool(params.get("ref"))) if levels else None,
         "details": trade,
     }
 

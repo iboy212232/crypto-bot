@@ -11,6 +11,21 @@ class EntrySlippageTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_quote_liquidity_floor_defers_entry_until_pool_is_liquid(self):
+        engine = dex_bot.Engine(persist=False)
+        with (
+            patch("dex_bot.LIVE_MODE", "quote"),
+            patch("dex_bot.PAPER_MIN_LIQUIDITY_USD", 10_000),
+            patch.object(engine, "_record_buffered_scan_event") as record,
+            patch.object(engine, "_adaptive_allowed_arms", return_value=set()) as arms,
+        ):
+            engine._entries("pool", {"liq": 9_999})
+            arms.assert_not_called()
+            self.assertEqual(list(engine.done), [])
+            record.assert_called_once()
+            engine._entries("pool", {"liq": 10_000})
+            arms.assert_called_once()
+
     def test_shrinks_entry_in_thin_pool_to_fit_slippage_limit(self):
         engine = dex_bot.Engine(persist=False)
         pool = {
@@ -61,6 +76,8 @@ class EntrySlippageTests(unittest.TestCase):
         }
 
         with (
+            patch("dex_bot.LIVE_MODE", "quote"),
+            patch("dex_bot.PAPER_TAKE_PROFIT_PCT", 25),
             patch("dex_bot.entry_signal", side_effect=lambda _c, _p: _c["kind"] == "momentum"),
             patch.object(engine, "_risk_mult", return_value=1.0),
             patch("dex_bot.TRADE_USD", 100.0),
@@ -75,6 +92,7 @@ class EntrySlippageTests(unittest.TestCase):
             {pos["arm"] for pos in engine.pos.values()},
             {"momentum_fast", "momentum_slow"},
         )
+        self.assertTrue(all(pos["paper_tp"] == 0.25 for pos in engine.pos.values()))
 
     def test_pool_live_exposure_cap_blocks_live_order(self):
         executor = MagicMock()

@@ -115,11 +115,40 @@ def _usable_features(frame):
     return [c for c in FEATURE_COLUMNS if frame[c].notna().any()]
 
 
-def train(db_path=DEFAULT_DB, output_dir=None):
+def positive_prediction_holdout(test_frame, prediction):
+    """Matched holdout score on already executed PAPER trades at equal stake."""
+    import numpy as np
+
+    target = test_frame["target"].to_numpy(dtype=float)
+    selected = np.asarray(prediction) > 0
+    count = int(selected.sum())
+    selected_mints = int(test_frame.loc[selected, "mint"].nunique())
+    baseline = float(target.mean())
+    # Skipped opportunities contribute zero, so a filter cannot hide low coverage.
+    filtered = float(target[selected].sum() / len(target))
+    coverage = count / len(target)
+    random_at_same_coverage = baseline * coverage
+    return {
+        "selected_rows": count,
+        "selected_mints": selected_mints,
+        "coverage": coverage,
+        "baseline_pct_per_opportunity": baseline,
+        "random_at_same_coverage_pct_per_opportunity": random_at_same_coverage,
+        "delta_vs_same_coverage_pct_per_opportunity": filtered - random_at_same_coverage,
+        "filtered_pct_per_opportunity": filtered,
+        "delta_pct_per_opportunity": filtered - baseline,
+        "selected_mean_net_pct": float(target[selected].mean()) if count else None,
+        "sufficient_sample": count >= MIN_TEST_ROWS and selected_mints >= MIN_TEST_MINTS,
+    }
+
+
+def train(db_path=DEFAULT_DB, output_dir=None, *, since_ts=None):
     """Fit a research candidate only when data gates and baseline beat pass."""
     import numpy as np
 
     frame = load_frame(db_path)
+    if since_ts is not None:
+        frame = frame[frame["ts"] >= since_ts]
     mint_count = int(frame["mint"].nunique())
     if len(frame) < MIN_ROWS or mint_count < MIN_MINTS:
         raise ValueError(
@@ -138,8 +167,8 @@ def train(db_path=DEFAULT_DB, output_dir=None):
 
     features = _usable_features(train_frame)
     model = _fit_candidate(train_frame, features)
-    mae = float(mean_absolute_error(
-        test_frame["target"].astype(float), model.predict(test_frame[features + CATEGORICAL_COLUMNS])))
+    prediction = model.predict(test_frame[features + CATEGORICAL_COLUMNS])
+    mae = float(mean_absolute_error(test_frame["target"].astype(float), prediction))
     baseline = float(mean_absolute_error(
         test_frame["target"].astype(float),
         np.repeat(train_frame["target"].median(), len(test_frame))))
@@ -168,6 +197,8 @@ def train(db_path=DEFAULT_DB, output_dir=None):
         "features_used": features, "features_dropped_empty": [
             c for c in FEATURE_COLUMNS if c not in features],
         "mae": mae, "baseline_mae": baseline,
+        "since_ts": since_ts,
+        "positive_prediction_holdout": positive_prediction_holdout(test_frame, prediction),
         "cv_folds": len(gains), "cv_folds_won": folds_won, "cv_mean_gain": cv_mean_gain,
         "candidate_only": True, "auto_deploy": False,
     }
@@ -196,8 +227,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--output")
+    parser.add_argument("--since-ts", type=float, help="Earliest decision as a Unix timestamp")
     args = parser.parse_args()
-    train(args.db, args.output)
+    train(args.db, args.output, since_ts=args.since_ts)
 
 def train_classifier(db_path=DEFAULT_DB, output_dir=None):
     """Train a research-only classifier for P(net_return > 0), gated by data."""

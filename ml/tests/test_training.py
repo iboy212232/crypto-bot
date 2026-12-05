@@ -118,5 +118,19 @@ class TrainingTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
+class PredictionPolicyTests(unittest.TestCase):
+    def test_skipped_losses_still_count_as_opportunities(self):
+        import pandas as pd
+        from ml.ml_base.train import positive_prediction_holdout
+
+        test_frame = pd.DataFrame({"mint": ["a", "b", "c"], "target": [9, -6, 3]})
+        score = positive_prediction_holdout(test_frame, [1, -1, 0])
+        self.assertEqual(score["selected_rows"], 1)
+        self.assertEqual(score["baseline_pct_per_opportunity"], 2)
+        self.assertEqual(score["filtered_pct_per_opportunity"], 3)
+        self.assertAlmostEqual(score["delta_vs_same_coverage_pct_per_opportunity"], 7 / 3)
+        self.assertFalse(score["sufficient_sample"])
+
+
 if __name__ == "__main__":
     unittest.main()

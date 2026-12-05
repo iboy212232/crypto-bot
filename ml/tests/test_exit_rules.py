@@ -41,6 +41,20 @@ class ExitRuleTests(unittest.TestCase):
         self.assertIn("pool|momentum_fast", engine.pos)
         self.assertEqual(engine.trades, [])
 
+    def test_paper_challenger_waits_for_25_percent_and_keeps_stop_loss(self):
+        for price, reason in ((1.25, "target"), (0.89, "stop")):
+            with self.subTest(price=price):
+                engine = dex_bot.Engine(now=lambda: 160.0, persist=False)
+                key = "pool|momentum_fast"
+                engine.pos[key] = dict(self.paper_position(), paper_tp=0.25)
+
+                engine._manage(key, {"price": 1.20, "liq": 20_000})
+                self.assertIn(key, engine.pos)
+                engine._manage(key, {"price": price, "liq": 20_000})
+
+                self.assertNotIn(key, engine.pos)
+                self.assertEqual(engine.trades[-1]["reason"], reason)
+
     def test_temporary_exit_settings_and_15_minute_cap(self):
         expected = {
             "momentum_fast": (0.10, 0.05, 0.10),

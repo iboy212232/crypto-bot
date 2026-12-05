@@ -1332,7 +1332,7 @@ class SqliteTradeRepository:
                      arm=t.arm, name=t.name, mint=t.mint, pool=t.pool,
                      entry_ts=t.entry_ts, entry_price=t.entry_price, exit_price=t.exit_price,
                      qty=t.qty, usd=t.size_usd, pnl_usd=t.pnl_usd, pnl_pct=t.pnl_pct,
-                     reason=t.reason, hold_min=t.hold_min, source=t.source)
+                     reason=t.reason, hold_min=t.hold_min, source=t.source, params=t.params)
                 for t in items]
 
     def paper_realized_pnl(self) -> float:

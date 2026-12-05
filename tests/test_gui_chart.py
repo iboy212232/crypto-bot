@@ -28,6 +28,12 @@ class ExitLevelsTests(unittest.TestCase):
         self.assertIsNone(gui_app.exit_levels("momentum_fast", 0))
         self.assertIsNone(gui_app.exit_levels("momentum_fast", "x"))
 
+    def test_experimental_target_uses_the_stored_override(self):
+        levels = gui_app.exit_levels("momentum_fast", 2.0, peak=2.4, take_profit=0.25)
+        self.assertAlmostEqual(levels["tp"], 2.5)
+        self.assertAlmostEqual(levels["sl"], 1.8)
+        self.assertIsNone(levels["trail_stop"])
+
     def test_levels_match_bot_arms(self):
         # Te same parametry co bot: GUI nie trzyma własnej kopii progów.
         import dex_bot
