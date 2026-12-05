@@ -1,7 +1,9 @@
 import tempfile, unittest
 from pathlib import Path
 
-from ml.ml_base.adaptive_strategy import compute_adaptive_ranking, record_recommendation
+from ml.ml_base.adaptive_strategy import (
+    compute_adaptive_ranking, record_recommendation, record_switch, switch_allowed,
+)
 from ml.ml_base.store import connect, record_decision, record_entry_audit, record_exit_audit
 from ml.ml_base.strategy_performance import strategy_performance_by_regime, regime_coverage
 
@@ -56,6 +58,35 @@ class TestEtap4StrategyPerformance(unittest.TestCase):
         self.assertEqual(result["ranking"], ["a", "b"])
         self.assertEqual(result["baseline_ranking"], ["a", "b"])
         self.assertEqual(set(result["input_stats"]["strategies"]), {"a", "b"})
+
+    def test_switch_limit_cannot_restore_an_invalid_ranking(self):
+        self._add("a", "BULLISH", 5.0)
+        self._add("b", "BULLISH", 3.0)
+        for _ in range(3):
+            record_switch(db_path=self.db)
+        self.assertFalse(switch_allowed(db_path=self.db))
+
+        for previous, expected in ((["BULLISH", "b", "a"], ["a", "b"]),
+                                   (["b", "a"], ["b", "a"])):
+            with self.subTest(previous=previous):
+                record_recommendation({
+                    "regime": "BULLISH", "ranking": previous, "baseline_ranking": ["a", "b"],
+                }, db_path=self.db)
+                result = compute_adaptive_ranking(
+                    regime="BULLISH", db_path=self.db, cooldown_sec=0, hysteresis=0,
+                    min_trades=1, min_mints=1, min_strategies=1, persist=False,
+                )
+                self.assertEqual(result["ranking"], expected)
+
+    def test_empty_strategy_report_does_not_restore_the_stored_baseline(self):
+        record_recommendation({
+            "regime": "BULLISH", "ranking": ["BULLISH", "a"], "baseline_ranking": ["BULLISH", "a"],
+        }, db_path=self.db)
+
+        result = compute_adaptive_ranking(regime="BULLISH", db_path=self.db, persist=False)
+
+        self.assertEqual(result["ranking"], [])
+        self.assertEqual(result["baseline_ranking"], [])
 
     def test_metrics_known_values(self):
         self._add("a", "BULLISH", 10.0)

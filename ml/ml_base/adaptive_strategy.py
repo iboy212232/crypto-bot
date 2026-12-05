@@ -936,33 +936,29 @@ def compute_adaptive_ranking(
 
     metrics_by_strat = _extract_metrics(perf, regime_norm)
 
-    # strategies list
+    reported_strategies = perf.get("strategies") if isinstance(perf, dict) else None
+    has_strategy_catalog = strategies is not None or reported_strategies is not None
     if strategies is None:
-        if metrics_by_strat:
-            strategies = sorted(metrics_by_strat.keys())
-        elif isinstance(perf, dict):
-            # maybe perf has strategies
-            strategies = sorted(perf.get("strategies", []) or [])
-        else:
-            strategies = []
-    strategies = [str(s) for s in (strategies or [])]
+        strategies = sorted(metrics_by_strat) if metrics_by_strat else sorted(reported_strategies or [])
+    strategies = [str(s) for s in strategies]
 
     known_strategies = set(strategies)
-    if isinstance(perf, dict):
-        known_strategies.update(perf.get("strategies") or [])
+    known_strategies.update(str(s) for s in (reported_strategies or []))
     known_strategies.update(str(s) for s in (baseline_ranking or []))
+    validate_stored = has_strategy_catalog or bool(known_strategies)
 
-    # baseline ranking
+    prev = get_latest_recommendation(db_path=db_path, regime=regime_norm, mode=mode) or {}
+    stored_ranking = prev.get("recommended_ranking") or []
+    # Older builds could save market regimes in the strategy ranking.
+    previous_ranking = stored_ranking
+    previous_ts = prev.get("timestamp")
+    if validate_stored and not known_strategies.issuperset(stored_ranking):
+        previous_ranking = []
+        previous_ts = None
+
     if baseline_ranking is None:
-        # previous recommendation?
-        prev = get_latest_recommendation(db_path=db_path, regime=regime_norm, mode=mode)
-        if prev is not None and prev.get("baseline_ranking"):
-            baseline_ranking = list(prev["baseline_ranking"])
-        elif prev is not None and prev.get("recommended_ranking"):
-            baseline_ranking = list(prev["recommended_ranking"])
-        else:
-            baseline_ranking = list(strategies)
-        if known_strategies:
+        baseline_ranking = prev.get("baseline_ranking") or stored_ranking or strategies
+        if validate_stored:
             baseline_ranking = [s for s in baseline_ranking if s in known_strategies]
     baseline_ranking = [str(s) for s in (baseline_ranking or [])]
     # ensure all strategies present
@@ -1023,14 +1019,8 @@ def compute_adaptive_ranking(
         rest_sorted = sorted(rest)
         recommended = scored + rest
         # hysteresis vs previous
-        prev = get_latest_recommendation(db_path=db_path, regime=regime_norm, mode=mode)
-        last_ranking = prev.get("recommended_ranking") if prev else None
-        # A stored ranking from an older build can contain regime names.
-        if last_ranking and known_strategies and not set(last_ranking) <= known_strategies:
-            prev = None
-            last_ranking = None
-        last_ts = prev.get("timestamp") if prev else None
-        cd = cooldown_active(last_ts, now=now_ts, cooldown_sec=cooldown_sec)
+        last_ranking = previous_ranking
+        cd = cooldown_active(previous_ts, now=now_ts, cooldown_sec=cooldown_sec)
         if cd:
             status = STATUS_COOLDOWN
             recommended = list(last_ranking) if last_ranking else list(baseline_ranking)
@@ -1095,14 +1085,12 @@ def compute_adaptive_ranking(
 
     # Switch limiting (E2a): record switch or keep previous if limit reached.
     try:
-        prev = get_latest_recommendation(db_path=db_path, regime=regime_norm, mode=mode)
-        prev_ranking = (prev.get("recommended_ranking") if prev else None) or []
-        if prev_ranking and (list(recommended) != list(prev_ranking)):
+        if previous_ranking and (list(recommended) != list(previous_ranking)):
             if switch_allowed(db_path=db_path):
-                record_switch(from_ranking=prev_ranking, to_ranking=recommended,
+                record_switch(from_ranking=previous_ranking, to_ranking=recommended,
                               reason="; ".join(rationale_parts), db_path=db_path)
             else:
-                recommended = list(prev_ranking)
+                recommended = list(previous_ranking)
                 decision_type = DECISION_BASELINE_FALLBACK
                 selected = []
                 rationale_parts.append("switch limit reached -> keep previous")
