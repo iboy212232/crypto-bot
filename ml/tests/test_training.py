@@ -22,6 +22,7 @@ class TrainingTests(unittest.TestCase):
             db = Path(directory) / "empty.sqlite3"
             frame = load_frame(db)
             self.assertIn("mint", frame.columns)
+            self.assertIn("labelled_at", frame.columns)
             with self.assertRaisesRegex(ValueError, "Not enough independent data"):
                 train(db)
 
@@ -59,6 +60,27 @@ class TrainingTests(unittest.TestCase):
                 con.close()
             self.assertEqual(len(load_frame(db)), 0)
 
+    def test_holdout_only_trains_on_outcomes_available_before_test_start(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+            db = Path(directory) / "events.sqlite3"
+            for mint, ts, labelled_at in [
+                ("a", 1, 3),
+                ("b", 2, 4),  # Label exactly at the test boundary.
+                ("c", 3, 5),
+                ("d", 3.5, None),
+                ("e", 4, 6),
+                ("f", 4, 7),
+            ]:
+                decision_id = record_decision(mint, FEATURES, ts=ts, db_path=db)
+                if labelled_at is not None:
+                    label_outcome(decision_id, 2.0, "close", labelled_at, db_path=db)
+
+            frame = load_frame(db)
+            self.assertEqual(frame.labelled_at.tolist(), [3, 4, 5, 6, 7])
+            train_rows, test_rows = chronological_split(frame)
+            self.assertEqual(train_rows.mint.tolist(), ["a"])
+            self.assertEqual(test_rows.mint.tolist(), ["e", "f"])
+
     @unittest.skipUnless(HAS_SKLEARN, "install optional ML requirements")
     def test_candidate_is_saved_only_after_holdout_beats_baseline(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
@@ -72,7 +94,7 @@ class TrainingTests(unittest.TestCase):
                 )
                 label_outcome(
                     decision_id, (signal - 2) * 5, "close",
-                    labelled_at=2000 + index, db_path=db,
+                    labelled_at=1000.5 + index, db_path=db,
                 )
             report = train(db, output)
             self.assertLess(report["mae"], report["baseline_mae"])
@@ -89,7 +111,7 @@ class TrainingTests(unittest.TestCase):
                     f"mint-{index}", FEATURES, ts=1000 + index, db_path=db
                 )
                 label_outcome(
-                    decision_id, 0.0, "close", labelled_at=2000 + index, db_path=db
+                    decision_id, 0.0, "close", labelled_at=1000.5 + index, db_path=db
                 )
             with self.assertRaisesRegex(ValueError, "did not beat baseline"):
                 train(db, output)

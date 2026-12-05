@@ -49,6 +49,4 @@ def add_deposit(path, usd, note=""):
 
 
 def free_cash(start_usd, deposits_usd, open_cost_usd, realized_pnl_usd):
-    # shortcut: wynik zamkniętych liczony z historii w pamięci; po włączeniu retencji
-    # transakcji (TRADE_RETENTION_DAYS>0) trzeba przenieść sumę do pliku portfela.
     return start_usd + deposits_usd - open_cost_usd + realized_pnl_usd

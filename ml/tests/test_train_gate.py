@@ -49,18 +49,50 @@ class TrainGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not beat baseline|no stable edge"):
             self.run_train(frame(signal=False, seed=3))
 
-    def test_empty_features_are_dropped_and_reported(self):
+    def test_empty_and_holdout_only_features_are_dropped_and_reported(self):
         data = frame()
+        data.loc[data.ts >= 6400, "kol_count"] = 1.0
         report = self.run_train(data)
         self.assertNotIn("kol_count", report["features_used"])
         self.assertIn("kol_count", report["features_dropped_empty"])
         self.assertIn("liquidity_usd", report["features_used"])
 
+    def test_train_requires_outcomes_available_before_holdout(self):
+        data = frame()
+        data["labelled_at"] = 9000
+        with self.assertRaisesRegex(ValueError, "No training outcomes were available"):
+            self.run_train(data)
+
     def test_grouped_folds_never_share_a_mint(self):
         data = frame()
+        data.loc[len(data)] = data.iloc[0].to_dict() | {"ts": 8000}
         for fold_train, fold_test in T.grouped_time_folds(data, folds=4):
             self.assertFalse(set(fold_train.mint) & set(fold_test.mint))
             self.assertTrue(len(fold_test) > 0)
+            self.assertLess(fold_train.ts.max(), fold_test.ts.min())
+
+    def test_grouped_folds_respect_decision_label_and_cohort_boundaries(self):
+        data = pd.DataFrame([
+            ("a", 0, 1),
+            ("b", 1, 4),
+            ("a", 1, 2),  # Label exactly at the first test boundary.
+            ("c", 2, 3),
+            ("d", 2, 3),
+            ("e", 2, 3),
+            ("f", 3, 5),
+            ("g", 4, 5),
+            ("a", 6, 7),  # Follow-up decision for an early mint.
+        ], columns=["mint", "ts", "labelled_at"])
+
+        splits = list(T.grouped_time_folds(data, folds=2))
+
+        self.assertEqual(len(splits), 2)
+        self.assertEqual(list(splits[0][0].index), [0])
+        self.assertTrue({"c", "d", "e"}.issubset(set(splits[0][1].mint)))
+        for train_rows, test_rows in splits:
+            self.assertFalse(set(train_rows.mint) & set(test_rows.mint))
+            self.assertLess(train_rows.ts.max(), test_rows.ts.min())
+            self.assertLess(train_rows.labelled_at.max(), test_rows.ts.min())
 
 
 if __name__ == "__main__":

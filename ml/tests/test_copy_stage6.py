@@ -34,7 +34,7 @@ class FakeHandler:
         self.rfile = io.BytesIO(body)
         self.replies = []
 
-    def _auth_ok(self):
+    def _auth_ok(self, *, write=False):
         return True
 
     def _json(self, obj, code=200):

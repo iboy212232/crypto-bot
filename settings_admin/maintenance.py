@@ -1,4 +1,4 @@
-"""Kopie zapasowe: ledger, baza ML i ustawienia (SQLite), manifest, weryfikacja, retencja, plan odtworzenia.
+"""Kopie baz SQLite, stanu bota, wpłat PAPER i modeli; manifest, weryfikacja, plan odtworzenia.
 
 Ledger kopiuje istniejące ``SqliteTradeRepository.backup()``; pozostałe bazy to to samo API
 backup SQLite. PostgreSQL (``DATABASE_URL``) tu nie jest kopiowany: manifest to zapisuje.
@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+from paper_wallet import wallet_file
 
 from ml.ml_base.db import DEFAULT_DB
 from ml.ml_base.ledger_schema import SCHEMA_VERSION as LEDGER_SCHEMA_VERSION, default_ledger_path
@@ -37,6 +39,14 @@ def sources():
     found = {"ledger.sqlite3": default_ledger_path(), "ml_events.sqlite3": Path(DEFAULT_DB),
              "settings.sqlite3": settings_path()}
     return {k: v for k, v in found.items() if v.is_file()}
+
+
+def _runtime_files():
+    state = Path(os.getenv("DEX_STATE_FILE") or "dex_state.json").absolute()
+    stage = os.getenv("DEX_LIVE_STAGE_FILE") or state.parent / "dex_live_stage.json"
+    found = {"dex_state.json": state, "dex_live_stage.json": Path(stage).absolute(),
+             "dex_wallet.jsonl": Path(wallet_file(state)).absolute()}
+    return {name: path for name, path in found.items() if path.is_file()}
 
 
 def model_files():
@@ -82,12 +92,14 @@ def _copy(name, src, dest):
 def create(root=None, srcs=None, keep=KEEP_DEFAULT):
     """Tworzy zestaw kopii, weryfikuje go i dopiero potem stosuje retencję. Zwraca manifest."""
     root = Path(root or backup_root())
-    explicit = srcs
-    srcs = srcs if srcs is not None else sources()
-    if not srcs:
-        raise RuntimeError("brak baz do skopiowania")
-    models = model_files() if explicit is None else []   # jawne srcs (testy, wąskie kopie) = bez modeli
-    need = sum(p.stat().st_size for p in [*srcs.values(), *models])
+    default_backup = srcs is None
+    srcs = sources() if default_backup else srcs
+    runtime = _runtime_files() if default_backup else {}
+    if not srcs and not runtime:
+        raise RuntimeError("brak plików do skopiowania")
+    models = {f"models/{path.name}": path for path in model_files()} if default_backup else {}
+    plain_files = {**runtime, **models}
+    need = sum(p.stat().st_size for p in [*srcs.values(), *plain_files.values()])
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free < need * 1.1:
         raise RuntimeError(f"za mało miejsca na kopię (potrzeba ok. {need // 2**20} MB)")
@@ -102,13 +114,13 @@ def create(root=None, srcs=None, keep=KEEP_DEFAULT):
                                 sha256=_sha256(folder / fname))
         if models:
             (folder / "models").mkdir()
-        for mf in models:
-            shutil.copy2(mf, folder / "models" / mf.name)
-            files[f"models/{mf.name}"] = dict(source=str(mf), bytes=mf.stat().st_size,
-                                              sha256=_sha256(folder / "models" / mf.name))
+        for fname, src in plain_files.items():
+            dest = folder / fname
+            shutil.copy2(src, dest)
+            files[fname] = dict(source=str(src), bytes=dest.stat().st_size, sha256=_sha256(dest))
         manifest = dict(name=name, created=time.time(), files=files, format=1,
                         ledger_schema=LEDGER_SCHEMA_VERSION, secrets_excluded=SECRETS_EXCLUDED,
-                        models=[f"models/{mf.name}" for mf in models],
+                        models=list(models),
                         note="import nie promuje modeli",
                         postgres="nie kopiowany" if os.getenv("DATABASE_URL") else None)
         if "ledger.sqlite3" in files:
@@ -316,7 +328,7 @@ def reset_paper(apply=False, confirm="", actor="owner", ledger=None, root=None, 
     try:
         with SqliteTradeRepository(ledger) as repo:    # zajęta blokada = bot działa: odmowa
             archive_dir = os.getenv("DEX_LEDGER_ARCHIVE_DIR") or str(ledger.parent / "archive")
-            report = repo.prune_paper(1e12, archive_dir, apply=True)
+            report = repo.prune_paper(1e12, archive_dir, apply=True, reset_pnl=True)
         after = _counts(ledger)
         if (after["live_trades"], after["live_positions"]) != (
                 before["live_trades"], before["live_positions"]):

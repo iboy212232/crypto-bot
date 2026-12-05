@@ -41,51 +41,6 @@ services:
       timeout: 5s
       retries: 5
 
-  bot:
-    image: cryptobot:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
-    env_file:
-      # Ustawienia bota z .env (opcjonalny). Klucze z sekcji environment poniżej mają pierwszeństwo,
-      # więc LIVE_MODE można zmienić tylko tutaj, świadomą edycją pliku.
-      - path: .env
-        required: false
-    restart: unless-stopped
-    init: true
-    environment:
-      LIVE_MODE: "quote"
-      TZ: Europe/Warsaw
-      # Serwer ntfy ze stacku; włączenie i temat ustawia panel (Administracja). Adres tylko tutaj.
-      NTFY_URL: http://ntfy:7777
-      # Domyślne dla świeżego wdrożenia; zapisane w panelu (Administracja) ma pierwszeństwo.
-      NTFY_ENABLED: ${NTFY_ENABLED:-on}
-      NTFY_TOPIC: ${NTFY_TOPIC:-bot}
-      # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
-      # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
-      DATABASE_URL: ${DATABASE_URL:-}
-      MARKET_DATA_DATABASE_URL: ${MARKET_DATA_DATABASE_URL:-}
-      # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
-      # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
-      CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
-      DEX_STATE_FILE: /app/data/dex_state.json
-      DEX_TRADES_FILE: /app/data/dex_trades.csv
-      DEX_LIVE_TRADES_FILE: /app/data/dex_live_trades.csv
-      DEX_MEMORY_STATE: /app/data/dex_memory.json
-      DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
-      DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
-    volumes:
-      - /DATA/AppData/cryptobot/data:/app/data
-      # Modele trenowane przez bota przeżywają odtworzenie kontenera.
-      - /DATA/AppData/cryptobot/data/models:/app/ml/models
-    # Celowo brak zależności od Redis: obecny bot go nie używa, więc awaria
-    # Redis nie może blokować startu bota.
-    depends_on:
-      db:
-        condition: service_healthy
-        required: false   # domyślnie bot używa SQLite; awaria Postgresa nie blokuje startu
-    stop_grace_period: 30s
-
   webui:
     image: cryptobot:latest
     build:
@@ -123,17 +78,13 @@ services:
       # 0.0.0.0 wewnątrz kontenera jest celowe; adres hosta kontroluje GUI_BIND_ADDRESS.
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
-      # Bez tego panel uznaje, że port jest otwarty w sieci, i ostrzega przy braku tokenu.
-      GUI_BIND_ADDRESS: ${GUI_BIND_ADDRESS:-127.0.0.1}
+      GUI_AUTH_TOKEN: ${GUI_AUTH_TOKEN:-}
+      GUI_ALLOWED_HOSTS: ${GUI_ALLOWED_HOSTS:-}
+      GUI_AUTOSTART: "1"
     volumes:
       - /DATA/AppData/cryptobot/data:/app/data
       # Modele trenowane przez bota przeżywają odtworzenie kontenera.
       - /DATA/AppData/cryptobot/data/models:/app/ml/models
     ports:
       - "${GUI_BIND_ADDRESS:-127.0.0.1}:8765:8765"
-    # Share the bot's process namespace so the panel detects the running bot
-    # and will not start a duplicate against the same state.
-    pid: "service:bot"
-    depends_on:
-      bot:
-        condition: service_started
+    stop_grace_period: 30s

@@ -137,6 +137,34 @@ class RpcCallerTests(unittest.TestCase):
         finally:
             sys.modules.pop("requests", None)
 
+    def test_copy_activity_refreshes_before_the_next_default_poll(self):
+        def fake_post(_url, *, timeout, json):
+            response = MagicMock(status_code=200)
+            response.json.return_value = {"result": {"generation": clock.return_value}}
+            return response
+
+        calls = (
+            ("getBalance", [ADDRESS]),
+            ("getTokenAccountsByOwner", [ADDRESS, {"programId": "legacy"}]),
+            ("getTokenAccountsByOwner", [ADDRESS, {"programId": "token-2022"}]),
+            ("getSignaturesForAddress", [ADDRESS]),
+        )
+        with patch("requests.post", side_effect=fake_post) as post, \
+                patch("ml.ml_base.onchain.time.time", return_value=1000) as clock:
+            caller = _RpcCaller(endpoint="http://rpc", retry_max=1,
+                                rate_limiter=RateLimiter(rate_rps=1000))
+            for method, params in calls:
+                self.assertEqual(caller.post(method, params), {"generation": 1000})
+            clock.return_value = 1001
+            for method, params in calls:
+                self.assertEqual(caller.post(method, params), {"generation": 1000})
+            self.assertEqual(post.call_count, 4)
+            clock.return_value = 1011
+            for method, params in calls:
+                expected = 1000 if method == "getBalance" else 1011
+                self.assertEqual(caller.post(method, params), {"generation": expected})
+            self.assertEqual(post.call_count, 7)
+
 
 # ---------------------------------------------------------------------------
 # WalletSource base

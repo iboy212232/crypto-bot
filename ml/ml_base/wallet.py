@@ -94,6 +94,8 @@ SOURCE_WALLET = "wallet"
 
 # Defaults
 DEFAULT_WALLET_CACHE_TTL_SEC = 300.0
+_COPY_ACTIVITY_CACHE_TTL_SEC = 10.0
+_COPY_ACTIVITY_RPC_METHODS = {"getTokenAccountsByOwner", "getSignaturesForAddress"}
 DEFAULT_WALLET_RATE_LIMIT_RPS = 2.0
 DEFAULT_WALLET_CIRCUIT_FAILURE_THRESHOLD = 5
 DEFAULT_WALLET_CIRCUIT_RESET_SEC = 60.0
@@ -180,7 +182,10 @@ class _RpcCaller:
                     raise RuntimeError(str(j.get("error")))
                 result = j.get("result")
                 self.breaker.record_success()
-                self.cache.set(cache_key, result)
+                if method in _COPY_ACTIVITY_RPC_METHODS:
+                    self.cache.set(cache_key, result, max_ttl_sec=_COPY_ACTIVITY_CACHE_TTL_SEC)
+                else:
+                    self.cache.set(cache_key, result)
                 return result
             except Exception as exc:  # noqa: BLE001 - defensive, never raise
                 last_err = exc

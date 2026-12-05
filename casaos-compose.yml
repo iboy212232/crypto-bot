@@ -1,6 +1,7 @@
 services:
   cryptobot:
-    image: cryptobot-webui:latest
+    image: cryptobot:latest
+    command: ["python", "gui/app.py"]
     restart: unless-stopped
     init: true
     environment:
@@ -15,6 +16,8 @@ services:
       DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
+      GUI_AUTOSTART: "1"
+      GUI_AUTH_TOKEN: ${GUI_AUTH_TOKEN:-}
     volumes:
       - /DATA/AppData/cryptobot/data:/app/data
     ports:

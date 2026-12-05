@@ -19,12 +19,14 @@ jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
 # 3. Obsługa procesu bota (Start/Stop)
 # 4. Serwer HTTP i endpointy
 # 5. Renderowanie widoków (HTML)
+import base64
 import os
 import sys
 import csv
 import gzip
 import hmac
 import html
+import ipaddress
 import json
 import secrets
 import math
@@ -83,10 +85,10 @@ SETUP = _load_setup_module()
 HOST = os.getenv("GUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("GUI_PORT", "8765"))
 GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
-# Generowany przy każdym starcie panelu, nigdzie nie wypisywany; na razie nie jest wymagany (każdy jest administratorem do czasu
-# wprowadzenia użytkowników). Z tokenem w nagłówku Authorization: Bearer działają skrypty, gdy włączymy wymóg.
+# Generowany przy każdym starcie panelu, nigdzie nie wypisywany.
 SESSION_TOKEN = secrets.token_urlsafe(32)
-_ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"} | {
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+_ALLOWED_HOSTS = _LOCAL_HOSTS | {
     h.strip().lower() for h in os.getenv("GUI_ALLOWED_HOSTS", "").split(",") if h.strip()}
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
 
@@ -753,7 +755,16 @@ def snapshot(include_copy=True):
     open_cost = sum(num(p.get("usd") or trade_usd) for p in (state.get("pos") or {}).values()
                     if not p.get("real"))
     deposited = paper_wallet.deposits_total(paper_wallet.wallet_file(path(STATE_FILE)))
-    cash = paper_wallet.free_cash(demo_start, deposited, open_cost, total_pnl)
+    balance_pnl = total_pnl
+    try:
+        from ml.ml_base.trade_repository import SqliteTradeRepository, default_ledger_path
+        ledger_path = default_ledger_path()
+        if ledger_path.is_file():
+            with SqliteTradeRepository(ledger_path, read_only=True) as repo:
+                balance_pnl = repo.paper_realized_pnl()
+    except Exception as exc:
+        paper_errors.append(f"saldo ledgera niedostępne: {exc}")
+    cash = paper_wallet.free_cash(demo_start, deposited, open_cost, balance_pnl)
     paper_sum = dict(
         deposited_usd=round(deposited, 2),
         n=len(paper),
@@ -2069,6 +2080,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if code == 401 and GUI_AUTH_TOKEN:
+            self.send_header("WWW-Authenticate", 'Basic realm="Cryptobot", charset="UTF-8"')
         self.end_headers()
         self.wfile.write(data)
 
@@ -2100,25 +2113,41 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
 
-    def _auth_ok(self):
-        if not GUI_AUTH_TOKEN:
-            # Bez tokenu tylko lokalny Host: blokuje DNS rebinding (obca strona z domeną wskazującą na 127.0.0.1).
-            host = (self.headers.get("Host") or "").strip().lower()
-            host = host[:host.index("]") + 1] if host.startswith("[") else host.split(":")[0]
-            return not host or "*" in _ALLOWED_HOSTS or host in _ALLOWED_HOSTS   # "*" = każdy Host (tylko w zaufanej sieci)
-        sent = self.headers.get("Authorization", "").strip()
-        return any(hmac.compare_digest(sent.encode(), ("Bearer " + t).encode())
-                   for t in (GUI_AUTH_TOKEN, SESSION_TOKEN))
+    def _auth_ok(self, *, write=False):
+        if GUI_AUTH_TOKEN:
+            scheme, _, credential = self.headers.get("Authorization", "").strip().partition(" ")
+            if scheme.lower() == "basic":
+                expected = base64.b64encode(f"cryptobot:{GUI_AUTH_TOKEN}".encode())
+                return hmac.compare_digest(credential.encode(), expected)
+            return scheme.lower() == "bearer" and any(
+                hmac.compare_digest(credential.encode(), token.encode())
+                for token in (GUI_AUTH_TOKEN, SESSION_TOKEN)
+            )
+        # Host chroni przed DNS rebinding. Adres gniazda rozstrzyga, czy zapis jest lokalny.
+        authority = (self.headers.get("Host") or "").strip().lower()
+        match = re.fullmatch(r"(\[[^\]]+\]|[^\[\]:]+)(?::[0-9]+)?", authority)
+        if not match:
+            return not write and not authority
+        host = match[1]
+        if not write:
+            return "*" in _ALLOWED_HOSTS or host in _ALLOWED_HOSTS
+        proxy_headers = {"forwarded", "via", "x-real-ip", "cf-connecting-ip", "tailscale-user-login"}
+        return (host in _LOCAL_HOSTS
+                and ipaddress.ip_address(self.client_address[0]).is_loopback
+                and not any(name.lower() in proxy_headers or name.lower().startswith("x-forwarded-")
+                            for name in self.headers))
 
-    def _deny(self):
+    def _deny(self, *, write=False):
         if GUI_AUTH_TOKEN:
             self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+        elif write:
+            self._json({"ok": False, "msg": "zapis z sieci wymaga GUI_AUTH_TOKEN"}, 403)
         else:
             self._json({"ok": False, "msg": "Host niedozwolony: otwórz panel przez localhost albo ustaw "
                                             "GUI_ALLOWED_HOSTS (lub GUI_AUTH_TOKEN)"}, 403)
 
     def _admin_ok(self):
-        """Na razie każdy jest administratorem; to jedyne miejsce, które zaostrzy system użytkowników."""
+        """Punkt rozszerzenia dla ról po sprawdzeniu dostępu do panelu."""
         ok = True
         if not ok:
             self._json({"ok": False, "msg": "brak uprawnień"}, 403)
@@ -2244,10 +2273,19 @@ class Handler(BaseHTTPRequestHandler):
             arm = (qs.get("arm") or [None])[0]
             self._json(_position_detail_payload(position_id=pid, pool=pool, arm=arm))
         elif route in ("/api/trades", "/api/trade-history", "/api/trade_history"):
-            qs = parse_qs(urlparse(self.path).query)
+            qs = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            try:
+                limit = int(qs.get("limit", ["100"])[0])
+                offset = int(qs.get("offset", ["0"])[0])
+                if limit < 1 or offset < 0:
+                    raise ValueError
+            except ValueError:
+                self._json({"ok": False, "msg": "nieprawidłowy limit lub offset"}, 400)
+                return
+            qs = {key: [value for value in values if value] for key, values in qs.items()}
             filters = {
-                "limit": (qs.get("limit") or ["100"])[0],
-                "offset": (qs.get("offset") or ["0"])[0],
+                "limit": limit,
+                "offset": offset,
                 "date_from": (qs.get("date_from") or qs.get("from") or [None])[0],
                 "date_to": (qs.get("date_to") or qs.get("to") or [None])[0],
                 "token": (qs.get("token") or qs.get("mint") or [None])[0],
@@ -2327,8 +2365,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
 
     def do_POST(self):
-        if not self._auth_ok():
-            self._deny()
+        if not self._auth_ok(write=True):
+            self.close_connection = True
+            self._deny(write=True)
             return
         # Custom header = prosty CSRF guard: obca strona nie wyśle go bez preflightu,
         # a my nie odpowiadamy na OPTIONS/CORS.
@@ -2561,22 +2600,18 @@ def vendor_asset(route):
     return _VENDOR_CACHE[name]
 
 
-def exposure_warning(host, token, bind=None):
-    """Tekst ostrzeżenia, gdy panel (start/stop bota, zapis .env) jest widoczny w sieci bez tokenu.
-
-    ``bind`` to adres, na którym Docker publikuje port (GUI_BIND_ADDRESS); w kontenerze
-    panel słucha na 0.0.0.0, co przy porcie tylko na localhost jest bezpieczne.
-    """
+def exposure_warning(host, token):
+    """Wyjaśnia blokadę zapisu, gdy panel nasłuchuje na adresie sieciowym."""
     local = ("127.0.0.1", "localhost", "::1")
-    if token or host in local or bind in local:
+    if token or host in local:
         return None
-    return (f"UWAGA: panel nasłuchuje na {host} bez GUI_AUTH_TOKEN - każdy w sieci może "
-            "uruchomić lub zatrzymać bota i zmienić ustawienia. Ogranicz port do localhost "
-            "albo postaw przed panelem proxy z logowaniem.")
+    return (f"Panel nasłuchuje na {host} bez GUI_AUTH_TOKEN. Zapis działa tylko przez "
+            "bezpośrednie połączenie z localhost. Ustaw GUI_AUTH_TOKEN do zapisu z sieci "
+            "lub przez przekierowanie portu Dockera.")
 
 
 def main():
-    warning = exposure_warning(HOST, GUI_AUTH_TOKEN, os.getenv("GUI_BIND_ADDRESS"))
+    warning = exposure_warning(HOST, GUI_AUTH_TOKEN)
     if warning:
         print(warning, flush=True)
     try:
@@ -2587,6 +2622,10 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C kończy panel i bota z panelu)")
     try:
+        if os.getenv("GUI_AUTOSTART", "").strip() == "1":
+            ok, message = BOT.start()
+            if not ok:
+                raise SystemExit(f"Nie mogę uruchomić bota: {message}")
         srv.serve_forever()
     except KeyboardInterrupt:
         pass

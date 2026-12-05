@@ -3,10 +3,6 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Domyślnie pusty (tylko localhost). Na zaufanej sieci: docker build --build-arg GUI_ALLOWED_HOSTS='*'
-ARG GUI_ALLOWED_HOSTS=
-ENV GUI_ALLOWED_HOSTS=${GUI_ALLOWED_HOSTS}
-
 WORKDIR /app
 
 COPY requirements.txt .

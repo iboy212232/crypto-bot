@@ -28,7 +28,7 @@ Otwórz panel: <http://127.0.0.1:8765>.
 ### Co powinieneś zobaczyć
 
 ```bash
-docker compose logs -f bot
+docker compose logs -f webui
 ```
 
 - `Skan GeckoTerminal: pobrano ... pul` — bot widzi nowe pule.
@@ -109,8 +109,10 @@ przez zmienne `COPY_*` (zakomentowane w `.env.example`).
 
 Panel pod `http://127.0.0.1:8765` ma widoki: Overview, Scanner (audyt
 odrzuceń), Wallets (śledzone portfele), Copy Trading, Security/On-chain
-(wywiad łańcuchowy + inteligencja strategii), Logs, Settings. Wymaga nagłówka
-`X-GUI: 1` dla operacji zapisu. Opcjonalny token autoryzacji: `GUI_AUTH_TOKEN`.
+(wywiad łańcuchowy + inteligencja strategii), Logs, Settings. Zapis wymaga
+nagłówka `X-GUI: 1`. Z sieci wymaga też ustawienia `GUI_AUTH_TOKEN`. Po ustawieniu
+tokenu zaloguj się w przeglądarce jako `cryptobot`, używając tokenu jako hasła.
+Skrypty mogą wysyłać token w nagłówku `Authorization: Bearer <token>`.
 
 Wykres pozycji (Overview) używa TradingView Lightweight Charts v5.3.0 (Apache-2.0),
 trzymanej w repo w `gui/vendor/` i serwowanej przez panel pod `/vendor/lightweight-charts.js`,
@@ -131,8 +133,8 @@ z paczki npm i sprawdź sumę `integrity` z rejestru.
 
 ### Zanim włączysz `live` — checklista
 
-- [ ] Bot działał w `quote` przez co najmniej tydzień, a raport shadow (`docker compose exec bot python tools/shadow_report.py`) nie pokazuje, że papier jest zbyt optymistyczny.
-- [ ] `docker compose exec bot python live_check.py` kończy się sukcesem (kod wyjścia 0).
+- [ ] Bot działał w `quote` przez co najmniej tydzień, a raport shadow (`docker compose exec webui python tools/shadow_report.py`) nie pokazuje, że papier jest zbyt optymistyczny.
+- [ ] `docker compose exec webui python live_check.py` kończy się sukcesem (kod wyjścia 0).
 - [ ] Masz **osobny portfel** z kwotą, której utrata Cię nie zaboli.
 - [ ] Ustawiłeś małe limity: `TRADE_SOL`, `LIVE_MAX_OPEN`,
       `MAX_LIVE_LOSS_SOL`, `MAX_DAILY_LOSS_SOL`, `MAX_POS_LOSS_SOL`.
@@ -184,8 +186,8 @@ Reszta zmiennych ma sensowne domyślne wartości; pełna lista z komentarzami je
 docker compose up -d --build
 ```
 
-Obraz buduje się lokalnie z `Dockerfile` (ten sam obraz `cryptobot:latest` uruchamia bota
-i panel). `.env` nie trafia do obrazu: Compose przekazuje go kontenerom w czasie
+Obraz `cryptobot:latest` buduje się lokalnie z `Dockerfile`. Kontener
+`webui` uruchamia panel i automatycznie startuje proces bota. Logi bota są dostępne w panelu. `.env` nie trafia do obrazu: Compose przekazuje go kontenerom w czasie
 działania.
 
 ### Gdzie są dane
@@ -209,8 +211,8 @@ Edytuj `.env` i zrestartuj: `docker compose up -d`. **`LIVE_MODE` ustawia
 ### Sam bot
 
 ```bash
-docker compose logs -f bot        # logi na żywo
-docker compose restart bot        # restart
+docker compose logs -f webui      # logi procesu panelu
+docker compose restart webui        # restart
 ```
 
 Tryb `quote` nie potrzebuje portfela. Bot zapisuje (w katalogu danych z sekcji 4):
@@ -225,15 +227,15 @@ Tryb `quote` nie potrzebuje portfela. Bot zapisuje (w katalogu danych z sekcji 4
 Panel to osobny kontener `webui` (uruchamia się razem z botem).
 
 - adres: <http://127.0.0.1:8765>,
-- dostęp z sieci lokalnej wymaga jawnego `GUI_BIND_ADDRESS` w `.env`,
+- dostęp z sieci lokalnej przez Compose wymaga jawnego `GUI_BIND_ADDRESS` w `.env`,
 - panel czyta pliki bota i pozwala go uruchomić/zatrzymać,
 - widoki: Overview, Scanner, Wallets, Copy Trading, Security/On-chain, Logs, Settings,
-- **nie wystawiaj panelu do internetu** — nie ma własnego logowania (opcjonalnie
-  `GUI_AUTH_TOKEN`) i może startować bota.
+- panel może startować bota. Udostępniaj go w zaufanej sieci lub przez proxy
+  z HTTPS, które przekazuje nagłówek `Authorization`.
 
 ### Zatrzymanie i restart
 
-- `docker compose stop bot` zatrzymuje bota (`docker compose down` — całość).
+- `docker compose stop webui` zatrzymuje bota (`docker compose down` — całość).
 - Po restarcie otwarte pozycje są odtwarzane z `dex_state.json`.
 - Po halcie nowe realne wejścia są wstrzymane, ale otwarte pozycje nadal są
   pilnowane i zamykane.
@@ -353,8 +355,8 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `PAPER_ADAPTIVE_WAIT` | `true` | pozwól stanowi WAIT (brak wejść) |
 | `TRADE_RETENTION_DAYS` | `0` | usuwaj zamknięte transakcje (paper i LIVE CSV) starsze niż N dni; `0` = nie usuwaj; kopia `.bak` przed każdym usunięciem |
 | `GUI_PORT` | `8765` | port panelu WWW |
-| `GUI_AUTH_TOKEN` | — | opcjonalny token autoryzacji panelu |
-| `GUI_ALLOWED_HOSTS` | — | bez tokenu: dodatkowe nazwy Host (po przecinku) dopuszczone do panelu; domyślnie tylko localhost |
+| `GUI_AUTH_TOKEN` | — | token logowania panelu, wymagany do zapisu z sieci |
+| `GUI_ALLOWED_HOSTS` | — | bez tokenu: dodatkowe nazwy Host (po przecinku) dopuszczone do odczytu |
 | `GUI_REFRESH_MS` | `3000` | odświeżanie panelu (ms) |
 
 Zasada: **najpierw zmieniaj jedną rzecz, potem patrz na raport.** Zmiana
@@ -400,15 +402,15 @@ Pamięć jest lokalna (SQLite) albo współdzielona (PostgreSQL przez
 Testy uruchamiasz w kontenerze (bez startu bota):
 
 ```bash
-docker compose run --rm --no-deps -e PYTHONPATH=. bot python -m unittest discover -s tests
-docker compose run --rm --no-deps -e PYTHONPATH=. bot python -m unittest discover -s ml/tests   # ML, opcjonalnie
+docker compose run --rm --no-deps -e PYTHONPATH=. webui python -m unittest discover -s tests
+docker compose run --rm --no-deps -e PYTHONPATH=. webui python -m unittest discover -s ml/tests   # ML, opcjonalnie
 ```
 
 Testy nie są dowodem rentowności. Sprawdzają logikę i zachowanie kodu.
 
 Stały schemat `dex_trades.csv` i bezpieczna migracja starego nagłówka:
 [`docs/PAPER_TRADES_CSV_SCHEMA.md`](docs/PAPER_TRADES_CSV_SCHEMA.md)
-(`docker compose exec bot python paper_trades.py --file /app/data/dex_trades.csv --dry-run`).
+(`docker compose exec webui python paper_trades.py --file /app/data/dex_trades.csv --dry-run`).
 
 ---
 
@@ -416,18 +418,23 @@ Stały schemat `dex_trades.csv` i bezpieczna migracja starego nagłówka:
 
 ```bash
 docker compose up -d --build     # start / aktualizacja po zmianie kodu
-docker compose logs -f bot
 docker compose logs -f webui
 docker compose ps
 docker compose down              # dane zostają w katalogach hosta
 ```
 
+Przy migracji z wersji z osobną usługą `bot` zatrzymaj i usuń jej stary kontener
+przed pierwszym startem nowego `webui`. Dane pozostają w katalogach hosta.
+
 Konfiguracja PostgreSQL + Redis, wymagane zmienne i runbook backup/restore:
 [`docs/DOCKER_POSTGRES_REDIS_DEPLOYMENT.md`](docs/DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
-W Dockerze panel domyślnie wiąże się z `127.0.0.1`; dostęp z LAN wymaga jawnego
-ustawienia `GUI_BIND_ADDRESS`.
+Docker domyślnie publikuje port na `127.0.0.1`. Dostęp z LAN wymaga jawnego
+ustawienia `GUI_BIND_ADDRESS` oraz `GUI_ALLOWED_HOSTS` dla odczytu bez tokenu. Jeśli przekierowanie Dockera zmienia adres
+połączenia widoczny dla panelu na adres mostu, zapis wymaga `GUI_AUTH_TOKEN`
+także z przeglądarki na hoście.
 
-CasaOS: zbuduj obraz (`docker compose build`) i zaimportuj `casaos-compose.yml`.
+CasaOS: zbuduj obraz (`docker compose build`), zaimportuj `casaos-compose.yml`
+i ustaw `GUI_AUTH_TOKEN` w środowisku kontenera przed pierwszym zapisem w panelu.
 
 - panel: `http://<adres-serwera>:8765`,
 - dane: `/DATA/AppData/cryptobot/data`,
@@ -481,7 +488,7 @@ To często **poprawne** zachowanie — filtry są celowo ostre. Sprawdź:
 
 ### Straciłem pieniądze w LIVE
 
-Zatrzymaj bota (`docker compose stop bot`), sprawdź `dex_live_trades.csv` i `dex_state.json`,
+Zatrzymaj bota (`docker compose stop webui`), sprawdź `dex_live_trades.csv` i `dex_state.json`,
 a następnie **nie uruchamiaj go ponownie bez analizy**. Kill switch blokuje
 nowe wejścia po przekroczeniu limitu, ale nie cofa strat.
 

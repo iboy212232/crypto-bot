@@ -989,6 +989,7 @@ class Engine:
         # Historia PAPER z ledgera. Transakcja bez wyniku (pnl None) nie wchodzi do statystyk.
         if self.ledger is not None:
             try:
+                self._check_live_ledger_state()
                 rows = self.ledger.history_rows("PAPER")
                 usable = [r for r in rows if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
                 self.trades.extend(usable)
@@ -998,6 +999,18 @@ class Engine:
             except LedgerError as e:
                 log.error(f"historia PAPER nie została wczytana z ledgera: {e}")
                 raise
+
+    def _check_live_ledger_state(self):
+        """Guard against a missing or stale JSON snapshot at startup."""
+        journal_ids = {entry.position.position_id for entry in self.ledger.load_open_positions()
+                       if entry.position.mode == "LIVE"}
+        tracked_ids = {pos.get("position_id") for pos in self.pos.values() if pos.get("real")}
+        tracked_ids.update(item["position"]["position_id"] for item in self.live_review.values()
+                           if (item.get("position") or {}).get("position_id"))
+        if journal_ids != tracked_ids or self.ledger.unresolved_executions():
+            self.recovery_required = True
+            log.error("[LIVE] stan nie odpowiada ledgerowi lub wykonanie jest nierozstrzygnięte. "
+                      "Wymagane uzgodnienie przed nowymi wejściami.")
 
     def _save(self):
         """Zapisuje pozycje, historię i stan limitów LIVE, jeśli trwałość jest włączona."""
@@ -1478,7 +1491,8 @@ class Engine:
     def _free_cash(self):
         """Wolne USD w portfelu quote: start + wpłaty - otwarte pozycje papierowe + wynik zamkniętych."""
         open_cost = sum(pos.get("usd") or TRADE_USD for pos in self.pos.values() if not pos.get("real"))
-        pnl = sum(t["pnl_usd"] for t in self.trades)
+        pnl = (self.ledger.paper_realized_pnl() if self.ledger is not None
+               else sum(t["pnl_usd"] for t in self.trades))
         return paper_wallet.free_cash(DEMO_START_USD, paper_wallet.deposits_total(WALLET_FILE),
                                       open_cost, pnl)
 

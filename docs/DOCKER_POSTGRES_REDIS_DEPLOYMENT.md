@@ -42,6 +42,7 @@ zależność `webui` od `bot`, `LIVE_MODE: off` oraz wszystkie zmienne
 | `REDIS_URL` | opcjonalna | Adres Redis dla aplikacji; domyślnie wewnętrzna sieć projektu |
 | `REDIS_PASSWORD` | opcjonalna | Hasło Redis dla przyszłego klienta; przekazywane też do `bot`/`webui` jako kontrat, obecnie nieodczytywane |
 | `GUI_BIND_ADDRESS` | opcjonalna | Adres hosta dla portu panelu; domyślnie `127.0.0.1` |
+| `GUI_AUTH_TOKEN` | do zapisu z sieci | Hasło użytkownika `cryptobot` i token Bearer do API panelu |
 
 Żadna z tych wartości nie jest zapisana w repozytorium. Sekrety ustawia
 operator w środowisku wdrożenia (nigdy w pilikach `.env` trzymanych w repo).
@@ -98,13 +99,13 @@ Na docelowym hoście z Docker Engine i Compose v2:
    `docker compose -f docker-compose.yml config --services`.
 3. Dopiero po akceptacji operatora:
    `docker compose up -d --build`.
-4. Obserwuj: `docker compose logs -f bot`, `docker compose logs -f webui`.
-5. Domyślnie panel jest dostępny tylko na `http://127.0.0.1:8765`. Operator
-   może jawnie ustawić `GUI_BIND_ADDRESS` na adres LAN, jeśli panel ma być
-   osiągalny z sieci lokalnej. To świadoma decyzja: panelu **nie należy
-   wystawiać bezpośrednio do internetu**, a dostęp z LAN nie zastępuje
-   uwierzytelniania ani firewalla. `GUI_HOST=0.0.0.0` wewnątrz kontenera
-   jest celowe i nie oznacza publikacji na wszystkich interfejsach hosta.
+4. Obserwuj: `docker compose logs -f webui` oraz logi bota w panelu.
+5. Domyślnie Docker publikuje panel na `http://127.0.0.1:8765`. Aby udostępnić
+   panel w zaufanej sieci lokalnej, ustaw `GUI_BIND_ADDRESS` na adres LAN oraz
+   skonfiguruj `GUI_AUTH_TOKEN` do zapisu. Jeśli Docker przekazuje połączenie z
+   adresem mostu, token jest potrzebny także do zapisu przez port hosta
+   `127.0.0.1:8765`. `GUI_HOST=0.0.0.0` włącza nasłuch wewnątrz kontenera,
+   a publikacją portu na hoście steruje `GUI_BIND_ADDRESS`.
 
 Nie dodano klienta Redis do `requirements.txt` w tym etapie — należy do
 etapu implementacji Market Data Client. Nie dodano backfillu ani watchlist

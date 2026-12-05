@@ -1,9 +1,12 @@
 """Kopie: ledger przez repo.backup, manifest, weryfikacja, retencja, plan odtworzenia."""
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import paper_wallet
 from settings_admin import maintenance as m
 from ml.ml_base.ledger_schema import initialize_ledger
 from tests.ledger_helpers import LedgerTestCase, closed, live, position
@@ -54,6 +57,47 @@ class BackupTests(LedgerTestCase):
         self.assertIn(str(model), [x["restore_to"] for x in plan["steps"]])
         (folder / "models" / "candidate_1.joblib").write_bytes(b"tampered")
         self.assertTrue(m.verify(folder))
+
+    def test_default_backup_verifies_runtime_state_and_paper_deposits(self):
+        state = self.dir / "bot-state.json"
+        state.write_text('{"positions": {}}', encoding="utf-8")
+        stage = self.dir / "live-stage.json"
+        stage.write_text('{"stage": 1}', encoding="utf-8")
+        deposits = self.dir / "paper-deposits.jsonl"
+        self.assertTrue(paper_wallet.add_deposit(deposits, 42)[0])
+        with patch.dict(os.environ, {"DEX_STATE_FILE": str(state), "DEX_WALLET_FILE": str(deposits),
+                                     "DEX_LIVE_STAGE_FILE": str(stage)}), \
+                patch.object(m, "sources", return_value=self.srcs), \
+                patch.object(m, "model_files", return_value=[]):
+            manifest = m.create(self.root)
+            explicit = m.create(self.root, self.srcs)
+        name = manifest["name"]
+        folder = self.root / name
+        self.assertEqual(set(explicit["files"]), set(self.srcs))
+        self.assertEqual(m.verify(folder), [])
+        steps = {step["file"]: step["restore_to"] for step in m.restore_plan(name, self.root)["steps"]}
+        self.assertEqual(steps["dex_state.json"], str(state))
+        self.assertEqual(steps["dex_live_stage.json"], str(stage))
+        self.assertEqual(steps["dex_wallet.jsonl"], str(deposits))
+        self.assertEqual((folder / "dex_state.json").read_bytes(), state.read_bytes())
+        self.assertEqual((folder / "dex_live_stage.json").read_bytes(), stage.read_bytes())
+        self.assertEqual(paper_wallet.deposits_total(folder / "dex_wallet.jsonl"), 42)
+        (folder / "dex_wallet.jsonl").write_text("", encoding="utf-8")
+        plan = m.restore_plan(name, self.root)
+        self.assertFalse(plan["verified"])
+        self.assertEqual(plan["steps"], [])
+
+    def test_default_backup_includes_deposits_when_databases_and_state_are_missing(self):
+        state = self.dir / "new-bot.json"
+        deposits = self.dir / "dex_wallet.jsonl"
+        self.assertTrue(paper_wallet.add_deposit(deposits, 42)[0])
+        with patch.dict(os.environ, {"DEX_STATE_FILE": str(state), "DEX_WALLET_FILE": "",
+                                     "DEX_LIVE_STAGE_FILE": ""}), \
+                patch.object(m, "sources", return_value={}), \
+                patch.object(m, "model_files", return_value=[]):
+            manifest = m.create(self.root)
+        self.assertEqual(set(manifest["files"]), {"dex_wallet.jsonl"})
+        self.assertEqual(m.verify(self.root / manifest["name"]), [])
 
     def test_import_dry_run_reports_new_duplicates_and_changes_nothing(self):
         self.repo.open_position(position("p1"))
@@ -153,11 +197,18 @@ class ResetPaperTests(LedgerTestCase):
         self.assertFalse(self.root.exists())
 
     def test_apply_deletes_paper_keeps_live_and_open_paper_and_is_idempotent(self):
+        with self.writer() as repo:
+            repo.open_position(position("old"))
+            repo.close_position(closed("old", exit_ts=1090, pnl_usd=2))
+            repo.prune_paper(1095, self.dir / "arch", apply=True)
+            self.assertEqual(repo.paper_realized_pnl(), 3)
         out = m.reset_paper(apply=True, confirm="RESET PAPER", **self.kw)
         self.assertEqual(out["deleted"], 1)
         self.assertEqual(out["keeps"], dict(paper_trades=0, live_trades=1, live_positions=1,
                                             open_paper_positions=1))
         self.assertEqual(m.verify(self.root / out["backup"]), [])
+        with self.reader() as repo:
+            self.assertEqual(repo.paper_realized_pnl(), 0)
         again = m.reset_paper(apply=True, confirm="RESET PAPER", **self.kw)
         self.assertEqual(again["deleted"], 0)
 

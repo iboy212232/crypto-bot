@@ -75,6 +75,22 @@ class PruneTests(LedgerTestCase):
                          ["p-new"])
         self.assertEqual(self.count("position_journal"), 1)
 
+    def test_retention_preserves_realized_pnl_across_restart(self):
+        self.trade("old-loss", exit_ts=100.0, pnl_usd=-20.25)
+        self.trade("recent-gain", exit_ts=10_000.0, pnl_usd=5.0)
+        self.assertAlmostEqual(self.repo.paper_realized_pnl(), -15.25)
+
+        self.repo.prune_paper(5_000.0, self.archive, apply=True)
+        self.repo.prune_paper(5_000.0, self.archive, apply=True)
+        with self.reader() as reader:
+            self.assertAlmostEqual(reader.paper_realized_pnl(), -15.25)
+            self.assertEqual(len(reader.history_rows()), 1)
+        self.restart()
+        self.assertAlmostEqual(self.repo.paper_realized_pnl(), -15.25)
+
+        self.repo.prune_paper(1e12, self.archive, apply=True, reset_pnl=True)
+        self.assertEqual(self.repo.paper_realized_pnl(), 0.0)
+
     def test_undelivered_outbox_event_is_archived_with_its_trade(self):
         self.old_trade("p-old", 100.0)
         report = self.repo.prune_paper(5_000.0, self.archive, apply=True)

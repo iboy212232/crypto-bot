@@ -180,13 +180,14 @@ class TTLCache:
                 return None
             return value
 
-    def set(self, key: str, value: Any):
+    def set(self, key: str, value: Any, *, max_ttl_sec: Optional[float] = None):
+        ttl = self.ttl_sec if max_ttl_sec is None else min(self.ttl_sec, max_ttl_sec)
         with self._lock:
             if len(self._data) >= self.max_entries and key not in self._data:
                 # evict oldest (arbitrary first key)
                 for k in list(self._data)[: max(1, len(self._data) // 10)]:
                     del self._data[k]
-            self._data[key] = (time.time() + self.ttl_sec, value)
+            self._data[key] = (time.time() + ttl, value)
 
 
 def _sleep(secs: float):

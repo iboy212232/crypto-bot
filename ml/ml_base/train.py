@@ -29,7 +29,7 @@ def load_frame(db_path=DEFAULT_DB):
     con = connect(db_path)
     try:
         rows = con.execute(
-            """SELECT ts,mint,strategy,features_json,net_return_pct
+            """SELECT ts,labelled_at,mint,strategy,features_json,net_return_pct
                FROM decisions WHERE labelled_at IS NOT NULL AND schema_version=?
                ORDER BY ts""",
             (SCHEMA_VERSION,),
@@ -41,11 +41,19 @@ def load_frame(db_path=DEFAULT_DB):
         features = json.loads(row["features_json"])
         records.append({
             "ts": row["ts"], "mint": row["mint"], "strategy": row["strategy"],
-            **features, "target": row["net_return_pct"],
+            **features, "labelled_at": row["labelled_at"], "target": row["net_return_pct"],
         })
     return pd.DataFrame(records, columns=[
-        "ts", "mint", *FEATURE_COLUMNS, *CATEGORICAL_COLUMNS, "target",
+        "ts", "mint", *FEATURE_COLUMNS, *CATEGORICAL_COLUMNS, "labelled_at", "target",
     ])
+
+
+def _training_rows_before(frame, mint_first, test_start):
+    train_mints = mint_first.index[mint_first < test_start]
+    available = frame.mint.isin(train_mints) & (frame.ts < test_start)
+    if "labelled_at" in frame.columns:
+        available &= frame["labelled_at"] < test_start
+    return frame[available]
 
 
 def chronological_split(frame):
@@ -57,23 +65,26 @@ def chronological_split(frame):
     test_start = float(mint_first.iloc[split_at])
     # Keep every mint first seen at the boundary on the holdout side; this
     # avoids splitting a same-scan timestamp cohort across train and test.
-    train_mints = set(mint_first[mint_first < test_start].index)
     test_mints = set(mint_first[mint_first >= test_start].index)
-    train = frame[frame.mint.isin(train_mints) & (frame.ts < test_start)]
+    train = _training_rows_before(frame, mint_first, test_start)
     test = frame[frame.mint.isin(test_mints)]
     return train, test
 
 
 def grouped_time_folds(frame, folds=5):
-    """Walidacja po mincie, w czasie: każdy fold testowy ma mints nieobecne w trenowaniu."""
+    """Create mint-disjoint walk-forward folds from first-seen timestamp cohorts."""
     import numpy as np
 
     first_seen = frame.groupby("mint")["ts"].min().sort_values(kind="stable")
-    chunks = np.array_split(np.array(list(first_seen.index)), folds + 1)
-    for i in range(1, folds + 1):
-        train_mints = set(np.concatenate(chunks[:i]))
-        test_mints = set(chunks[i])
-        yield (frame[frame.mint.isin(train_mints)], frame[frame.mint.isin(test_mints)])
+    chunks = np.array_split(first_seen.unique(), folds + 1)
+    for test_times in chunks[1:]:
+        if not len(test_times):
+            break
+        test_mints = first_seen.index[first_seen.isin(test_times)]
+        yield (
+            _training_rows_before(frame, first_seen, test_times[0]),
+            frame[frame.mint.isin(test_mints)],
+        )
 
 
 def _fit_candidate(train_frame, feature_columns):
@@ -120,10 +131,12 @@ def train(db_path=DEFAULT_DB, output_dir=None):
     test_mints = int(test_frame["mint"].nunique())
     if len(test_frame) < MIN_TEST_ROWS or test_mints < MIN_TEST_MINTS:
         raise ValueError("Holdout too small; collect more independent tokens.")
+    if train_frame.empty:
+        raise ValueError("No training outcomes were available before the holdout began.")
 
     from sklearn.metrics import mean_absolute_error
 
-    features = _usable_features(frame)
+    features = _usable_features(train_frame)
     model = _fit_candidate(train_frame, features)
     mae = float(mean_absolute_error(
         test_frame["target"].astype(float), model.predict(test_frame[features + CATEGORICAL_COLUMNS])))
@@ -136,10 +149,11 @@ def train(db_path=DEFAULT_DB, output_dir=None):
     for fold_train, fold_test in grouped_time_folds(frame):
         if len(fold_test) == 0 or len(fold_train) < MIN_ROWS:
             continue
-        fold_model = _fit_candidate(fold_train, features)
+        fold_features = _usable_features(fold_train)
+        fold_model = _fit_candidate(fold_train, fold_features)
         fold_mae = mean_absolute_error(
             fold_test["target"].astype(float),
-            fold_model.predict(fold_test[features + CATEGORICAL_COLUMNS]))
+            fold_model.predict(fold_test[fold_features + CATEGORICAL_COLUMNS]))
         fold_base = mean_absolute_error(
             fold_test["target"].astype(float),
             np.repeat(fold_train["target"].median(), len(fold_test)))

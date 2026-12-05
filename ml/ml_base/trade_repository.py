@@ -1335,7 +1335,17 @@ class SqliteTradeRepository:
                      reason=t.reason, hold_min=t.hold_min, source=t.source)
                 for t in items]
 
-    def prune_paper(self, cutoff_ts, archive_dir, apply=False) -> dict:
+    def paper_realized_pnl(self) -> float:
+        """PAPER buying power includes trades moved to the retention archive."""
+        with self._read() as con:
+            row = con.execute(
+                "SELECT COALESCE(SUM(pnl_usd), 0) + COALESCE(("
+                "SELECT value FROM ledger_meta WHERE key='archived_paper_pnl_usd'), 0) "
+                "FROM trades WHERE mode='PAPER' AND pnl_pct IS NOT NULL"
+            ).fetchone()
+        return float(row[0])
+
+    def prune_paper(self, cutoff_ts, archive_dir, apply=False, *, reset_pnl=False) -> dict:
         """Usuwa zamknięte transakcje PAPER z ``exit_ts`` przed ``cutoff_ts``.
 
         Najpierw zapisuje kopię (JSONL.gz w ``archive_dir``) wszystkich powiązanych
@@ -1344,22 +1354,34 @@ class SqliteTradeRepository:
         """
         report = dict(cutoff_ts=cutoff_ts, selected=0, applied=False, archive=None, deleted=0)
         with self._write() as con:
-            found = con.execute("SELECT trade_id, position_id FROM trades "
+            found = con.execute("SELECT trade_id, position_id, pnl_usd, pnl_pct FROM trades "
                                 "WHERE mode='PAPER' AND exit_ts < ? ORDER BY seq",
                                 (cutoff_ts,)).fetchall()
             # Zdarzenia outbox trafiają do archiwum razem z transakcją. Niedostarczone
             # nie blokują retencji: konsument z etapu 7 jeszcze nie istnieje, a kopia
             # zachowuje zdarzenie.
-            chosen = list(found)
-            report["selected"] = len(chosen)
-            if not apply or not chosen:
+            report["selected"] = len(found)
+            if not apply:
                 return report
-            trade_ids = [t for t, _ in chosen]
-            position_ids = [p for _, p in chosen]
+            if reset_pnl:
+                cleared = con.execute("DELETE FROM ledger_meta WHERE key='archived_paper_pnl_usd'")
+                if cleared.rowcount:
+                    self._bump(con)
+            if not found:
+                return report
+            trade_ids = [row[0] for row in found]
+            position_ids = [row[1] for row in found]
             events = [f"trade_closed:{t}" for t in trade_ids]
             archive = _write_archive(archive_dir, self._now(), con, trade_ids, position_ids,
                                      events)
             report["archive"] = archive
+            if not reset_pnl:
+                archived_pnl = sum(pnl for _, _, pnl, pct in found
+                                   if pnl is not None and pct is not None)
+                con.execute(
+                    "INSERT INTO ledger_meta(key,value) VALUES ('archived_paper_pnl_usd',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = value + excluded.value",
+                    (archived_pnl,))
             for table, column, keys in (
                     ("trade_corrections", "trade_id", trade_ids),
                     ("trade_link_candidates", "trade_id", trade_ids),

@@ -9,12 +9,12 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import dex_bot
 from gui import app
 from paper_trades import LEGACY_PAPER_TRADE_FIELDS, PAPER_TRADE_FIELDS, load_paper_trades
-from tests.ledger_helpers import use_temp_ledger
+from tests.ledger_helpers import confirmed, intent, live, use_temp_ledger
 
 LEGACY_ROW = ["{ts}", "{arm}", "{name}", "{mint}", "{pnl_usd}", "{pnl_pct}", "{reason}", "{hold_min}"]
 
@@ -55,6 +55,27 @@ class HistoryTestCase(unittest.TestCase):
         repo = dex_bot.open_trade_ledger()
         return repo.import_legacy_paper(loaded.rows, loaded.ordinals, str(self.path), "sha",
                                         rows_rejected=len(loaded.errors))
+
+
+class EngineStartupTests(HistoryTestCase):
+    def test_missing_state_blocks_live_entries_when_ledger_has_a_position(self):
+        repo = dex_bot.open_trade_ledger()
+        repo.open_position(live())
+        repo.prepare_execution("L1", intent("buy"))
+        repo.update_execution("buy", confirmed("buy", token_amount=1000))
+
+        with patch.object(dex_bot, "STATE_FILE", str(self.dir / "missing-state.json")):
+            engine = dex_bot.Engine()
+
+        self.assertEqual(engine.pos, {})
+        self.assertTrue(engine.recovery_required)
+        self.assertFalse(engine._live_risk_ok())
+
+    def test_missing_state_is_normal_for_a_fresh_ledger(self):
+        with patch.object(dex_bot, "STATE_FILE", str(self.dir / "missing-state.json")):
+            engine = dex_bot.Engine()
+
+        self.assertFalse(engine.recovery_required)
 
 
 class LoaderTests(HistoryTestCase):
@@ -210,6 +231,21 @@ class PanelTests(HistoryTestCase):
         self.assertEqual(paper["pnl_usd"], -4.0)                  # -10 + 5 + 1
         self.assertAlmostEqual(paper["win"], 66.7, places=1)     # 2 z 3 dodatnie
 
+    def test_archived_pnl_remains_in_panel_and_engine_cash(self):
+        self.import_rows(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000, pnl_usd="-20")])
+        self.patch_panel()
+        with patch.object(app, "config_get", side_effect=lambda key, default="": default):
+            before = app.snapshot()["paper"]["cash_usd"]
+            dex_bot.open_trade_ledger().prune_paper(2000, self.dir / "archive", apply=True)
+            after = app.snapshot()["paper"]
+        self.assertEqual(before, 980.0)
+        self.assertEqual(after["cash_usd"], before)
+        self.assertEqual(after["n"], 0)
+        with patch.object(dex_bot, "STATE_FILE", str(self.dir / "no_state.json")), \
+                patch.object(dex_bot, "WALLET_FILE", str(self.dir / "no_wallet.jsonl")), \
+                patch.object(dex_bot, "DEMO_START_USD", 1000):
+            self.assertEqual(dex_bot.Engine()._free_cash(), before)
+
     def test_history_api_sorts_newest_first_before_paging(self):
         self.import_rows(LEGACY_PAPER_TRADE_FIELDS,
                          [legacy(1000), canonical(2000), legacy(1500), canonical(3000), canonical(2500)])
@@ -230,6 +266,21 @@ class PanelTests(HistoryTestCase):
         self.patch_panel()
         res = app._trade_history_payload({"limit": "10"})
         self.assertEqual([t["arm"] for t in res["trades"]], ["a", "b"])
+
+    def test_history_routes_reject_invalid_pagination_before_reading_trades(self):
+        request = object.__new__(app.Handler)
+        request.headers = {"Host": "localhost"}
+        request._json = Mock()
+        with patch.object(app, "GUI_AUTH_TOKEN", ""), patch.object(app, "_trade_history_payload") as payload:
+            for path in ("/api/trades", "/api/trade-history", "/api/trade_history"):
+                for query in ("limit=abc", "offset=1.5", "limit=", "limit=0", "offset=-1"):
+                    with self.subTest(path=path, query=query):
+                        request._json.reset_mock()
+                        request.path = f"{path}?{query}"
+                        request.do_GET()
+                        request._json.assert_called_once()
+                        self.assertEqual(request._json.call_args.args[1], 400)
+            payload.assert_not_called()
 
     def test_chart_resolves_trade_by_ledger_id(self):
         self.import_rows(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000), legacy(1001)])
