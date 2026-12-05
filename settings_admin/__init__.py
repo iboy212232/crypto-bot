@@ -14,16 +14,19 @@ from pathlib import Path
 from ml.ml_base.ledger_schema import default_ledger_path
 
 # restart: bot czyta .env przy starcie, więc każda zmiana wymaga restartu (Faza 1).
+# default: wartość bota, gdy ani panel, ani .env jej nie ustawia (musi zgadzać się z dex_bot/
+# ai_advisor; pilnuje tego test). Panel ją tylko pokazuje, nic jej nie zapisuje.
 SCHEMA = {
-    "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True),
-    "MIN_AGE_MIN": dict(type=float, min=0.5, max=10_080, restart=True),
-    "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True),
-    "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True),
-    "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True),
-    "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True),
+    "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True, default="0"),
+    "MIN_AGE_MIN": dict(type=float, min=0.5, max=10_080, restart=True, default="10"),
+    "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True, default="15000"),
+    "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True, default="150"),
+    "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True, default="2.0"),
+    "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True,
+                    default="off"),
     # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera
     # (NTFY_TOKEN, NTFY_URL) są tylko w środowisku: zmieniony z panelu adres wysłałby token obcemu hostowi.
-    "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False),
+    "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False, default="off"),
     "NTFY_TOPIC": dict(type=str, regex=r"[A-Za-z0-9_-]{1,64}", restart=False),
     # zdarzenia wyciszone z panelu (lista po przecinku); puste = wszystkie wysyłane
     "NTFY_MUTE": dict(type=str, regex=r"[a-z_,]{0,200}", restart=False),
@@ -89,7 +92,7 @@ def get_all(path=None):
 def spec_info(key):
     spec = SCHEMA[key]
     info = dict(type=spec["type"].__name__, restart_required=spec["restart"])
-    info.update({n: spec[n] for n in ("min", "max", "choices", "regex") if n in spec})
+    info.update({n: spec[n] for n in ("min", "max", "choices", "regex", "default") if n in spec})
     return info
 
 

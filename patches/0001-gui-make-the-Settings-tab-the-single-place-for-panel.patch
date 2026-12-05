@@ -1,0 +1,657 @@
+From 909b9a0c0edcde7168359a39980672cad3a3c765 Mon Sep 17 00:00:00 2001
+From: MP <mp@example.com>
+Date: Fri, 4 Dec 2026 15:19:54 +0000
+Subject: gui: make the Settings tab the single place for panel settings
+
+The Settings tab only had a button and the AI chat, while panel overrides
+lived in the Administracja modal as raw env-name text fields with no current
+value, units or validation, and a single override could not be undone.
+
+- Settings tab: grouped form (entries and risk, AI advisor, ntfy) with Polish
+  labels, help, units, current value and its source (panel / .env / default),
+  per-field restore, inline validation, risky-value warnings with confirm,
+  sticky save bar with result and restart notice.
+- Administracja keeps backups and reset only.
+- GET /api/admin/settings also returns effective, source, env_value, default;
+  POST accepts {"clear": [keys]} to remove overrides (logged in history).
+- settings_admin.SCHEMA gets display-only defaults; a test keeps them equal
+  to the bot's getenv defaults. Wizard hint: default multiplier is 2.0.
+
+No change to trading logic, bot defaults, validation ranges or secrets.
+
+---
+ gui/app.py                      |  43 +++-
+ gui/index.html                  | 369 +++++++++++++++++++++++++++++---
+ settings_admin/__init__.py      |  19 +-
+ tests/test_gui_settings_page.py |  84 ++++++++
+ 4 files changed, 470 insertions(+), 45 deletions(-)
+ create mode 100644 tests/test_gui_settings_page.py
+
+diff --git a/gui/app.py b/gui/app.py
+index 7a6bf1a..c3b4a86 100644
+--- a/gui/app.py
++++ b/gui/app.py
+@@ -401,6 +401,39 @@ def _settings_readable():
+         return False
+ 
+ 
++def admin_settings_view():
++    """Ustawienia dla panelu: schemat, zapisane nadpisanie i wartość, której bot użyje.
++
++    ``source``: "panel" (nadpisanie z panelu), "env" (.env/compose) albo "default" (domyślna bota).
++    Klucze ze SCHEMA nie są sekretami, więc wartości można pokazać wprost.
++    """
++    out = settings_admin.get_all() if _settings_readable() else {
++        k: settings_admin.spec_info(k) for k in settings_admin.SCHEMA}
++    env = SETUP.read_env(ENV_FILE)
++    for key, info in out.items():
++        stored, from_env = info.get("value"), env.get(key) or os.getenv(key)
++        info["env_value"] = from_env or ""      # co wróci po „Przywróć” (usunięciu nadpisania)
++        if stored not in (None, ""):
++            info.update(effective=stored, source="panel")
++        elif from_env not in (None, ""):
++            info.update(effective=from_env, source="env")
++        else:
++            info.update(effective=info.get("default", ""), source="default")
++    return out
++
++
++def admin_settings_clear(keys, actor="owner"):
++    """Usuwa nadpisania z panelu (znów obowiązuje .env/domyślne). Zwraca klucze wymagające restartu."""
++    if not isinstance(keys, list) or not keys:
++        raise settings_admin.SettingsError("brak ustawień do przywrócenia")
++    unknown = [k for k in keys if k not in settings_admin.SCHEMA]
++    if unknown:
++        raise settings_admin.SettingsError(f"{', '.join(map(str, unknown))}: nieznane ustawienie")
++    for key in keys:
++        settings_admin.clear(key, actor)
++    return [k for k in keys if settings_admin.SCHEMA[k]["restart"]]
++
++
+ def config_get(key, default=""):
+     """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
+     if key in settings_admin.SCHEMA:
+@@ -2202,7 +2235,7 @@ class Handler(BaseHTTPRequestHandler):
+                                             interval=(qs.get("interval") or [None])[0]))
+         elif route == "/api/admin/settings":
+             if self._admin_ok():
+-                self._json({"ok": True, "settings": settings_admin.get_all()})
++                self._json({"ok": True, "settings": admin_settings_view()})
+         elif route == "/api/admin/backups":
+             if self._admin_ok():
+                 from settings_admin import maintenance
+@@ -2297,8 +2330,12 @@ class Handler(BaseHTTPRequestHandler):
+                 return
+             try:
+                 payload = json.loads(self._read_small() or b"{}")
+-                restart = settings_admin.update(
+-                    payload.get("changes") if isinstance(payload, dict) else None, "owner")
++                if not isinstance(payload, dict):
++                    payload = {}
++                if "clear" in payload:          # "Przywróć": usuń nadpisanie, wraca .env/domyślne
++                    restart = admin_settings_clear(payload.get("clear"))
++                else:
++                    restart = settings_admin.update(payload.get("changes"), "owner")
+             except (ValueError, UnicodeDecodeError) as e:   # w tym SettingsError
+                 self._json({"ok": False, "msg": str(e)}, 400)
+                 return
+diff --git a/gui/index.html b/gui/index.html
+index cb69cdd..2c37bd9 100644
+--- a/gui/index.html
++++ b/gui/index.html
+@@ -123,6 +123,62 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
+   .sidebar button{width:40px;height:40px}
+ }
+ 
++/* ---- Ustawienia ---- */
++.st-wrap{max-width:760px;display:grid;gap:14px;margin-bottom:14px}
++.st-title{font-size:18px;color:var(--txt);text-transform:none;letter-spacing:0;margin:0 0 4px}
++.st-head .hint{margin:0}
++#st_form{display:grid;gap:14px}
++.st-group>h2{align-items:center}
++.st-tag{font-size:11px;font-weight:500;color:var(--warn);border:1px solid #54441c;border-radius:999px;padding:1px 8px;white-space:nowrap}
++.st-tag.now{color:var(--pos);border-color:#1e4a33}
++.st-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,270px);gap:6px 16px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}
++.st-row:last-child{border-bottom:0}
++.st-row.st-col{grid-template-columns:1fr}
++.st-row.dirty .st-lbl::after{content:" • zmienione";color:var(--accent);font-weight:500;font-size:12px}
++.st-lbl{font-weight:600;color:var(--txt)}
++.st-lbl label{cursor:pointer}
++.st-row .hint{margin:2px 0 0}
++.st-ctl{display:grid;gap:6px;justify-items:stretch}
++.st-in{display:flex;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px}
++.st-in:focus-within{outline:2px solid var(--accent);outline-offset:1px}
++.st-in input,.st-in select{flex:1;min-width:0;background:transparent;border:0;color:var(--txt);font:inherit;font-size:16px;padding:9px 12px;outline:none}
++.st-in select{appearance:auto}
++.st-in .u{color:var(--dim);padding-right:12px;white-space:nowrap}
++.st-in.bad{border-color:var(--neg)}
++.st-time{display:flex;align-items:center;gap:6px}
++.st-time .st-in{flex:1;min-width:0}
++.st-time input{padding:9px 6px 9px 10px;font-size:15px}
++.st-src{font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
++.st-src button{min-height:28px;padding:2px 10px;font-size:12px}
++.st-err{font-size:12px;color:var(--neg)}
++.st-warn{font-size:12px;color:var(--warn)}
++.st-opts{display:grid;gap:6px}
++.st-opt{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:start;border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer}
++.st-opt:has(input:checked){border-color:var(--accent);background:var(--active)}
++.st-opt input{margin:4px 0 0;width:16px;height:16px;accent-color:var(--accent)}
++.st-opt b{font-weight:600}
++.st-opt .hint{grid-column:2;margin:0}
++.st-events{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px}
++.st-events label{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px 10px;cursor:pointer;min-height:44px}
++.st-events input{width:16px;height:16px;accent-color:var(--accent)}
++.st-events .crit{font-size:11px;color:var(--warn);margin-left:auto}
++.st-more summary{cursor:pointer;color:var(--dim);font-size:12px;padding:6px 0}
++.st-bar{position:sticky;bottom:0;z-index:2;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;
++        background:#1a2030;border:1px solid #2c3550;border-radius:14px;padding:10px 14px;box-shadow:0 -8px 24px rgba(0,0,0,.35)}
++.st-bar.ok{border-color:#1e4a33}
++.st-bar.idle{display:none}
++.st-bar.err{border-color:#5c2330}
++.st-bar-btns{display:flex;gap:8px;margin-left:auto}
++#st_bar_msg{font-size:13px}
++@media (max-width:900px){
++  .st-bar{bottom:60px}
++}
++@media (max-width:600px){
++  .st-row{grid-template-columns:1fr}
++  .st-bar-btns{width:100%}
++  .st-bar-btns button{flex:1;min-height:44px}
++}
++
+ /* ---- terminal panels (UI 2.0) ---- */
+ .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+ .board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+@@ -238,14 +294,9 @@ button{min-height:36px;font-size:14px;border-radius:10px}
+ <div id="admin" class="modal" hidden>
+   <div class="box">
+     <h2>Administracja</h2>
+-    <div class="hint">Na razie każdy, kto widzi panel, jest administratorem (do czasu wprowadzenia użytkowników). Zmiany ustawień: bez restartu działają NTFY_*, reszta po restarcie bota.</div>
+-    <h3>Ustawienia</h3>
+-    <div id="a_settings"></div>
+-    <h3>Powiadomienia (ntfy)</h3>
+-    <div class="actions"><button id="a_ntfy_test">Wyślij test</button></div>
+-    <div id="a_ntfy_cfg" class="hint"></div>
+-    <div id="a_ntfy_events"></div>
+-    <pre id="a_ntfy" class="hint"></pre>
++    <div class="hint">Na razie każdy, kto widzi panel, jest administratorem (do czasu wprowadzenia użytkowników).</div>
++    <div class="actions"><span class="hint" style="margin:0">Ustawienia bota i powiadomienia są w zakładce Ustawienia.</span>
++      <button id="a_goto_settings">Przejdź do Ustawień</button></div>
+     <h3>Kopie zapasowe</h3>
+     <div class="actions"><button id="a_backup">Utwórz kopię</button></div>
+     <pre id="a_backups" class="hint"></pre>
+@@ -358,7 +409,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
+         <div class="field"><label for="s_scan">Skan nowych pul co (s)</label><input id="s_scan" type="number" min="30" step="30"></div>
+         <div class="field"><label for="s_risk">Max mnożnik ryzyka</label><input id="s_risk" type="number" min="1" step="0.1"></div>
+         <div class="field"><label for="s_maxpos">Max pozycja (USD, 0=auto)</label><input id="s_maxpos" type="number" min="0" step="1"></div>
+-        <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 150 s, mnożnik 2.5.</div>
++        <div class="hint">Niższe wartości = więcej wejść i wyższe ryzyko. Domyślnie: 10 min, 15000 USD, 150 s, mnożnik 2.0.</div>
+       </div>
+     </div>
+ 
+@@ -582,7 +633,59 @@ button{min-height:36px;font-size:14px;border-radius:10px}
+   </section></div></div>
+ </main>
+ <main class="view" id="view-st">
+-  <div class="actions"><button id="open_setup" class="primary">Otwórz konfigurację</button></div>
++  <div class="st-wrap">
++  <div class="st-head">
++    <h2 class="st-title">Ustawienia</h2>
++    <p class="hint">Wartości zapisane tutaj mają pierwszeństwo przed plikiem <code>.env</code>. Przy każdym polu widać, skąd pochodzi obecna wartość.</p>
++  </div>
++  <div id="st_load" class="hint">Wczytuję ustawienia…</div>
++  <form id="st_form" novalidate hidden>
++    <section class="st-group">
++      <h2>Wejścia i ryzyko <span class="st-tag">po restarcie bota</span></h2>
++      <div class="pad" id="st_trade"></div>
++    </section>
++    <section class="st-group">
++      <h2>Doradca AI <span class="st-tag">po restarcie bota</span></h2>
++      <div class="pad" id="st_ai"></div>
++    </section>
++    <section class="st-group">
++      <h2>Powiadomienia na telefon (ntfy) <span class="st-tag now">działa od razu</span></h2>
++      <div class="pad">
++        <div id="st_ntfy"></div>
++        <div class="st-row st-col">
++          <div class="st-lbl">O czym powiadamiać</div>
++          <div id="st_events" class="st-events"></div>
++        </div>
++        <div class="st-row">
++          <div><div class="st-lbl">Powiadomienie testowe</div><div class="hint" id="st_ntfy_status"></div></div>
++          <div class="st-ctl"><button type="button" id="st_ntfy_test">Wyślij test</button></div>
++        </div>
++        <details class="st-more"><summary>Ostatnie powiadomienia</summary><pre id="st_ntfy_hist" class="hint"></pre></details>
++      </div>
++    </section>
++    <div class="st-bar idle" id="st_bar" role="status" aria-live="polite">
++      <span id="st_bar_msg">Brak zmian</span>
++      <span class="st-bar-btns">
++        <button type="button" id="st_undo" class="ghost" disabled>Cofnij zmiany</button>
++        <button type="submit" id="st_save" class="primary" disabled>Zapisz zmiany</button>
++      </span>
++    </div>
++  </form>
++  <section class="st-group">
++    <h2>Tryb pracy, klucze API i portfel</h2>
++    <div class="pad">
++      <p class="hint">Przełączanie PAPER/LIVE, RPC, klucze API, kwota na pozycję i portfel są w kreatorze konfiguracji. Zapis kreatora restartuje bota uruchomionego z panelu.</p>
++      <div class="actions"><button id="open_setup" type="button">Otwórz kreator konfiguracji</button></div>
++    </div>
++  </section>
++  <section class="st-group">
++    <h2>Kopie zapasowe i reset danych</h2>
++    <div class="pad">
++      <p class="hint">Tworzenie kopii, reset historii papierowej, danych ML lub nadpisań z panelu (z podglądem przed wykonaniem).</p>
++      <div class="actions"><button id="st_open_admin" type="button">Otwórz administrację</button></div>
++    </div>
++  </section>
++  </div>
+   <div class="board"><div class="span2"><section>
+     <h2>AI pomocnik</h2>
+     <div class="pad">
+@@ -1263,34 +1366,232 @@ const adminTime = (t) => t ? new Date(t * 1000).toLocaleString() : '';
+ function adminMsg(t, bad) { const m = $('a_msg'); m.textContent = t; m.style.color = bad ? 'var(--bad, #e66)' : ''; }
+ async function adminLoad() {
+   try {
+-    const [st, nt, bk] = await Promise.all([adminCall('/api/admin/settings'), adminCall('/api/admin/notifications'), adminCall('/api/admin/backups')]);
+-    $('a_settings').innerHTML = Object.entries(st.settings).filter(([k]) => k !== 'NTFY_MUTE').map(([k, v]) =>
+-      `<div class="field"><label>${esc(k)}${v.restart_required ? ' (restart)' : ''}</label>` +
+-      `<input data-key="${esc(k)}" value="${esc(v.value ?? '')}" placeholder="z .env / domyślne"></div>`).join('') +
+-      '<div class="actions"><button id="a_save">Zapisz ustawienia</button></div>';
+-    $('a_save').onclick = adminSave;
+-    const ns = nt.status || {};
+-    $('a_ntfy_cfg').textContent = (ns.enabled ? 'włączone' : 'wyłączone') + ' · serwer: ' + (ns.url || 'brak (NTFY_URL w środowisku)') + ' · temat: ' + (ns.topic || 'brak');
+-    $('a_ntfy_events').innerHTML = (ns.events || []).map(e =>
+-      `<label class="chk"><input type="checkbox" data-ev="${esc(e.name)}" ${(ns.muted || []).includes(e.name) ? '' : 'checked'}> ${esc(e.name)}${e.critical ? ' (krytyczne)' : ''}</label>`).join(' ') +
+-      ((ns.events || []).length ? ' <button id="a_ev_save">Zapisz zdarzenia</button>' : '');
+-    if ($('a_ev_save')) $('a_ev_save').onclick = async () => {
+-      const muted = [...document.querySelectorAll('#a_ntfy_events input[data-ev]')].filter(i => !i.checked).map(i => i.dataset.ev).join(',');
+-      try { await adminCall('/api/admin/settings', {changes: {NTFY_MUTE: muted}}); adminMsg('Zdarzenia zapisane'); adminLoad(); } catch (e) { adminMsg(e.message, true); }
+-    };
+-    $('a_ntfy').textContent = (nt.history || []).slice(0, 5).map(h => `${adminTime(h.created_at)} ${h.event} ${h.status}`).join('\n') || 'brak historii';
++    const bk = await adminCall('/api/admin/backups');
+     $('a_backups').textContent = (bk.backups || []).slice(0, 5).map(b => `${adminTime(b.created)} ${b.name}`).join('\n') || 'brak kopii';
+   } catch (e) { adminMsg(e.message, true); }
+ }
+-async function adminSave() {
+-  const changes = {};
+-  document.querySelectorAll('#a_settings input[data-key]').forEach(i => { if (i.value !== '') changes[i.dataset.key] = i.value; });
++
++/* ---- Ustawienia: opis pól (etykiety dla człowieka, jednostki, pomoc, ostrzeżenia) ---- */
++const ST_FIELDS = {
++  MIN_AGE_MIN: {group: 'st_trade', label: 'Minimalny wiek tokena', unit: 'min', step: '0.5',
++    help: 'Bot nie kupuje tokenów młodszych niż tyle minut. Mniej = więcej wejść i większe ryzyko rug pulla.',
++    warn: v => v < 2 ? 'Bardzo młode tokeny to najczęstsze rug pulle.' : ''},
++  MIN_LIQ: {group: 'st_trade', label: 'Minimalna płynność puli', unit: 'USD', step: '100',
++    help: 'Pule z mniejszą płynnością są pomijane. Mała płynność = duży poślizg przy wyjściu.',
++    warn: v => v < 5000 ? 'Przy płynności poniżej 5000 USD wyjście może zjeść dużą część zysku.' : ''},
++  MAX_RISK_MULT: {group: 'st_trade', label: 'Maks. mnożnik pozycji', unit: '×', step: '0.1',
++    help: 'Przy wysokiej pewności pozycja rośnie do TRADE_USD × ten mnożnik.',
++    warn: v => v > 3 ? 'Pojedyncza pozycja może być ponad 3× większa niż zwykła.' : ''},
++  MAX_POSITION_USD: {group: 'st_trade', label: 'Maks. pozycja', unit: 'USD', step: '1',
++    help: 'Twardy sufit jednej pozycji. 0 = automatycznie (TRADE_USD × mnożnik).'},
++  SCAN_SEC: {group: 'st_trade', label: 'Skanuj nowe pule co', unit: 's', step: '10',
++    help: 'Krócej = szybsze wejścia, ale więcej zapytań do darmowych API (ryzyko blokad 429).',
++    warn: v => v < 30 ? 'Skan częściej niż co 30 s często kończy się limitami darmowych API.' : ''},
++  AI_MODE: {group: 'st_ai', label: 'Tryb doradcy AI', kind: 'radio',
++    options: {off: ['Wyłączony', 'AI nie jest używane.'],
++              shadow: ['Shadow (test)', 'AI tylko zapisuje swoje werdykty do porównania; nie wpływa na bota.'],
++              veto: ['Veto', 'AI może zablokować wejście. Włącz dopiero po teście w trybie shadow.'],
++              helper: ['Pomocnik', 'AI tylko odpowiada na pytania w panelu poniżej.']},
++    warn: v => v === 'veto' ? 'W trybie veto błąd lub brak odpowiedzi AI może blokować wejścia.' : ''},
++  NTFY_ENABLED: {group: 'st_ntfy', label: 'Powiadomienia', kind: 'select',
++    options: {off: ['Wyłączone'], on: ['Włączone']},
++    help: 'Wysyła powiadomienia do aplikacji ntfy na telefonie.'},
++  NTFY_TOPIC: {group: 'st_ntfy', label: 'Temat ntfy', kind: 'text', placeholder: 'np. cryptobot-alerty',
++    help: 'Ten sam temat subskrybujesz w aplikacji ntfy. Litery, cyfry, - i _ (do 64 znaków).'},
++  NTFY_QUIET: {group: 'st_ntfy', label: 'Cisza nocna', kind: 'quiet',
++    help: 'W tych godzinach (czas serwera) zwykłe powiadomienia czekają. Krytyczne przychodzą zawsze. Puste = bez ciszy.'},
++};
++const ST_EVENTS = {
++  needs_review: 'Transakcja wymaga sprawdzenia', kill_switch: 'Bot zatrzymany przez limit strat',
++  execution_failed: 'Nieudana transakcja', backup_failed: 'Nieudana kopia zapasowa',
++  position_closed: 'Zamknięta pozycja', bot_started: 'Start bota',
++};
++const ST_SRC = {panel: 'ustawione w panelu', env: 'z pliku .env', default: 'domyślne bota'};
++let stData = null;     // {settings, ntfy}
++let stClear = new Set();
++
++function stFieldHtml(key, info) {
++  const f = ST_FIELDS[key], id = 'st_f_' + key, val = info.effective ?? '';
++  let ctl;
++  if (f.kind === 'radio') {
++    ctl = `<div class="st-opts" role="radiogroup" aria-label="${esc(f.label)}">` + Object.entries(f.options).map(([v, [t, h]]) =>
++      `<label class="st-opt"><input type="radio" name="${id}" value="${esc(v)}" data-key="${key}" ${v === val ? 'checked' : ''}><b>${esc(t)}</b><span class="hint">${esc(h)}</span></label>`).join('') + '</div>';
++  } else if (f.kind === 'select') {
++    ctl = `<div class="st-in"><select id="${id}" data-key="${key}">` + Object.entries(f.options).map(([v, [t]]) =>
++      `<option value="${esc(v)}" ${v === val ? 'selected' : ''}>${esc(t)}</option>`).join('') + '</select></div>';
++  } else if (f.kind === 'quiet') {
++    const [a, b] = String(val).split('-');
++    ctl = `<div class="st-time" data-key="${key}" id="${id}"><span class="st-in"><input type="time" aria-label="Cisza od" value="${esc(a || '')}"></span>–<span class="st-in"><input type="time" aria-label="Cisza do" value="${esc(b || '')}"></span></div>`;
++  } else if (f.kind === 'text') {
++    ctl = `<div class="st-in"><input id="${id}" data-key="${key}" value="${esc(val)}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" spellcheck="false"></div>`;
++  } else {
++    ctl = `<div class="st-in"><input id="${id}" data-key="${key}" type="number" inputmode="decimal" min="${info.min}" max="${info.max}" step="${f.step || 'any'}" value="${esc(val)}"><span class="u">${esc(f.unit || '')}</span></div>`;
++  }
++  const def = info.default !== undefined && info.default !== '' ? `domyślnie ${esc(info.default)}${f.unit ? ' ' + esc(f.unit) : ''}` : '';
++  const src = `<div class="st-src"><span>${esc(ST_SRC[info.source] || '')}${info.source !== 'default' && def ? ' · ' + def : ''}</span>` +
++    (info.source === 'panel' ? `<button type="button" class="ghost" data-clear="${key}" title="Usuń wartość z panelu; znów obowiązuje .env lub domyślna">Przywróć</button>` : '') + '</div>';
++  const wide = f.kind === 'radio';
++  return `<div class="st-row${wide ? ' st-col' : ''}" data-row="${key}">
++    <div><div class="st-lbl">${f.kind === 'radio' ? esc(f.label) : `<label for="${id}">${esc(f.label)}</label>`}</div>${f.help ? `<div class="hint">${esc(f.help)}</div>` : ''}${wide ? '' : src}</div>
++    <div class="st-ctl">${ctl}<div class="st-err" data-err="${key}"></div><div class="st-warn" data-warn="${key}"></div>${wide ? src : ''}</div>
++  </div>`;
++}
++
++function stRead(key) {
++  const f = ST_FIELDS[key];
++  if (f.kind === 'radio') return (document.querySelector(`input[name="st_f_${key}"]:checked`) || {}).value ?? '';
++  if (f.kind === 'quiet') {
++    const [a, b] = [...$('st_f_' + key).querySelectorAll('input')].map(i => i.value);
++    return a || b ? `${a}-${b}` : '';
++  }
++  return $('st_f_' + key).value.trim();
++}
++
++function stMuted() {
++  return [...document.querySelectorAll('#st_events input[data-ev]')].filter(i => !i.checked).map(i => i.dataset.ev).sort().join(',');
++}
++
++/* Zwraca {changes, errors, warnings}; porównuje z wartością, której bot używa teraz. */
++function stCollect() {
++  const changes = {}, errors = {}, warnings = [];
++  for (const key of Object.keys(ST_FIELDS)) {
++    const info = stData.settings[key];
++    if (!info) continue;
++    const raw = stRead(key), was = String(stBase(key));
++    const f = ST_FIELDS[key];
++    if (info.type === 'float') {
++      if (raw === '') { if (was !== '') errors[key] = 'Podaj liczbę albo użyj „Przywróć”.'; continue; }
++      const n = Number(raw);
++      if (!Number.isFinite(n)) { errors[key] = 'To musi być liczba.'; continue; }
++      if (n < info.min || n > info.max) { errors[key] = `Dozwolony zakres: ${info.min} – ${info.max}.`; continue; }
++      if (f.warn && f.warn(n)) warnings.push([key, f.warn(n)]);
++      if (Number(was) !== n || was === '') changes[key] = raw;
++    } else {
++      if (raw === was) continue;              // bez zmiany: nie oceniamy starej wartości z .env
++      if (info.regex && !new RegExp('^(?:' + info.regex + ')$').test(raw)) {
++        errors[key] = key === 'NTFY_QUIET' ? 'Ustaw obie godziny albo zostaw obie puste.' : 'Dozwolone: litery, cyfry, - i _ (do 64 znaków).';
++        continue;
++      }
++      if (f.warn && f.warn(raw)) warnings.push([key, f.warn(raw)]);
++      if (raw !== was) changes[key] = raw;
++    }
++  }
++  const muted = stMuted();
++  if (muted !== (stData.ntfy.muted || []).slice().sort().join(',')) changes.NTFY_MUTE = muted;
++  return {changes, errors, warnings};
++}
++
++/* Wartość, do której porównujemy pole: po „Przywróć” to ta z .env albo domyślna. */
++function stFallback(info) {
++  return info.env_value !== undefined && info.env_value !== '' ? {effective: info.env_value, source: 'env'}
++    : {effective: info.default ?? '', source: 'default'};
++}
++function stBase(key) {
++  const info = stData.settings[key];
++  return stClear.has(key) ? stFallback(info).effective : (info.effective ?? '');
++}
++
++function stBar(text, kind) {
++  $('st_bar_msg').textContent = text;
++  $('st_bar').className = 'st-bar' + (kind ? ' ' + kind : '');
++}
++
++function stUpdate() {
++  if (!stData) return;
++  const {changes, errors, warnings} = stCollect();
++  document.querySelectorAll('#st_form [data-err]').forEach(e => { e.textContent = errors[e.dataset.err] || ''; });
++  document.querySelectorAll('#st_form [data-warn]').forEach(e => {
++    const w = warnings.find(([k]) => k === e.dataset.warn); e.textContent = w ? w[1] : '';
++  });
++  document.querySelectorAll('#st_form [data-row]').forEach(r => {
++    const k = r.dataset.row;
++    r.classList.toggle('dirty', k in changes || stClear.has(k));
++    r.querySelectorAll('.st-in').forEach(i => i.classList.toggle('bad', !!errors[k]));
++  });
++  const n = Object.keys(changes).length + stClear.size, bad = Object.keys(errors).length;
++  const restart = [...Object.keys(changes), ...stClear].filter(k => stData.settings[k]?.restart_required).length;
++  $('st_save').disabled = !n || !!bad;
++  $('st_undo').disabled = !n;
++  if (bad) stBar('Popraw zaznaczone pola, żeby zapisać.', 'err');
++  else if (n) stBar(`Niezapisane zmiany: ${n}` + (restart ? ' · część zadziała po restarcie bota' : ''));
++  else if (!$('st_bar').classList.contains('ok')) stBar('Brak zmian', 'idle');
++}
++
++function stRender() {
++  const st = stData.settings;
++  for (const g of ['st_trade', 'st_ai', 'st_ntfy']) {
++    $(g).innerHTML = Object.keys(ST_FIELDS).filter(k => ST_FIELDS[k].group === g && st[k]).map(k => stFieldHtml(k, st[k])).join('');
++  }
++  const nt = stData.ntfy, muted = new Set(nt.muted || []);
++  $('st_events').innerHTML = (nt.events || []).map(e =>
++    `<label><input type="checkbox" data-ev="${esc(e.name)}" ${muted.has(e.name) ? '' : 'checked'}> ${esc(ST_EVENTS[e.name] || e.name)}${e.critical ? '<span class="crit">ważne</span>' : ''}</label>`).join('') || '<span class="hint">brak zdarzeń</span>';
++  $('st_ntfy_status').textContent = nt.url
++    ? `Serwer: ${nt.url}${nt.token_set ? ' (z tokenem)' : ''}. Test omija wyciszenia.`
++    : 'Brak adresu serwera (NTFY_URL w .env/compose), więc nic nie zostanie wysłane.';
++  $('st_ntfy_test').disabled = !nt.url;
++  $('st_ntfy_hist').textContent = (stData.history || []).slice(0, 5).map(h => `${adminTime(h.created_at)}  ${ST_EVENTS[h.event] || h.event}  ${h.status}`).join('\n') || 'brak historii';
++  stClear = new Set();
++  $('st_load').hidden = true;
++  $('st_form').hidden = false;
++  stUpdate();
++}
++
++async function stLoad() {
+   try {
+-    const j = await adminCall('/api/admin/settings', {changes});
+-    adminMsg('Zapisano' + (j.restart_required.length ? '; restart bota wymagany dla: ' + j.restart_required.join(', ') : ''));
+-    adminLoad();
+-  } catch (e) { adminMsg(e.message, true); }
++    const [st, nt] = await Promise.all([adminCall('/api/admin/settings'), adminCall('/api/admin/notifications')]);
++    stData = {settings: st.settings, ntfy: nt.status || {}, history: nt.history || []};
++    stRender();
++  } catch (e) {
++    $('st_load').hidden = false;
++    $('st_load').textContent = 'Nie udało się wczytać ustawień: ' + e.message;
++  }
+ }
++
++async function stSave(ev) {
++  ev.preventDefault();
++  const {changes, errors, warnings} = stCollect();
++  if (Object.keys(errors).length) { stUpdate(); return; }
++  const risky = warnings.filter(([k]) => k in changes);
++  if (risky.length && !confirm('Sprawdź przed zapisem:\n\n' + risky.map(([k, w]) => `• ${ST_FIELDS[k].label}: ${w}`).join('\n') + '\n\nZapisać mimo to?')) return;
++  $('st_save').disabled = true;
++  stBar('Zapisuję…');
++  try {
++    let restart = [];
++    const clear = [...stClear].filter(k => !(k in changes));
++    if (clear.length) restart = restart.concat((await adminCall('/api/admin/settings', {clear})).restart_required || []);
++    if (Object.keys(changes).length) restart = restart.concat((await adminCall('/api/admin/settings', {changes})).restart_required || []);
++    await stLoad();
++    stBar(restart.length
++      ? 'Zapisano. Zmiany handlu i AI zadziałają po restarcie bota (Stop, potem Start, albo restart kontenera bota).'
++      : 'Zapisano. Zmiany już działają.', 'ok');
++  } catch (e) {
++    stBar('Nie zapisano: ' + e.message, 'err');
++    $('st_save').disabled = false;
++  }
++}
++
++$('st_form').addEventListener('input', () => { $('st_bar').classList.remove('ok'); stUpdate(); });
++$('st_form').addEventListener('change', () => { $('st_bar').classList.remove('ok'); stUpdate(); });
++$('st_form').addEventListener('submit', stSave);
++$('st_form').addEventListener('click', ev => {
++  const b = ev.target.closest('[data-clear]');
++  if (!b) return;
++  const key = b.dataset.clear, info = stData.settings[key];
++  stClear.add(key);
++  // pokaż wartość, która zacznie obowiązywać po zapisie (z .env albo domyślną)
++  const row = document.querySelector(`[data-row="${key}"]`);
++  const tmp = document.createElement('div');
++  tmp.innerHTML = stFieldHtml(key, Object.assign({}, info, stFallback(info)));
++  row.replaceWith(tmp.firstElementChild);
++  stUpdate();
++});
++$('st_undo').onclick = () => { if (stData) { $('st_bar').classList.remove('ok'); stRender(); } };
++$('st_ntfy_test').onclick = async () => {
++  try { await adminCall('/api/admin/notifications/test', {}); stBar('Test wysłany. Sprawdź telefon.', 'ok'); stLoad(); }
++  catch (e) { stBar('Test nie wyszedł: ' + e.message, 'err'); }
++};
++$('st_open_admin').onclick = () => { $('admin').hidden = false; adminLoad(); };
++$('a_goto_settings').onclick = () => { $('admin').hidden = true; showView('st'); };
+ async function adminReset(apply) {
+   try {
+     const j = await adminCall('/api/admin/reset/' + $('a_scope').value, {apply, confirm: $('a_confirm').value});
+@@ -1303,7 +1604,6 @@ $('a_close').onclick = () => { $('admin').hidden = true; };
+ $('a_preview').onclick = () => adminReset(false);
+ $('a_apply').onclick = () => { if (confirm('Wykonać reset? Tego nie da się cofnąć poza kopią zapasową.')) adminReset(true); };
+ $('a_backup').onclick = async () => { try { await adminCall('/api/admin/backups', {}); adminMsg('Kopia uruchomiona w tle'); } catch (e) { adminMsg(e.message, true); } };
+-$('a_ntfy_test').onclick = async () => { try { await adminCall('/api/admin/notifications/test', {}); adminMsg('Test wysłany'); adminLoad(); } catch (e) { adminMsg(e.message, true); } };
+ $('config').onclick = openSetup;
+ $('s_close').onclick = closeSetup;
+ $('s_save').onclick = () => saveSetup();
+@@ -1736,6 +2036,7 @@ function showView(name) {
+   window.scrollTo(0, 0);
+   if (target === 'sc') loadScanner(true);
+   if (target === 'cp' && typeof refresh === 'function') refresh();
++  if (target === 'st' && !($('st_save') && !$('st_save').disabled)) stLoad();   // nie nadpisuj niezapisanych zmian
+ }
+ document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
+   b.addEventListener('click', () => showView(b.dataset.view));
+diff --git a/settings_admin/__init__.py b/settings_admin/__init__.py
+index a54468b..9d88c00 100644
+--- a/settings_admin/__init__.py
++++ b/settings_admin/__init__.py
+@@ -14,16 +14,19 @@ from pathlib import Path
+ from ml.ml_base.ledger_schema import default_ledger_path
+ 
+ # restart: bot czyta .env przy starcie, więc każda zmiana wymaga restartu (Faza 1).
++# default: wartość bota, gdy ani panel, ani .env jej nie ustawia (musi zgadzać się z dex_bot/
++# ai_advisor; pilnuje tego test). Panel ją tylko pokazuje, nic jej nie zapisuje.
+ SCHEMA = {
+-    "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True),
+-    "MIN_AGE_MIN": dict(type=float, min=0.5, max=10_080, restart=True),
+-    "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True),
+-    "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True),
+-    "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True),
+-    "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True),
++    "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True, default="0"),
++    "MIN_AGE_MIN": dict(type=float, min=0.5, max=10_080, restart=True, default="10"),
++    "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True, default="15000"),
++    "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True, default="150"),
++    "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True, default="2.0"),
++    "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True,
++                    default="off"),
+     # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera
+     # (NTFY_TOKEN, NTFY_URL) są tylko w środowisku: zmieniony z panelu adres wysłałby token obcemu hostowi.
+-    "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False),
++    "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False, default="off"),
+     "NTFY_TOPIC": dict(type=str, regex=r"[A-Za-z0-9_-]{1,64}", restart=False),
+     # zdarzenia wyciszone z panelu (lista po przecinku); puste = wszystkie wysyłane
+     "NTFY_MUTE": dict(type=str, regex=r"[a-z_,]{0,200}", restart=False),
+@@ -89,7 +92,7 @@ def get_all(path=None):
+ def spec_info(key):
+     spec = SCHEMA[key]
+     info = dict(type=spec["type"].__name__, restart_required=spec["restart"])
+-    info.update({n: spec[n] for n in ("min", "max", "choices", "regex") if n in spec})
++    info.update({n: spec[n] for n in ("min", "max", "choices", "regex", "default") if n in spec})
+     return info
+ 
+ 
+diff --git a/tests/test_gui_settings_page.py b/tests/test_gui_settings_page.py
+new file mode 100644
+index 0000000..d4b43f9
+--- /dev/null
++++ b/tests/test_gui_settings_page.py
+@@ -0,0 +1,84 @@
++"""Strona Ustawień: skąd pochodzi wartość, przywracanie nadpisań, domyślne zgodne z botem."""
++
++import os
++import re
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++
++import settings_admin as sa
++from gui import app as gui_app
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class SettingsPageTests(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
++        self.addCleanup(tmp.cleanup)
++        self.db = Path(tmp.name) / "settings.sqlite3"
++        env = patch.dict(os.environ, {"SETTINGS_DB": str(self.db)})
++        env.start()
++        self.addCleanup(env.stop)
++        for key in sa.SCHEMA:
++            os.environ.pop(key, None)
++        self.env_file = {}
++        read = patch.object(gui_app.SETUP, "read_env", lambda _path: dict(self.env_file))
++        read.start()
++        self.addCleanup(read.stop)
++
++    def test_source_is_panel_then_env_then_default(self):
++        self.env_file = {"MIN_LIQ": "8000"}
++        sa.update({"SCAN_SEC": "60"}, "owner")
++        view = gui_app.admin_settings_view()
++        self.assertEqual((view["SCAN_SEC"]["effective"], view["SCAN_SEC"]["source"]), ("60", "panel"))
++        self.assertEqual((view["MIN_LIQ"]["effective"], view["MIN_LIQ"]["source"]), ("8000", "env"))
++        self.assertEqual((view["MIN_AGE_MIN"]["effective"], view["MIN_AGE_MIN"]["source"]),
++                         ("10", "default"))
++
++    def test_view_works_before_any_setting_was_saved(self):
++        self.assertFalse(self.db.exists())
++        view = gui_app.admin_settings_view()
++        self.assertEqual(view["AI_MODE"]["source"], "default")
++        self.assertFalse(self.db.exists())          # samo oglądanie nie tworzy bazy
++
++    def test_restore_removes_override_and_env_value_wins_again(self):
++        self.env_file = {"MIN_LIQ": "8000"}
++        sa.update({"MIN_LIQ": "2000", "NTFY_TOPIC": "alerts"}, "owner")
++        self.assertEqual(gui_app.admin_settings_view()["MIN_LIQ"]["env_value"], "8000")
++        self.assertEqual(gui_app.admin_settings_clear(["MIN_LIQ", "NTFY_TOPIC"]), ["MIN_LIQ"])
++        view = gui_app.admin_settings_view()
++        self.assertEqual((view["MIN_LIQ"]["effective"], view["MIN_LIQ"]["source"]), ("8000", "env"))
++        self.assertEqual(sa.history()[0]["outcome"], "cleared")
++
++    def test_restore_refuses_unknown_or_empty(self):
++        for keys in ([], None, ["LIVE_MODE"], "MIN_LIQ"):
++            with self.assertRaises(sa.SettingsError):
++                gui_app.admin_settings_clear(keys)
++
++    def test_defaults_shown_in_panel_match_the_bot(self):
++        src = (ROOT / "dex_bot.py").read_text(encoding="utf-8") + \
++            (ROOT / "ai_advisor.py").read_text(encoding="utf-8")
++        for key, spec in sa.SCHEMA.items():
++            if "default" not in spec or key.startswith("NTFY_"):
++                continue
++            m = re.search(r'os\.getenv\("%s",\s*"([^"]*)"\)' % key, src)
++            self.assertIsNotNone(m, key)
++            self.assertEqual(float(m.group(1)) if spec["type"] is float else m.group(1),
++                             float(spec["default"]) if spec["type"] is float else spec["default"], key)
++
++
++class SettingsPageMarkupTests(unittest.TestCase):
++    """Formularz z panelu musi pokazywać wszystkie edytowalne klucze (poza listą wyciszeń)."""
++
++    def test_every_schema_key_has_a_described_field(self):
++        html = (ROOT / "gui" / "index.html").read_text(encoding="utf-8")
++        block = html[html.index("const ST_FIELDS = {"):html.index("const ST_EVENTS")]
++        for key in sa.SCHEMA:
++            if key != "NTFY_MUTE":
++                self.assertIn(f"  {key}: {{", block, key)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+
