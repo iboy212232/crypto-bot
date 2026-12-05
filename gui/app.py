@@ -1476,9 +1476,8 @@ def _trade_history_payload(filters=None, **kwargs):
     out.sort(key=lambda t: _ts(t.get("exit_time")) or 0.0, reverse=True)
     total = len(out)
     page = out[offset:offset + limit]
-    pnls = [float(r.get("pnl_usd") or 0) for r in out]
-    total_pnl = sum(pnls)
-    wins = sum(1 for r in out if float(r.get("pnl_pct") or 0) > 0)
+    total_pnl = sum(float(r.get("realized_pnl") or 0) for r in out)
+    wins = sum(1 for r in out if float(r.get("realized_pnl_pct") or 0) > 0)
     return {
         "available": True,
         "mode": mode,

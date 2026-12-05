@@ -1,6 +1,7 @@
 import tempfile, unittest
 from pathlib import Path
 
+from ml.ml_base.adaptive_strategy import compute_adaptive_ranking, record_recommendation
 from ml.ml_base.store import connect, record_decision, record_entry_audit, record_exit_audit
 from ml.ml_base.strategy_performance import strategy_performance_by_regime, regime_coverage
 
@@ -34,6 +35,27 @@ class TestEtap4StrategyPerformance(unittest.TestCase):
         # reverse direction
         self.assertIn("BULLISH", rep["by_regime_strategy"])
         self.assertIn("a", rep["by_regime_strategy"]["BULLISH"])
+
+    def test_adaptive_ranking_excludes_regime_totals_even_during_cooldown(self):
+        self._add("a", "BULLISH", 5.0)
+        self._add("a", "BEARISH", -2.0)
+        self._add("b", "BULLISH", 3.0)
+        previous = {
+            "regime": "BULLISH",
+            "timestamp": 100,
+            "ranking": ["BULLISH", "a", "b"],
+            "baseline_ranking": ["BEARISH", "a", "b"],
+        }
+        record_recommendation(previous, db_path=self.db)
+
+        result = compute_adaptive_ranking(
+            regime="BULLISH", db_path=self.db, now=101, cooldown_sec=60,
+            min_trades=1, min_mints=1, min_strategies=1, persist=False,
+        )
+
+        self.assertEqual(result["ranking"], ["a", "b"])
+        self.assertEqual(result["baseline_ranking"], ["a", "b"])
+        self.assertEqual(set(result["input_stats"]["strategies"]), {"a", "b"})
 
     def test_metrics_known_values(self):
         self._add("a", "BULLISH", 10.0)

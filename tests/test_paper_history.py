@@ -219,6 +219,9 @@ class PanelTests(HistoryTestCase):
         page2 = app._trade_history_payload({"limit": "2", "offset": "2"})
         self.assertEqual([t["exit_time"] for t in page2["trades"]], [2000.0, 1500.0])
         self.assertEqual(page1["pagination"]["total"], 5)
+        self.assertEqual(page1["totals"], {"count": 5, "realized_pnl": -20.6, "win_rate": 60.0})
+        wins = app._trade_history_payload({"limit": "1", "outcome": "win"})
+        self.assertEqual(wins["totals"], {"count": 3, "realized_pnl": 15.0, "win_rate": 100.0})
         for key in ("available", "mode", "filters", "pagination", "trades", "totals"):
             self.assertIn(key, page1)
 

@@ -204,11 +204,15 @@ def _extract_metrics(perf, regime_norm):
         return {}
     # Try nested structures
     candidates = []
-    # by_regime_strategy / regime_by_strategy
     for key in ("by_regime_strategy", "regime_by_strategy",
                 "by_regime", "regime_performance", "performance_by_regime"):
-        if isinstance(perf.get(key), dict):
-            candidates.append(perf[key])
+        group = perf.get(key)
+        if isinstance(group, dict):
+            # Current reports use by_regime for totals. Older reports nest strategies here.
+            if key == "by_regime":
+                group = {name: value for name, value in group.items()
+                         if not _looks_like_metrics(value)}
+            candidates.append(group)
     # Also perf itself may be regime -> strategy
     if regime_norm is not None and isinstance(perf.get(regime_norm), dict):
         candidates.append({regime_norm: perf[regime_norm]})
@@ -943,6 +947,11 @@ def compute_adaptive_ranking(
             strategies = []
     strategies = [str(s) for s in (strategies or [])]
 
+    known_strategies = set(strategies)
+    if isinstance(perf, dict):
+        known_strategies.update(perf.get("strategies") or [])
+    known_strategies.update(str(s) for s in (baseline_ranking or []))
+
     # baseline ranking
     if baseline_ranking is None:
         # previous recommendation?
@@ -953,6 +962,8 @@ def compute_adaptive_ranking(
             baseline_ranking = list(prev["recommended_ranking"])
         else:
             baseline_ranking = list(strategies)
+        if known_strategies:
+            baseline_ranking = [s for s in baseline_ranking if s in known_strategies]
     baseline_ranking = [str(s) for s in (baseline_ranking or [])]
     # ensure all strategies present
     for s in strategies:
@@ -1013,8 +1024,12 @@ def compute_adaptive_ranking(
         recommended = scored + rest
         # hysteresis vs previous
         prev = get_latest_recommendation(db_path=db_path, regime=regime_norm, mode=mode)
-        last_ts = prev.get("timestamp") if prev else None
         last_ranking = prev.get("recommended_ranking") if prev else None
+        # A stored ranking from an older build can contain regime names.
+        if last_ranking and known_strategies and not set(last_ranking) <= known_strategies:
+            prev = None
+            last_ranking = None
+        last_ts = prev.get("timestamp") if prev else None
         cd = cooldown_active(last_ts, now=now_ts, cooldown_sec=cooldown_sec)
         if cd:
             status = STATUS_COOLDOWN
