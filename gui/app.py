@@ -101,6 +101,10 @@ OHLCV_POOL_CACHE_TTL = 300
 OHLCV_RATE_LIMIT = 8
 OHLCV_RATE_WINDOW = 60
 OHLCV_BACKOFF_SECONDS = 60
+# Panel chodzi tygodniami: bez limitu każdy otwarty wykres (pool x interwał x before)
+# zostawałby w pamięci na zawsze. Najstarsze wpisy wypadają pierwsze.
+OHLCV_CACHE_MAX = 256
+OHLCV_POOL_CACHE_MAX = 512
 
 
 def _valid_base58(value):
@@ -118,6 +122,15 @@ def _ohlcv_rate_ok():
             return False, "rate limited"
         _OHLCV_CALL_TIMES.append(now)
         return True, None
+
+
+def _cache_put_bounded(cache, key, value, max_entries):
+    """Zapis do cache z limitem rozmiaru; wołać pod _OHLCV_LOCK. Usuwa wpisy z najstarszym "ts"."""
+    cache[key] = value
+    excess = len(cache) - max_entries
+    if excess > 0:
+        for old in sorted(cache, key=lambda k: cache[k].get("ts", 0))[:excess]:
+            del cache[old]
 
 
 def _ohlcv_set_backoff(seconds=OHLCV_BACKOFF_SECONDS):
@@ -214,7 +227,8 @@ def _resolve_pool_from_mint(mint):
     if not pool:
         return None, "pool not found"
     with _OHLCV_LOCK:
-        _OHLCV_POOL_BY_MINT[mint] = {"ts": time.time(), "pool": pool}
+        _cache_put_bounded(_OHLCV_POOL_BY_MINT, mint, {"ts": time.time(), "pool": pool},
+                           OHLCV_POOL_CACHE_MAX)
     return pool, None
 
 
@@ -315,9 +329,11 @@ def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100,
 
     parsed.sort(key=lambda c: c[0])
     with _OHLCV_LOCK:
-        _OHLCV_CACHE[cache_key] = {"ts": time.time(), "candles": parsed}
+        _cache_put_bounded(_OHLCV_CACHE, cache_key, {"ts": time.time(), "candles": parsed},
+                           OHLCV_CACHE_MAX)
         if before is None and (timeframe, aggregate, limit) == ("minute", 1, 100):
-            _OHLCV_CACHE[pool] = {"ts": time.time(), "candles": parsed}
+            _cache_put_bounded(_OHLCV_CACHE, pool, {"ts": time.time(), "candles": parsed},
+                               OHLCV_CACHE_MAX)
     return {"candles": parsed, "stale": False, "error": None}
 
 def get_ohlcv(*args, **kwargs):
@@ -582,6 +598,45 @@ def champion_from(rows):
         return None
 
 
+_ARM_PARAMS = None
+
+
+def _arm_params(arm):
+    """Parametry ramienia (tp/sl/trail) z dex_bot.ARMS; import leniwy i raz, jak w champion_from."""
+    global _ARM_PARAMS
+    if _ARM_PARAMS is None:
+        try:
+            import dex_bot
+            _ARM_PARAMS = {k: dict(v) for k, v in (getattr(dex_bot, "ARMS", {}) or {}).items()}
+        except (Exception, SystemExit):
+            _ARM_PARAMS = {}         # np. zły LIVE_MODE w .env: wykres bez linii TP/SL
+    return _ARM_PARAMS.get(arm) or {}
+
+
+def exit_levels(arm, ref, peak=None):
+    """Ceny wyjścia papierowej pozycji, liczone jak w dex_bot.Engine._manage.
+
+    TP i SL są względem ``ref`` (cena bez poślizgu); trailing stop działa dopiero,
+    gdy szczyt przekroczył TP, i wynosi ``peak * (1 - trail)``. None = brak danych.
+    """
+    params, ref = _arm_params(arm), num(ref)
+    if not params or ref <= 0:
+        return None
+    try:
+        tp = ref * (1 + float(params["tp"]))
+        sl = ref * (1 - float(params["sl"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    trail_stop = None
+    peak = num(peak)
+    if peak >= tp and params.get("trail") is not None:
+        try:
+            trail_stop = peak * (1 - float(params["trail"]))
+        except (TypeError, ValueError):
+            trail_stop = None
+    return dict(tp=tp, sl=sl, trail_stop=trail_stop)
+
+
 def trail_candles(trail, bucket=60):
     """Ślad cen bota [[ts, price], ...] -> świece minutowe [ts, o, h, l, c, 0] dla wykresu."""
     out = {}
@@ -675,6 +730,10 @@ def snapshot(include_copy=True):
             sol_in=p.get("sol_in"),
             mint=p.get("mint"),
             pool=p.get("pool") or key.split("|", 1)[0],
+            entry_ts=num(p.get("t0")) or None,
+            # LIVE liczy wyjścia w SOL (live_tick), więc linie TP/SL tylko dla papieru.
+            levels=None if p.get("real") else exit_levels(
+                p.get("arm") or key.rsplit("|", 1)[-1], p.get("ref") or entry, p.get("peak")),
             candles=trail_candles(p.get("trail")),
         ))
     positions.sort(key=lambda x: (not x["real"], -(x["age_min"] or 0)))
@@ -1597,6 +1656,8 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         "interval": timeframe,
         "entry_marker": {"price": entry_price, "ts": entry_ts},
         "exit_marker": {"price": exit_price, "ts": exit_ts, "reason": reason},
+        # CSV nie ma ceny ref (bez poślizgu), więc poziomy od entry_price są przybliżone.
+        "levels": dict(exit_levels(arm, entry_price) or {}, approx=True) if entry_price else None,
         "details": trade,
     }
 
@@ -1996,7 +2057,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass                                  # polling co 3 s nie zaśmieca terminala
 
-    def _send(self, body, ctype, code=200):
+    def _send(self, body, ctype, code=200, cache="no-store"):
         data = body.encode("utf-8")
         gz = len(data) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
         if gz:                                      # JSON i HTML kurczą się ~10x: kluczowe na telefonie
@@ -2007,7 +2068,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
@@ -2082,6 +2143,12 @@ class Handler(BaseHTTPRequestHandler):
             page = (HTML.replace("__REFRESH__", str(REFRESH_MS))
                         .replace("__INITIAL_DATA__", "null"))
             self._send(page, "text/html; charset=utf-8")
+        elif route in VENDOR_FILES:
+            body = vendor_asset(route)
+            if body is None:
+                self._json({"ok": False, "msg": "brak pliku biblioteki wykresu"}, 404)
+            else:
+                self._send(body, "text/javascript; charset=utf-8", cache="private, max-age=86400")
         elif route == "/api/ohlcv":
             qs = parse_qs(urlparse(self.path).query)
             mint = (qs.get("mint") or [""])[0]
@@ -2475,6 +2542,24 @@ class Handler(BaseHTTPRequestHandler):
 # --- strona ---------------------------------------------------------------
 
 HTML = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), encoding="utf-8").read()
+# Biblioteka wykresu trzymana w repo (bez CDN): przeglądarka nie łączy się z nikim poza panelem.
+VENDOR_FILES = {"/vendor/lightweight-charts.js": "lightweight-charts.standalone.production.js"}
+_VENDOR_CACHE = {}
+
+
+def vendor_asset(route):
+    """Treść pliku z gui/vendor dla znanej ścieżki albo None (tylko lista VENDOR_FILES, bez path traversal)."""
+    name = VENDOR_FILES.get(route)
+    if not name:
+        return None
+    if name not in _VENDOR_CACHE:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor", name),
+                      encoding="utf-8") as fh:
+                _VENDOR_CACHE[name] = fh.read()
+        except OSError:
+            return None
+    return _VENDOR_CACHE[name]
 
 
 def exposure_warning(host, token, bind=None):

@@ -11,7 +11,7 @@
 :root{color-scheme:dark}
 *{box-sizing:border-box}
 [hidden]{display:none !important}
-tr.paper-row.selected{background:var(--active)}
+tr.paper-row.selected,tr.pos-row.selected{background:var(--active)}
 body{margin:0;background:var(--bg);color:var(--txt);
      font:12px/1.4 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
      display:grid;grid-template-columns:56px 1fr;grid-template-rows:44px 1fr;min-height:100vh}
@@ -539,8 +539,11 @@ button{min-height:36px;font-size:14px;border-radius:10px}
           <option value="day">1d</option>
         </select>
       </div>
-      <svg id="position_chart" viewBox="0 0 800 220" preserveAspectRatio="none"
-           style="width:100%;height:220px;background:#0b0d12;border:1px solid var(--line);border-radius:8px"></svg>
+      <div style="position:relative">
+        <div id="position_chart" style="width:100%;height:340px;background:#0b0d12;border:1px solid var(--line);border-radius:8px;overflow:hidden"></div>
+        <div id="position_chart_legend" class="hint" style="position:absolute;top:6px;left:10px;z-index:3;pointer-events:none;font-variant-numeric:tabular-nums"></div>
+        <div id="position_chart_empty" class="hint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none">brak wykresu</div>
+      </div>
       <div id="position_chart_details" class="hint" style="margin-top:6px"></div>
     </div>
   </section>
@@ -724,6 +727,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
   </div>
   </section></div></div>
 </main>
+<script src="/vendor/lightweight-charts.js"></script>
 <script>window.__INITIAL__ = __INITIAL_DATA__;</script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -1074,7 +1078,7 @@ function render(s) {
     $('sc_total_s').textContent = scanner.available ? 'zdarzenia' : (scanner.reason || 'brak danych');
   }
 
-  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr class="pos-row" data-mint="${esc(p.mint || '')}" data-pool="${esc(p.pool || '')}" data-entry="${p.entry ?? ''}" data-last="${p.last ?? ''}" data-name="${esc(p.name || '')}" data-trail="${esc(JSON.stringify(p.candles || []))}" style="cursor:pointer">
+  setHTML('positions', s.positions.length ? s.positions.map(p => `<tr class="pos-row" data-pkey="${esc(`${p.pool}|${p.arm}`)}" data-mint="${esc(p.mint || '')}" data-pool="${esc(p.pool || '')}" data-name="${esc(p.name || '')}" style="cursor:pointer">
     <td><span class="b p">${esc(p.arm)}</span></td>
     <td>${esc(p.name)}</td>
     <td class="num">${price(p.entry)}</td>
@@ -1083,8 +1087,9 @@ function render(s) {
     <td class="num">${p.age_min === null ? '—' : p.age_min.toFixed(0) + ' min'}</td>
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
+  pcLiveUpdate(s.positions);
   document.querySelectorAll('#positions .pos-row').forEach(row => {
-    row.onclick = () => loadPositionChart(row);
+    row.onclick = () => loadPositionChart(row.dataset.pkey);
   });
 
   const paperTrades = sortedTrades(s.paper.trades, 'paper');
@@ -1683,26 +1688,219 @@ if (scReload) scReload.onclick = () => loadScanner(true);
 const scMore = $('sc_more');
 if (scMore) scMore.onclick = () => loadScanner(false);
 const chartIv = $('chart_interval');
-if (chartIv) chartIv.addEventListener('change', () => { if (currentTradeChartId) loadTradeChart(currentTradeChartId, chartIv.value); });
+if (chartIv) chartIv.addEventListener('change', () => {
+  if (PC.ctx && PC.ctx.kind === 'pos') loadPositionChart(PC.ctx.key);
+  else if (currentTradeChartId) loadTradeChart(currentTradeChartId, chartIv.value);
+});
 const scQ = $('sc_q');
 if (scQ) scQ.addEventListener('change', () => { scannerQ = scQ.value.trim(); loadScanner(true); });
 
 
-async function loadPositionChart(row) {
-  const mint = row.dataset.mint || '';
-  const pool = row.dataset.pool || '';
-  const entry = Number(row.dataset.entry || 0);
-  const last = Number(row.dataset.last || 0);
-  const name = row.dataset.name || '';
+// ---- Wykres pozycji: TradingView Lightweight Charts (plik w gui/vendor, bez CDN) ----
+const PC = {chart: null, candles: null, volume: null, markers: null, lines: [], data: [], opts: {}, ctx: null, levelsKey: ''};
+// interwał z listy -> [timeframe GeckoTerminal, aggregate, sekundy świecy]
+const CHART_IV = {minute: ['minute', 1, 60], '5m': ['minute', 5, 300], '15m': ['minute', 15, 900],
+                  hour: ['hour', 1, 3600], day: ['day', 1, 86400]};
+let pcSeq = 0;                       // ostatnie kliknięcie wygrywa, gdy odpowiedzi wracają w innej kolejności
+let lastPositions = new Map();       // klucz "pool|arm" -> pozycja z /api/state
+let currentTradeChartId = null;
+
+// Oś czasu biblioteki jest w UTC; przesuwamy znaczniki czasu, żeby pokazywała czas lokalny.
+const pcLocal = (t) => t - new Date(t * 1000).getTimezoneOffset() * 60;
+const pcInterval = () => ($('chart_interval') ? $('chart_interval').value : 'minute');
+
+function fmtPx(p) {
+  if (p == null || !isFinite(p)) return '—';
+  const a = Math.abs(p);
+  if (a === 0) return '0';
+  if (a >= 1000) return p.toFixed(2);
+  if (a >= 1) return p.toFixed(4);
+  return p.toFixed(Math.min(14, 3 - Math.floor(Math.log10(a))));   // 4 cyfry znaczące, bez notacji 1e-7
+}
+
+function pcShow(text) {
+  const el = $('position_chart_empty');
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.display = text ? 'flex' : 'none';
+}
+
+function pcLevelPrices() {
+  const o = PC.opts || {}, lv = o.levels || {};
+  return [o.entry, o.exit, lv.tp, lv.sl, lv.trail_stop].filter(x => x > 0 && isFinite(x));
+}
+
+function pcEnsure() {
+  if (PC.chart) return true;
+  const L = window.LightweightCharts;
+  const el = $('position_chart');
+  if (!L || !el) return false;
+  PC.chart = L.createChart(el, {
+    autoSize: true,
+    layout: {background: {type: L.ColorType.Solid, color: '#0b0d12'}, textColor: '#8b93a5', fontSize: 11},
+    grid: {vertLines: {color: '#151922'}, horzLines: {color: '#151922'}},
+    rightPriceScale: {borderColor: '#262b36', scaleMargins: {top: 0.12, bottom: 0.22}},
+    timeScale: {borderColor: '#262b36', timeVisible: true, secondsVisible: false, rightOffset: 3},
+    crosshair: {mode: L.CrosshairMode.Normal},
+    localization: {priceFormatter: fmtPx},
+  });
+  PC.candles = PC.chart.addSeries(L.CandlestickSeries, {
+    upColor: '#4ade80', downColor: '#f87171', borderVisible: false,
+    wickUpColor: '#4ade80', wickDownColor: '#f87171',
+    priceFormat: {type: 'custom', formatter: fmtPx, minMove: 1e-12},
+    // TP/SL/entry mają być widoczne nawet poza zakresem świec
+    autoscaleInfoProvider: (original) => {
+      const r = original();
+      const extra = pcLevelPrices();
+      if (!r || !r.priceRange || !extra.length) return r;
+      r.priceRange.minValue = Math.min(r.priceRange.minValue, ...extra);
+      r.priceRange.maxValue = Math.max(r.priceRange.maxValue, ...extra);
+      return r;
+    },
+  });
+  PC.volume = PC.chart.addSeries(L.HistogramSeries, {
+    priceScaleId: 'vol', priceFormat: {type: 'volume'}, lastValueVisible: false, priceLineVisible: false});
+  PC.chart.priceScale('vol').applyOptions({scaleMargins: {top: 0.82, bottom: 0}});
+  PC.markers = L.createSeriesMarkers(PC.candles, []);
+  PC.chart.subscribeCrosshairMove(pcLegend);
+  return true;
+}
+
+// [[ts, o, h, l, c, v], ...] -> posortowane świece bez duplikatów i śmieci
+function pcBars(raw) {
+  const byTime = new Map();
+  for (const c of raw || []) {
+    if (!Array.isArray(c)) continue;
+    const t = Number(c[0]), o = Number(c[1]), h = Number(c[2]), l = Number(c[3]), cl = Number(c[4]);
+    const v = Number(c[5] || 0);
+    if (!(t > 0) || ![o, h, l, cl].every(x => isFinite(x) && x > 0)) continue;
+    const time = pcLocal(t);
+    byTime.set(time, {time, open: o, high: h, low: l, close: cl, value: isFinite(v) ? v : 0});
+  }
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
+}
+
+// Minutowe świece z cen bota -> świece dłuższego interwału
+function pcRebucket(candles, bucket) {
+  if (bucket <= 60) return candles || [];
+  const out = new Map();
+  for (const c of candles || []) {
+    const k = Math.floor(c[0] / bucket) * bucket;
+    const x = out.get(k);
+    if (!x) out.set(k, [k, c[1], c[2], c[3], c[4], c[5] || 0]);
+    else { x[2] = Math.max(x[2], c[2]); x[3] = Math.min(x[3], c[3]); x[4] = c[4]; x[5] += c[5] || 0; }
+  }
+  return [...out.values()].sort((a, b) => a[0] - b[0]);
+}
+
+function pcClear() {
+  if (!PC.chart) return;
+  PC.candles.setData([]);
+  PC.volume.setData([]);
+  PC.markers.setMarkers([]);
+  for (const l of PC.lines) PC.candles.removePriceLine(l);
+  PC.lines = [];
+  PC.data = [];
+  PC.opts = {};
+  PC.levelsKey = '';
+  pcLegend(null);
+}
+
+function pcSetLines(o) {
+  const lv = o.levels || {};
+  const key = JSON.stringify([o.entry, o.exit, lv.tp, lv.sl, lv.trail_stop]);
+  if (key === PC.levelsKey) return;
+  PC.levelsKey = key;
+  for (const l of PC.lines) PC.candles.removePriceLine(l);
+  PC.lines = [];
+  const S = LightweightCharts.LineStyle;
+  const ap = lv.approx ? '≈' : '';
+  const add = (price, color, title, style) => {
+    if (price > 0 && isFinite(price)) PC.lines.push(PC.candles.createPriceLine(
+      {price, color, title, lineWidth: 1, lineStyle: style, axisLabelVisible: true}));
+  };
+  add(o.entry, '#5b8cff', 'entry', S.Dashed);
+  add(lv.tp, '#4ade80', 'TP' + ap, S.Dotted);
+  add(lv.sl, '#f87171', 'SL' + ap, S.Dotted);
+  add(lv.trail_stop, '#f59e0b', 'trailing', S.Dashed);
+  add(o.exit, '#fbbf24', 'exit', S.Dashed);
+}
+
+function pcSetMarkers(o, bucket) {
+  const d = PC.data;
+  const out = [];
+  // znacznik na świecy, w której nastąpiło zdarzenie; poza zakresem danych nie rysujemy
+  const snap = (ts) => {
+    const t = pcLocal(ts);
+    if (!d.length || t < d[0].time - bucket || t > d[d.length - 1].time + bucket) return null;
+    let best = d[0].time;
+    for (const b of d) { if (b.time <= t) best = b.time; else break; }
+    return best;
+  };
+  const te = o.entryTs > 0 ? snap(o.entryTs) : null;
+  if (te != null) out.push({time: te, position: 'belowBar', color: '#5b8cff', shape: 'arrowUp', text: 'BUY'});
+  const tx = o.exitTs > 0 ? snap(o.exitTs) : null;
+  if (tx != null) out.push({time: tx, position: 'aboveBar', color: '#f59e0b', shape: 'arrowDown',
+                            text: 'SELL' + (o.reason ? ' · ' + o.reason : '')});
+  out.sort((a, b) => a.time - b.time);
+  PC.markers.setMarkers(out);
+}
+
+function pcLegend(param) {
+  const el = $('position_chart_legend');
+  if (!el) return;
+  let b = null;
+  if (param && param.time !== undefined && param.seriesData && PC.candles) b = param.seriesData.get(PC.candles) || null;
+  if (!b && PC.data.length) b = PC.data[PC.data.length - 1];
+  if (!b) { el.textContent = ''; return; }
+  const entry = PC.opts && PC.opts.entry;
+  const ch = entry > 0 ? (b.close / entry - 1) * 100 : null;
+  el.innerHTML = `O <b>${fmtPx(b.open)}</b> H <b>${fmtPx(b.high)}</b> L <b>${fmtPx(b.low)}</b> C <b>${fmtPx(b.close)}</b>`
+    + (ch == null ? '' : ` · vs entry <b class="${ch >= 0 ? 'pos' : 'neg'}">${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%</b>`);
+}
+
+// Rysuje świece i oznaczenia. o = {entry, exit, entryTs, exitTs, reason, levels}
+function pcRender(bars, o, bucket) {
+  if (!pcEnsure()) { pcShow('Biblioteka wykresu nie załadowała się (gui/vendor/lightweight-charts).'); return false; }
+  pcClear();
+  if (!bars.length) { pcShow('unavailable'); return false; }
+  pcShow('');
+  PC.data = bars;
+  PC.opts = o || {};
+  const lo = Math.min(...bars.map(b => b.low), ...pcLevelPrices());
+  const minMove = Math.pow(10, Math.floor(Math.log10(lo > 0 ? lo : 1)) - 4);
+  PC.candles.applyOptions({priceFormat: {type: 'custom', formatter: fmtPx, minMove}});
+  PC.candles.setData(bars.map(b => ({time: b.time, open: b.open, high: b.high, low: b.low, close: b.close})));
+  const hasVol = bars.some(b => b.value > 0);
+  PC.volume.applyOptions({visible: hasVol});
+  PC.volume.setData(hasVol ? bars.map(b => ({time: b.time, value: b.value,
+    color: b.close >= b.open ? 'rgba(74,222,128,.35)' : 'rgba(248,113,113,.35)'})) : []);
+  pcSetLines(PC.opts);
+  pcSetMarkers(PC.opts, bucket);
+  PC.chart.timeScale().fitContent();
+  pcLegend(null);
+  return true;
+}
+
+async function loadPositionChart(key) {
+  const p = lastPositions.get(key);
+  if (!p) return;
+  const seq = ++pcSeq;
+  currentTradeChartId = null;
+  document.querySelectorAll('#paper .paper-row').forEach(r => r.classList.remove('selected'));
+  const iv = pcInterval();
+  const [tf, agg, bucket] = CHART_IV[iv] || CHART_IV.minute;
   const status = $('position_chart_status');
-  const svg = $('position_chart');
-  if (!svg) return;
+  const details = $('position_chart_details');
+  const name = p.name || '';
   status.textContent = `Ładowanie wykresu: ${name}…`;
   status.className = 'hint';
-  svg.innerHTML = '';
+  if (details) details.textContent = '';
   const params = new URLSearchParams();
-  if (mint) params.set('mint', mint);
-  if (pool) params.set('pool', pool);
+  if (p.mint) params.set('mint', p.mint);
+  if (p.pool) params.set('pool', p.pool);
+  params.set('interval', tf);
+  params.set('aggregate', String(agg));
   let j = null, why = '';
   try {
     j = await (await fetch('/api/ohlcv?' + params.toString(), {cache: 'no-store'})).json();
@@ -1710,265 +1908,142 @@ async function loadPositionChart(row) {
   } catch (e) {
     why = 'brak połączenia';
   }
-  if (j) {
-    renderPositionChart(svg, j.candles, entry, last, name);
-    status.textContent = `${name} · ${j.candles.length} świec${j.stale ? ' (stale)' : ''}`;
-    status.className = 'hint ' + (j.stale ? 'dim' : 'pos');
+  if (seq !== pcSeq) return;
+  // GeckoTerminal niedostępny (np. 429): świece z własnych cen bota.
+  const fromBot = !j;
+  const bars = pcBars(fromBot ? pcRebucket(p.candles, bucket) : j.candles);
+  const o = {entry: p.entry, entryTs: p.entry_ts, levels: p.levels};
+  PC.ctx = null;
+  if (!pcRender(bars, o, bucket)) {
+    status.textContent = `Wykres niedostępny: ${why || 'brak świec'}`;
+    status.className = 'hint neg';
     return;
   }
-  // GeckoTerminal niedostępny (np. 429): rysujemy z własnych cen bota.
-  let own = [];
-  try { own = JSON.parse(row.dataset.trail || '[]'); } catch (e) {}
-  if (own.length) {
-    renderPositionChart(svg, own, entry, last, name);
-    status.textContent = `${name} · ${own.length} świec z cen bota (GeckoTerminal: ${why})`;
-    status.className = 'hint dim';
+  PC.ctx = {kind: 'pos', key, bucket};
+  markSelectedPosition();
+  status.textContent = `${name} · ${bars.length} świec` + (fromBot ? ` z cen bota (GeckoTerminal: ${why})` : (j.stale ? ' (stale)' : ''))
+    + ' · na żywo z cen bota';
+  status.className = 'hint ' + (fromBot || (j && j.stale) ? 'dim' : 'pos');
+  if (details) details.textContent = positionDetails(p);
+}
+
+function positionDetails(p) {
+  const lv = p.levels || {};
+  const parts = [];
+  if (p.arm) parts.push('strategia: ' + p.arm);
+  if (p.entry_ts) parts.push('wejście: ' + new Date(p.entry_ts * 1000).toLocaleString());
+  if (p.entry) parts.push('cena wejścia: ' + fmtPx(p.entry));
+  if (p.last) parts.push('ostatnia: ' + fmtPx(p.last));
+  if (p.pnl_pct != null) parts.push('PnL: ' + Number(p.pnl_pct).toFixed(2) + '%');
+  if (lv.tp) parts.push('TP: ' + fmtPx(lv.tp));
+  if (lv.sl) parts.push('SL: ' + fmtPx(lv.sl));
+  parts.push('trailing: ' + (lv.trail_stop ? fmtPx(lv.trail_stop) : 'nieaktywny (do osiągnięcia TP)'));
+  if (p.real) parts.push('LIVE: wyjścia liczone w SOL, bez linii TP/SL');
+  return parts.join(' | ');
+}
+
+function markSelectedPosition() {
+  const key = PC.ctx && PC.ctx.kind === 'pos' ? PC.ctx.key : null;
+  document.querySelectorAll('#positions .pos-row').forEach(r => r.classList.toggle('selected', r.dataset.pkey === key));
+}
+
+// Co odświeżenie panelu: ostatnia świeca i trailing stop otwartej pozycji z cen bota (bez zapytań na zewnątrz).
+function pcLiveUpdate(positions) {
+  lastPositions = new Map((positions || []).map(p => [`${p.pool}|${p.arm}`, p]));
+  if (!PC.ctx || PC.ctx.kind !== 'pos' || !PC.chart) return;
+  markSelectedPosition();
+  const p = lastPositions.get(PC.ctx.key);
+  if (!p) {
+    PC.ctx = null;
+    const status = $('position_chart_status');
+    if (status) { status.textContent += ' · pozycja zamknięta (wynik w Ostatnich transakcjach)'; status.className = 'hint dim'; }
     return;
   }
-  status.textContent = `Wykres niedostępny: ${why}`;
-  status.className = 'hint neg';
-  svg.innerHTML = `<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>`;
+  PC.opts = Object.assign({}, PC.opts, {levels: p.levels});
+  pcSetLines(PC.opts);
+  const last = PC.data[PC.data.length - 1];
+  const price = Number(p.last);
+  if (!last || !(price > 0)) return;
+  const bucket = PC.ctx.bucket;
+  const t = pcLocal(Math.floor(Date.now() / 1000 / bucket) * bucket);
+  if (t < last.time) return;
+  let bar;
+  if (t === last.time) bar = Object.assign(last, {high: Math.max(last.high, price), low: Math.min(last.low, price), close: price});
+  else { bar = {time: t, open: last.close, high: Math.max(last.close, price), low: Math.min(last.close, price), close: price, value: 0}; PC.data.push(bar); }
+  PC.candles.update({time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close});
+  pcLegend(null);
+  const details = $('position_chart_details');
+  if (details) details.textContent = positionDetails(p);
 }
 
-function renderPositionChart(svg, candles, entry, last, name) {
-  const w = Math.max(320, svg.clientWidth || 800);
-  const h = 220;
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  svg.innerHTML = '';
-  const margin = {left: 8, right: 8, top: 12, bottom: 18};
-  const plotW = w - margin.left - margin.right;
-  const plotH = h - margin.top - margin.bottom;
-  const times = candles.map(c => c[0]);
-  const tMin = times[0];
-  const tMax = times[times.length - 1];
-  const lows = candles.map(c => c[3]);
-  const highs = candles.map(c => c[2]);
-  let minP = Math.min(...lows);
-  let maxP = Math.max(...highs);
-  if (entry > 0) { minP = Math.min(minP, entry); maxP = Math.max(maxP, entry); }
-  if (last > 0) { minP = Math.min(minP, last); maxP = Math.max(maxP, last); }
-  const pad = (maxP - minP) * 0.08 || Math.max(Math.abs(maxP) * 0.01, 1e-12);
-  minP -= pad; maxP += pad;
-  const xFor = (t) => tMax === tMin ? margin.left + plotW / 2 : margin.left + (t - tMin) / (tMax - tMin) * plotW;
-  const yFor = (p) => margin.top + (maxP - p) / (maxP - minP) * plotH;
-  if (entry > 0) {
-    const y = yFor(entry);
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', margin.left); line.setAttribute('x2', w - margin.right);
-    line.setAttribute('y1', y); line.setAttribute('y2', y);
-    line.setAttribute('stroke', '#5b8cff'); line.setAttribute('stroke-dasharray', '4 4');
-    svg.appendChild(line);
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    t.setAttribute('x', margin.left + 2); t.setAttribute('y', y - 3);
-    t.setAttribute('fill', '#93b4ff'); t.setAttribute('font-size', '10');
-    t.textContent = 'entry ' + entry.toPrecision(4);
-    svg.appendChild(t);
-  }
-  for (let i = 0; i < candles.length; i++) {
-    const c = candles[i];
-    const t = c[0], o = c[1], h = c[2], l = c[3], cl = c[4];
-    const x = xFor(t);
-    const nextT = i + 1 < candles.length ? candles[i + 1][0] : t + 60;
-    const halfW = Math.max(1, Math.min(6, (xFor(nextT) - x) * 0.35));
-    const wick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    wick.setAttribute('x1', x); wick.setAttribute('x2', x);
-    wick.setAttribute('y1', yFor(h)); wick.setAttribute('y2', yFor(l));
-    wick.setAttribute('stroke', cl >= o ? '#4ade80' : '#f87171');
-    svg.appendChild(wick);
-    const body = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    const top = yFor(Math.max(o, cl));
-    const bottom = yFor(Math.min(o, cl));
-    body.setAttribute('x', x - halfW);
-    body.setAttribute('y', top);
-    body.setAttribute('width', halfW * 2);
-    body.setAttribute('height', Math.max(1, bottom - top));
-    body.setAttribute('fill', cl >= o ? '#4ade80' : '#f87171');
-    body.setAttribute('opacity', '0.85');
-    svg.appendChild(body);
-  }
-  if (last > 0) {
-    const lastCandle = candles[candles.length - 1];
-    const x = xFor(lastCandle[0]);
-    const y = yFor(last);
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', 4);
-    circle.setAttribute('fill', '#e6e9ef');
-    svg.appendChild(circle);
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    t.setAttribute('x', x + 6); t.setAttribute('y', y + 4);
-    t.setAttribute('fill', '#e6e9ef'); t.setAttribute('font-size', '10');
-    t.textContent = 'last ' + last.toPrecision(4);
-    svg.appendChild(t);
-  }
-}
-
-let currentTradeChartId = null;
 async function loadTradeChart(tradeId, interval) {
   if (!tradeId) return;
+  const seq = ++pcSeq;
   currentTradeChartId = tradeId;
-  const iv = interval || ($('chart_interval') ? $('chart_interval').value : 'minute');
+  PC.ctx = null;
+  markSelectedPosition();
+  const iv = interval || pcInterval();
+  const bucket = (CHART_IV[iv] || CHART_IV.minute)[2];
   const status = $('position_chart_status');
-  const svg = $('position_chart');
   const details = $('position_chart_details');
-  if (!svg) return;
-  status.textContent = 'Ladowanie wykresu transakcji...';
+  status.textContent = 'Ładowanie wykresu transakcji…';
   status.className = 'hint';
-  svg.innerHTML = '';
   if (details) details.textContent = '';
   const params = new URLSearchParams();
   params.set('trade_id', tradeId);
   params.set('mode', 'paper');
   params.set('interval', iv);
+  let j = null;
   try {
-    const r = await fetch('/api/trade-chart?' + params.toString(), {cache: 'no-store'});
-    const j = await r.json();
-    if (!j || j.available === false || (j.chart && j.chart.error)) {
-      const err = (j && j.chart && j.chart.error) ? j.chart.error : (j && j.msg ? j.msg : 'blad');
-      status.textContent = 'Wykres niedostepny: ' + err;
-      status.className = 'hint neg';
-      svg.innerHTML = '<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>';
-      return;
-    }
-    const candles = (j.chart && j.chart.candles) ? j.chart.candles : [];
-    if (!candles.length) {
-      status.textContent = 'Wykres niedostepny: brak swiec.';
-      status.className = 'hint neg';
-      svg.innerHTML = '<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>';
-      if (details) details.textContent = 'Brak danych historycznych dla tego zakresu.';
-      return;
-    }
-    renderTradeChart(svg, candles, j);
-    const t = j.trade || {};
-    status.textContent = (t.name || '') + ' - ' + candles.length + ' swiec' + (j.chart.stale ? ' (stale)' : '') + (j.chart.source === 'bot' ? ' (ceny bota, GeckoTerminal niedostepny)' : '');
-    status.className = 'hint ' + (j.chart.stale ? 'dim' : 'pos');
-    if (details) {
-      const parts = [];
-      if (t.arm) parts.push('strategia: ' + t.arm);
-      if (t.entry_time) parts.push('wejscie: ' + new Date(t.entry_time * 1000).toLocaleString());
-      if (t.exit_time) parts.push('wyjscie: ' + new Date(t.exit_time * 1000).toLocaleString());
-      if (t.entry_price != null) parts.push('cena wejscia: ' + Number(t.entry_price).toPrecision(4));
-      if (t.exit_price != null) parts.push('cena wyjscia: ' + Number(t.exit_price).toPrecision(4));
-      if (t.quantity != null) parts.push('ilosc: ' + Number(t.quantity).toPrecision(4));
-      if (t.size_usd != null) parts.push('USD: ' + Number(t.size_usd).toFixed(2));
-      if (t.realized_pnl != null) parts.push('PnL: ' + Number(t.realized_pnl).toFixed(4) + ' USD (' + Number(t.realized_pnl_pct).toFixed(2) + '%)');
-      if (t.reason) parts.push('powod: ' + t.reason);
-      if (t.hold_min != null) parts.push('czas: ' + Number(t.hold_min).toFixed(0) + ' min');
-      details.textContent = parts.join(' | ');
-    }
+    j = await (await fetch('/api/trade-chart?' + params.toString(), {cache: 'no-store'})).json();
   } catch (e) {
-    status.textContent = 'Wykres niedostepny: brak polaczenia.';
+    if (seq !== pcSeq) return;
+    status.textContent = 'Wykres niedostępny: brak połączenia.';
     status.className = 'hint neg';
-    svg.innerHTML = '<text x="10" y="20" fill="#8b93a5" font-size="12">unavailable</text>';
+    pcClear(); pcShow('unavailable');
+    return;
   }
-}
-
-function renderTradeChart(svg, candles, payload) {
-  const w = Math.max(320, svg.clientWidth || 800);
-  const h = 220;
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  svg.innerHTML = '';
-  const margin = {left: 8, right: 8, top: 12, bottom: 18};
-  const plotW = w - margin.left - margin.right;
-  const plotH = h - margin.top - margin.bottom;
-  const trade = payload.trade || {};
-  const entryPrice = Number(trade.entry_price || payload.entry_marker && payload.entry_marker.price || 0);
-  const exitPrice = Number(trade.exit_price || payload.exit_marker && payload.exit_marker.price || 0);
-  const entryTs = Number(trade.entry_time || (payload.entry_marker && payload.entry_marker.ts) || 0);
-  const exitTs = Number(trade.exit_time || (payload.exit_marker && payload.exit_marker.ts) || 0);
-
-  const times = candles.map(c => c[0]);
-  let tMin = times.length ? times[0] : entryTs;
-  let tMax = times.length ? times[times.length-1] : exitTs;
-  if (entryTs > 0) { tMin = Math.min(tMin, entryTs); tMax = Math.max(tMax, entryTs); }
-  if (exitTs > 0) { tMin = Math.min(tMin, exitTs); tMax = Math.max(tMax, exitTs); }
-
-  const lows = candles.map(c => c[3]);
-  const highs = candles.map(c => c[2]);
-  let minP = lows.length ? Math.min(...lows) : entryPrice;
-  let maxP = highs.length ? Math.max(...highs) : entryPrice;
-  if (entryPrice > 0) { minP = Math.min(minP, entryPrice); maxP = Math.max(maxP, entryPrice); }
-  if (exitPrice > 0) { minP = Math.min(minP, exitPrice); maxP = Math.max(maxP, exitPrice); }
-  const pad = (maxP - minP) * 0.08 || Math.max(Math.abs(maxP) * 0.01, 1e-12);
-  minP -= pad; maxP += pad;
-
-  const xFor = (t) => tMax === tMin ? margin.left + plotW / 2 : margin.left + (t - tMin) / (tMax - tMin) * plotW;
-  const yFor = (p) => margin.top + (maxP - p) / (maxP - minP) * plotH;
-
-  if (entryPrice > 0) {
-    const y = yFor(entryPrice);
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', margin.left); line.setAttribute('x2', w - margin.right);
-    line.setAttribute('y1', y); line.setAttribute('y2', y);
-    line.setAttribute('stroke', '#5b8cff'); line.setAttribute('stroke-dasharray', '4 4');
-    svg.appendChild(line);
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    t.setAttribute('x', margin.left + 2); t.setAttribute('y', y - 3);
-    t.setAttribute('fill', '#93b4ff'); t.setAttribute('font-size', '10');
-    t.textContent = 'BUY ' + entryPrice.toPrecision(4);
-    svg.appendChild(t);
+  if (seq !== pcSeq) return;
+  if (!j || j.available === false || (j.chart && j.chart.error)) {
+    const err = (j && j.chart && j.chart.error) ? j.chart.error : (j && j.msg ? j.msg : 'błąd');
+    status.textContent = 'Wykres niedostępny: ' + err;
+    status.className = 'hint neg';
+    pcClear(); pcShow('unavailable');
+    return;
   }
-  if (exitPrice > 0) {
-    const y = yFor(exitPrice);
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', margin.left); line.setAttribute('x2', w - margin.right);
-    line.setAttribute('y1', y); line.setAttribute('y2', y);
-    line.setAttribute('stroke', '#f59e0b'); line.setAttribute('stroke-dasharray', '4 4');
-    svg.appendChild(line);
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    t.setAttribute('x', margin.left + 2); t.setAttribute('y', y + 12);
-    t.setAttribute('fill', '#fbbf24'); t.setAttribute('font-size', '10');
-    t.textContent = 'SELL ' + exitPrice.toPrecision(4);
-    svg.appendChild(t);
+  const t = j.trade || {};
+  const bars = pcBars((j.chart && j.chart.candles) || []);
+  const o = {
+    entry: Number(t.entry_price || (j.entry_marker && j.entry_marker.price) || 0),
+    exit: Number(t.exit_price || (j.exit_marker && j.exit_marker.price) || 0),
+    entryTs: Number(t.entry_time || (j.entry_marker && j.entry_marker.ts) || 0),
+    exitTs: Number(t.exit_time || (j.exit_marker && j.exit_marker.ts) || 0),
+    reason: t.reason || '',
+    levels: j.levels || null,
+  };
+  if (!pcRender(bars, o, bucket)) {
+    status.textContent = 'Wykres niedostępny: brak świec.';
+    status.className = 'hint neg';
+    if (details) details.textContent = 'Brak danych historycznych dla tego zakresu.';
+    return;
   }
-
-  for (let i = 0; i < candles.length; i++) {
-    const c = candles[i];
-    const t = c[0], o = c[1], h = c[2], l = c[3], cl = c[4];
-    const x = xFor(t);
-    const nextT = i + 1 < candles.length ? candles[i + 1][0] : t + 60;
-    const halfW = Math.max(1, Math.min(6, (xFor(nextT) - x) * 0.35));
-    const wick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    wick.setAttribute('x1', x); wick.setAttribute('x2', x);
-    wick.setAttribute('y1', yFor(h)); wick.setAttribute('y2', yFor(l));
-    wick.setAttribute('stroke', cl >= o ? '#4ade80' : '#f87171');
-    svg.appendChild(wick);
-    const body = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    const top = yFor(Math.max(o, cl));
-    const bottom = yFor(Math.min(o, cl));
-    body.setAttribute('x', x - halfW);
-    body.setAttribute('y', top);
-    body.setAttribute('width', halfW * 2);
-    body.setAttribute('height', Math.max(1, bottom - top));
-    body.setAttribute('fill', cl >= o ? '#4ade80' : '#f87171');
-    body.setAttribute('opacity', '0.85');
-    svg.appendChild(body);
-  }
-
-  if (entryTs > 0) {
-    const x = xFor(entryTs);
-    const y = entryPrice > 0 ? yFor(entryPrice) : margin.top + plotH / 2;
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', 5);
-    circle.setAttribute('fill', '#5b8cff');
-    svg.appendChild(circle);
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    t.setAttribute('x', x + 6); t.setAttribute('y', y - 6);
-    t.setAttribute('fill', '#93b4ff'); t.setAttribute('font-size', '10');
-    t.textContent = 'BUY';
-    svg.appendChild(t);
-  }
-  if (exitTs > 0) {
-    const x = xFor(exitTs);
-    const y = exitPrice > 0 ? yFor(exitPrice) : margin.top + plotH / 2;
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', x); circle.setAttribute('cy', y); circle.setAttribute('r', 5);
-    circle.setAttribute('fill', '#f59e0b');
-    svg.appendChild(circle);
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    t.setAttribute('x', x + 6); t.setAttribute('y', y + 14);
-    t.setAttribute('fill', '#fbbf24'); t.setAttribute('font-size', '10');
-    t.textContent = 'SELL';
-    svg.appendChild(t);
+  status.textContent = (t.name || '') + ' · ' + bars.length + ' świec' + (j.chart.stale ? ' (stale)' : '')
+    + (j.chart.source === 'bot' ? ' (ceny bota, GeckoTerminal niedostępny)' : '');
+  status.className = 'hint ' + (j.chart.stale ? 'dim' : 'pos');
+  if (details) {
+    const parts = [];
+    if (t.arm) parts.push('strategia: ' + t.arm);
+    if (t.entry_time) parts.push('wejście: ' + new Date(t.entry_time * 1000).toLocaleString());
+    if (t.exit_time) parts.push('wyjście: ' + new Date(t.exit_time * 1000).toLocaleString());
+    if (t.entry_price != null) parts.push('cena wejścia: ' + fmtPx(Number(t.entry_price)));
+    if (t.exit_price != null) parts.push('cena wyjścia: ' + fmtPx(Number(t.exit_price)));
+    if (t.quantity != null) parts.push('ilość: ' + Number(t.quantity).toPrecision(4));
+    if (t.size_usd != null) parts.push('USD: ' + Number(t.size_usd).toFixed(2));
+    if (t.realized_pnl != null) parts.push('PnL: ' + Number(t.realized_pnl).toFixed(4) + ' USD (' + Number(t.realized_pnl_pct).toFixed(2) + '%)');
+    if (t.reason) parts.push('powód: ' + t.reason);
+    if (t.hold_min != null) parts.push('czas: ' + Number(t.hold_min).toFixed(0) + ' min');
+    if (o.levels && (o.levels.tp || o.levels.sl)) parts.push('TP/SL ≈ od ceny wejścia (z poślizgiem)');
+    details.textContent = parts.join(' | ');
   }
 }
 
