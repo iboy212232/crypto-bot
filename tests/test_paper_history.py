@@ -6,6 +6,7 @@ Parser CSV (``LoaderTests``) nadal obsługuje import.
 """
 
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +59,145 @@ class HistoryTestCase(unittest.TestCase):
 
 
 class EngineStartupTests(HistoryTestCase):
+    def test_paper_open_is_restored_and_reserves_cash_without_json(self):
+        state = self.dir / "state.json"
+        wallet = self.dir / "wallet.jsonl"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.02, qty=9.0, usd=10.0, t0=1000.0, peak=1.1, liq0=5000.0,
+                   paper_tp=0.25, real=False)
+        with patch.multiple(dex_bot, STATE_FILE=str(state), WALLET_FILE=str(wallet), DEMO_START_USD=100):
+            engine = dex_bot.Engine()
+            self.assertTrue(engine._ledger_open_paper(pos))
+            self.assertFalse(state.exists())
+            restarted = dex_bot.Engine()
+            self.assertEqual(restarted.pos["pool|momentum_fast"], dict(pos, awaiting_price=True, decision_id=None))
+            self.assertIn("pool", restarted.watch)
+            self.assertIn("pool|momentum_fast", restarted.done)
+            self.assertEqual(restarted._free_cash(), 90)
+
+    def test_closed_paper_is_not_restored_from_stale_json(self):
+        state = self.dir / "state.json"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.0, qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=5000.0, real=False)
+        key = "pool|momentum_fast"
+        with patch.multiple(dex_bot, STATE_FILE=str(state), TRAILS_FILE=str(self.dir / "trails"),
+                            memory=None):
+            engine = dex_bot.Engine(now=lambda: 1100)
+            self.assertTrue(engine._ledger_open_paper(pos))
+            engine.pos[key] = pos
+            self.assertTrue(engine._save())
+            with patch.object(engine, "_save", return_value=False):
+                engine._close_position(key, pos, {"price": 1.1, "liq": 5000}, "target", 2)
+            self.assertIn(key, json.loads(state.read_text())["pos"])
+            restarted = dex_bot.Engine()
+            self.assertNotIn(key, restarted.pos)
+            self.assertIn(key, restarted.done)
+            self.assertEqual(len(restarted.trades), 1)
+
+    def test_price_outages_keep_paper_visible_until_valuation_returns(self):
+        state = self.dir / "state.json"
+        key = "pool|momentum_fast"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.0, qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=5000.0, real=False,
+                   last_price=0.25)
+        fresh = dict(pool="pool", mint="mint", name="TOK", price=1.2, liq=5000, age=60, sells=5)
+        other = dict(fresh, pool="other")
+        src = Mock()
+        src.multi.side_effect = [[], [other], [dict(fresh, price=0)], [fresh]]
+        with (
+            patch.multiple(dex_bot, STATE_FILE=str(state), TRAILS_FILE=str(self.dir / "trails"),
+                           memory=None, ai_advisor=None),
+            patch.object(dex_bot, "entry_signal", return_value=False),
+            patch.object(dex_bot, "_record_rejection_and_schedule"),
+        ):
+            engine = dex_bot.Engine(now=lambda: 10000)
+            self.assertTrue(engine._ledger_open_paper(pos))
+            engine.pos[key] = pos
+            engine.watch.update({pool: {"p": {"pool": pool}, "safe": (True, "ok")}
+                                 for pool in ("pool", "other")})
+            for _ in range(3):
+                engine.tick(src)
+                self.assertTrue(json.loads(state.read_text())["pos"][key]["awaiting_price"])
+                self.assertEqual(len(engine.ledger.load_open_positions()), 1)
+                self.assertEqual(engine.trades, [])
+            engine.tick(src)
+            self.assertNotIn(key, engine.pos)
+            self.assertEqual(engine.ledger.load_open_positions(), [])
+            self.assertEqual(len(engine.trades), 1)
+            self.assertGreater(engine.trades[0]["exit_price"], 1.0)
+
+    def test_restored_paper_keeps_price_tracking_after_safety_rejection(self):
+        state = self.dir / "state.json"
+        key = "pool|momentum_fast"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.0, qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=100_000, real=False)
+        price = dict(pool="pool", mint="mint", name="TOK", price=1.0, liq=100_000,
+                     age=10, sells=10, buyers=10)
+        for reject_x in (False, True):
+            state.unlink(missing_ok=True)
+            with (
+                self.subTest(reject_x=reject_x),
+                patch.multiple(dex_bot, STATE_FILE=str(state), TRAILS_FILE=str(self.dir / "trails"),
+                               memory=None, ai_advisor=None, X_VERIFY_REQUIRED=reject_x),
+                patch.object(dex_bot, "_record_rejection_and_schedule"),
+                patch.object(dex_bot.x_verify, "verify_token", return_value=(False, "X: konto prywatne")),
+            ):
+                engine = dex_bot.Engine(now=lambda: 1001)
+                self.assertTrue(engine._ledger_open_paper(dict(pos)))
+                restarted = dex_bot.Engine(now=lambda: 1001)
+                src = Mock()
+                src.multi.side_effect = [[price], [dict(price, price=2.0)]]
+                src.safe.return_value = (True, "ok") if reject_x else (False, "RugCheck danger: rug")
+                with patch.object(restarted, "_entries") as entries:
+                    restarted.tick(src)
+                    self.assertIn(key, restarted.pos)
+                    self.assertIn("pool", restarted.watch)
+                    self.assertIn("REJ|pool", restarted.done)
+                    restarted.tick(src)
+                    entries.assert_not_called()
+                self.assertNotIn(key, restarted.pos)
+                self.assertEqual(restarted.ledger.load_open_positions(), [])
+
+    def test_restore_legacy_paper_journal_with_a_matching_snapshot(self):
+        state = self.dir / "state.json"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.02, qty=9.0, usd=10.0, t0=1000.0, peak=1.4, liq0=5000.0,
+                   real=False, position_id="old-position")
+        repo = dex_bot.open_trade_ledger()
+        repo.open_position(dex_bot.PositionOpen(
+            position_id="old-position", mode="PAPER", arm=pos["arm"], mint=pos["mint"],
+            pool=pos["pool"], entry_ts=pos["t0"], entry_price=pos["entry"], qty=9.0, size_usd=10.0))
+        state.write_text(json.dumps({"pos": {"pool|momentum_fast": pos}, "done": []}))
+        with patch.object(dex_bot, "STATE_FILE", str(state)):
+            engine = dex_bot.Engine()
+        self.assertEqual(engine.pos["pool|momentum_fast"]["ref"], 1.0)
+        self.assertEqual(engine.pos["pool|momentum_fast"]["peak"], 1.4)
+
+    def test_missing_paper_journal_entry_stops_startup(self):
+        state = self.dir / "state.json"
+        state.write_text(json.dumps({
+            "pos": {"pool|momentum_fast": {"pool": "pool", "position_id": "missing"}},
+            "done": [],
+        }))
+        with patch.object(dex_bot, "STATE_FILE", str(state)):
+            with self.assertRaises(dex_bot.LedgerError):
+                dex_bot.Engine()
+        self.assertIn("pool|momentum_fast", json.loads(state.read_text())["pos"])
+
+    def test_zero_stake_paper_is_abandoned_without_result(self):
+        state = self.dir / "state.json"
+        key = "pool|momentum_fast"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.0, qty=0.0, usd=0.0, t0=1000.0, peak=1.0, liq0=5000.0, real=False)
+        with patch.object(dex_bot, "STATE_FILE", str(state)):
+            engine = dex_bot.Engine(now=lambda: 1100)
+            self.assertTrue(engine._ledger_open_paper(pos))
+            engine.pos[key] = pos
+            engine._close_position(key, pos, {"price": 1.1, "liq": 5000}, "target", 2)
+        self.assertNotIn(key, engine.pos)
+        self.assertEqual(engine.ledger.position_status(pos["position_id"]), "ABANDONED")
+        self.assertEqual(engine.ledger.history_rows("PAPER"), [])
+
     def test_missing_state_blocks_live_entries_when_ledger_has_a_position(self):
         repo = dex_bot.open_trade_ledger()
         repo.open_position(live())
@@ -200,6 +340,7 @@ class EngineHistoryTests(HistoryTestCase):
         eng._write_trade(dict(row))
         eng._write_trade(dict(row))                           # powtórka po awarii
         self.assertEqual(len(dex_bot.open_trade_ledger().history_rows("PAPER")), 1)
+        self.assertEqual(len(eng.trades), 1)
 
     def test_close_without_position_id_is_refused(self):
         eng = self.engine()

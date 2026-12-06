@@ -24,6 +24,13 @@ class JupiterImpactTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("price impact", result["reason"])
 
+    def test_unavailable_quote_is_retryable(self):
+        executor = self.make_executor()
+        with patch.object(executor, "quote", side_effect=RuntimeError("provider unavailable")):
+            result = executor.check_entry("mint", 1.0)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["retryable"])
+
     def test_rejects_quote_without_price_impact(self):
         executor = self.make_executor()
         with (

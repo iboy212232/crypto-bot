@@ -38,6 +38,7 @@ Uruchom:  python dex_bot.py
 # 10. Kopiowanie sygnałów (copy_tick)
 import os, json, csv, time, logging, statistics, random, threading, uuid
 import datetime as dt
+from math import isfinite
 from concurrent.futures import ThreadPoolExecutor
 import requests
 
@@ -877,8 +878,8 @@ class OrderedSet(dict):
 class Engine:
     """Serce bota: obserwuje pule, otwiera/zamyka pozycje i zapisuje wyniki.
 
-    Cały stan (otwarte pozycje, zamknięte pule, limity strat) jest trzymany
-    w pliku `dex_state.json`, więc restart nie kasuje otwartych pozycji.
+    Ledger rozstrzyga, które pozycje PAPER są otwarte. JSON utrwala widok
+    pozycji, zakończone pule i limity strat LIVE.
     """
 
     def __init__(self, now=time.time, persist=True, executor=None):
@@ -940,11 +941,11 @@ class Engine:
 
     # --- trwałość
     def _load(self):
-        """Wczytuje pozycje, historię transakcji oraz trwały stan limitów LIVE."""
+        """Odtwarza PAPER z ledgera i wczytuje stan limitów LIVE z JSON."""
         try:
             with open(STATE_FILE, encoding="utf-8") as fh:
                 s = json.load(fh)
-            if not isinstance(s, dict) or "pos" not in s or "done" not in s:
+            if not isinstance(s, dict) or not isinstance(s.get("pos"), dict) or "done" not in s:
                 raise ValueError("brak wymaganych pól stanu")
             self.pos, self.done, self.live_net = s["pos"], OrderedSet.fromkeys(s["done"]), s.get("live_net", 0.0)
             self.live_review = dict(s.get("live_review") or {})
@@ -975,11 +976,6 @@ class Engine:
             self.live_peak = max(self.live_peak, self.live_net, 0.0)
             self.halt_reasons |= self._current_hard_limit_reasons()
             self.halted = bool(self.halt_reasons)
-            for k, v in list(self.pos.items()):
-                # Zachowujemy otwarte pozycje po restarcie (widoczność + rozliczenie).
-                # Przeterminowane zamyka normalna pętla (_manage) jako "czas",
-                # a brak danych nie truje pamięci (brak wyceny = brak zapisu).
-                self.watch[v["pool"]] = {"p": {"pool": v["pool"]}, "safe": (True, "restored")}
         except FileNotFoundError:
             self.recovery_required = False
         except Exception as e:
@@ -991,7 +987,9 @@ class Engine:
         # Historia PAPER z ledgera. Transakcja bez wyniku (pnl None) nie wchodzi do statystyk.
         if self.ledger is not None:
             try:
-                self._check_live_ledger_state()
+                journal = self.ledger.load_open_positions()
+                self._check_live_ledger_state(journal)
+                self._restore_paper_positions(journal)
                 rows = self.ledger.history_rows("PAPER")
                 usable = [r for r in rows if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
                 self.trades.extend(usable)
@@ -1002,10 +1000,48 @@ class Engine:
                 log.error(f"historia PAPER nie została wczytana z ledgera: {e}")
                 raise
 
-    def _check_live_ledger_state(self):
+        for pos in self.pos.values():
+            self.watch[pos["pool"]] = {"p": {"pool": pos["pool"]}, "safe": None}
+
+    def _restore_paper_positions(self, journal):
+        """SQLite rozstrzyga, czy pozycja żyje. JSON zachowuje ostatni stan rynku."""
+        open_paper = {entry.position.position_id: entry.position for entry in journal
+                      if entry.position.mode == "PAPER"}
+        for key, pos in list(self.pos.items()):
+            if not pos.get("real") and pos.get("position_id") and pos["position_id"] not in open_paper:
+                status = self.ledger.position_status(pos["position_id"])
+                if status not in ("CLOSED", "ABANDONED"):
+                    raise LedgerError(f"[PAPER] journal nie potwierdza zamknięcia pozycji {key}")
+                del self.pos[key]
+                self.done.add(key)
+
+        for stored in open_paper.values():
+            key = f"{stored.pool}|{stored.arm}"
+            snapshot = self.pos.get(key)
+            if snapshot is not None and (
+                    snapshot.get("real") or snapshot.get("position_id") not in (None, stored.position_id)
+                    or snapshot.get("mint") != stored.mint or snapshot.get("t0") != stored.entry_ts):
+                raise LedgerError(f"[PAPER] sprzeczne otwarte pozycje dla {key}")
+            if not stored.pool or stored.arm not in ARMS or not stored.entry_price or stored.qty is None:
+                raise LedgerError(f"[PAPER] niepełna otwarta pozycja {stored.position_id}")
+            params = stored.params or {}
+            # Starszy journal może nie przechowywać rynkowego ref ani płynności wejścia.
+            ref = params.get("ref") or stored.entry_price
+            pos = dict(ref=ref, peak=ref, liq0=0)
+            if "tp" in params:
+                pos["paper_tp"] = params["tp"]
+            pos.update(stored.state or {})
+            pos.update(snapshot or {})
+            pos.update(position_id=stored.position_id, pool=stored.pool, arm=stored.arm,
+                       mint=stored.mint, name=stored.name or stored.mint, entry=stored.entry_price,
+                       t0=stored.entry_ts, qty=stored.qty, usd=stored.size_usd,
+                       decision_id=stored.decision_id, real=False, awaiting_price=True)
+            self.pos[key] = pos
+            self.done.add(key)
+
+    def _check_live_ledger_state(self, journal):
         """Guard against a missing or stale JSON snapshot at startup."""
-        journal_ids = {entry.position.position_id for entry in self.ledger.load_open_positions()
-                       if entry.position.mode == "LIVE"}
+        journal_ids = {entry.position.position_id for entry in journal if entry.position.mode == "LIVE"}
         tracked_ids = {pos.get("position_id") for pos in self.pos.values() if pos.get("real")}
         tracked_ids.update(item["position"]["position_id"] for item in self.live_review.values()
                            if (item.get("position") or {}).get("position_id"))
@@ -1057,7 +1093,7 @@ class Engine:
         """
         if self.ledger is None:
             self.trades.append(row)
-            return
+            return True
         if not row.get("position_id"):
             raise LedgerError(f"paper: brak position_id dla {row.get('name')}; nie zapisuję")
         result = self.ledger.close_position(TradeClosed(
@@ -1065,21 +1101,25 @@ class Engine:
             exit_price=row["exit_price"], pnl_usd=row["pnl_usd"], pnl_pct=row["pnl_pct"],
             hold_min=row["hold_min"]))
         row["trade_id"] = result.trade_id
-        self.trades.append(row)
+        if result.created:
+            self.trades.append(row)
+        return result.created
 
     def _ledger_open_paper(self, pos):
         """Zakłada pozycję PAPER w ledgerze i zapisuje jej ``position_id``. False = nie udało się."""
         if self.ledger is None:
             return True
         try:
-            pos["position_id"] = pos.get("position_id") or new_position_id()
+            position_id = pos.get("position_id") or new_position_id()
             self.ledger.open_position(PositionOpen(
-                position_id=pos["position_id"], mode="PAPER", arm=pos["arm"], mint=pos["mint"],
+                position_id=position_id, mode="PAPER", arm=pos["arm"], mint=pos["mint"],
                 entry_ts=float(pos["t0"]), pool=pos.get("pool"), name=pos.get("name"),
                 entry_price=pos.get("entry"), qty=pos.get("qty"), size_usd=pos.get("usd"),
                 params={"tp": pos["paper_tp"], "ref": pos["ref"]} if "paper_tp" in pos else None,
                 decision_id=pos.get("decision_id"),
-                link_confidence="exact" if pos.get("decision_id") else "none"))
+                link_confidence="exact" if pos.get("decision_id") else "none",
+                state=dict(pos, position_id=position_id)))
+            pos["position_id"] = position_id
             return True
         except LedgerError as e:
             log.error(f"[{pos['arm']}] nie zapisano otwarcia {pos.get('name')} w ledgerze: {e}")
@@ -1146,25 +1186,9 @@ class Engine:
         self.pulse()
         snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
         self.pulse()
-        if not snaps:
-            log.debug("Brak snapshotów z multi; pomijam tick")
-            self._record_scan_cycle_safe({
-                "ts": start,
-                "duration": self.now() - start,
-                "pools_fetched": 0,
-                "unique_tokens": 0,
-                "evaluated": 0,
-                "rejected": 0,
-                "shortlisted": 0,
-                "entered": 0,
-                "provider_used": None,
-                "error": "no snapshots",
-            })
-            self._flush_scan_events(events)
-            self._scan_events_buffer = None
-            return
-        pend = [w["p"].get("mint") for w in self.watch.values()
-                if w.get("safe") is None and w["p"].get("mint") and cheap_ok(w["p"])]
+        pend = [p["mint"] for pool, w in self.watch.items()
+                if w.get("safe") is None and start >= w.get("safety_retry_at", 0)
+                and (p := snaps.get(pool)) and p.get("mint") and cheap_ok(p)]
         if pend:
             src.prefetch(pend)
             self.pulse()
@@ -1172,22 +1196,13 @@ class Engine:
         for pool, w in list(self.watch.items()):
             self.pulse()                    # src.safe / x_verify poniżej bywają wolne
             p = snaps.get(pool)
-            if not p:
-                for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
-                    pos = self.pos[key]
-                    if pos.get("real"):
-                        continue
-                    pos["misses"] = int(pos.get("misses", 0)) + 1
-                    held = (self.now() - pos["t0"]) / 60
-                    if pos["misses"] >= 3 and held >= ARMS[pos["arm"]]["max_min"]:
-                        last = {"price": pos.get("last_price", 0), "liq": pos.get("liq0")}
-                        self._close_position(key, pos, last, "brak-danych", held)
-                continue
-            w["p"] = p
             for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
                 self._manage(key, p)
+            if not p:
+                continue
+            w["p"] = p
             has_pos = any(v["pool"] == pool for v in self.pos.values())
-            if p["age"] > MAX_AGE_H * 60 and not has_pos:
+            if not has_pos and (p["age"] > MAX_AGE_H * 60 or "REJ|" + pool in self.done):
                 del self.watch[pool]
                 continue
             if w["safe"] is None:
@@ -1205,24 +1220,31 @@ class Engine:
                                       "price": p.get("price")},
                         )
                         events.append(self._scan_event_from_pool(p, "rejected", "UNKNOWN", f"{code}: {text}"))
-                else:
+                elif start >= w.get("safety_retry_at", 0):
                     w["safe"] = src.safe(p["mint"])
                     log.info(f"{p['name']}: bezpieczeństwo -> {w['safe']}")
                     if not w["safe"][0]:
+                        code = _rejection_code_for(w["safe"][1])
+                        if code == "PROVIDER_UNAVAILABLE":
+                            events.append(self._scan_event_from_pool(p, "evaluated", "UNKNOWN", code))
+                            w["safe"] = None
+                            w["safety_retry_at"] = self.now() + 30
+                            continue
                         _record_rejection_and_schedule(
                             mint=p.get("mint"), pool=pool,
                             source=p.get("_source", "geckoterminal"),
                             stage="safety",
-                            reason_code=_rejection_code_for(w["safe"][1]),
+                            reason_code=code,
                             reason_text=w["safe"][1],
                             provider=_rejection_provider_for(w["safe"][1]),
                             metadata={"pool": pool},
                         )
                         events.append(self._scan_event_from_pool(
                             p, "rejected", "FAIL",
-                            f"{_rejection_code_for(w['safe'][1])}: {w['safe'][1]}"))
+                            f"{code}: {w['safe'][1]}"))
                         self.done.add("REJ|" + pool)
-                        del self.watch[pool]
+                        if not has_pos:
+                            del self.watch[pool]
                         continue
                     events.append(self._scan_event_from_pool(p, "evaluated", "PASS", None))
                     if X_VERIFY_REQUIRED:
@@ -1232,6 +1254,12 @@ class Engine:
                         )
                         log.info(f"{p['name']}: weryfikacja X -> {(social_ok, social_why)}")
                         if not social_ok:
+                            if "API niedostępne" in social_why or "weryfikator niedostępny" in social_why:
+                                events.append(self._scan_event_from_pool(p, "evaluated", "UNKNOWN",
+                                                                         "PROVIDER_UNAVAILABLE"))
+                                w["safe"] = None
+                                w["safety_retry_at"] = self.now() + 30
+                                continue
                             _record_rejection_and_schedule(
                                 mint=p.get("mint"), pool=pool,
                                 source=p.get("_source", "geckoterminal"),
@@ -1244,7 +1272,9 @@ class Engine:
                                 p, "rejected", "PASS",
                                 f"{'PROVIDER_UNAVAILABLE' if 'API niedostępne' in social_why or 'brak X_BEARER_TOKEN' in social_why else 'MISSING_DATA'}: {social_why}"))
                             self.done.add("REJ|" + pool)
-                            del self.watch[pool]
+                            w["safe"] = (False, social_why)
+                            if not has_pos:
+                                del self.watch[pool]
                             continue
                     if ai_advisor:
                         ai_advisor.note_ask(p, "safe")
@@ -1288,7 +1318,7 @@ class Engine:
             "shortlisted": shortlisted_count,
             "entered": entered_count,
             "provider_used": provider_used,
-            "error": None,
+            "error": None if snaps else "no snapshots",
         })
         self._flush_scan_events(events)
         try:
@@ -1493,7 +1523,8 @@ class Engine:
 
     def _free_cash(self):
         """Wolne USD w portfelu quote: start + wpłaty - otwarte pozycje papierowe + wynik zamkniętych."""
-        open_cost = sum(pos.get("usd") or TRADE_USD for pos in self.pos.values() if not pos.get("real"))
+        open_cost = sum(TRADE_USD if pos.get("usd") is None else pos["usd"]
+                        for pos in self.pos.values() if not pos.get("real"))
         pnl = (self.ledger.paper_realized_pnl() if self.ledger is not None
                else sum(t["pnl_usd"] for t in self.trades))
         return paper_wallet.free_cash(DEMO_START_USD, paper_wallet.deposits_total(WALLET_FILE),
@@ -1501,6 +1532,9 @@ class Engine:
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
+        watch = self.watch.get(pool)
+        if watch is not None and self.now() < watch.get("quote_retry_at", 0):
+            return
         if (LIVE_MODE == "quote" and PAPER_MIN_LIQUIDITY_USD > 0
                 and p["liq"] < PAPER_MIN_LIQUIDITY_USD):
             self._record_buffered_scan_event(p, "rejected", "PASS", "PAPER_MIN_LIQUIDITY")
@@ -1546,11 +1580,12 @@ class Engine:
             usd_before_limit = TRADE_USD * risk_mult * alloc_mult
             # For TRADE_USD=1000, risk_mult=1.75, alloc_mult=1.0: usd_before_limit = 1750
 
-            MAX_POS = TRADE_USD * MAX_RISK_MULT  # fallback when MAX_POSITION_USD=0
-            # For TRADE_USD=1000: MAX_POS = 2000
-
-            usd = min(usd_before_limit, MAX_POS)
-            if not (LIVE_MODE == "live" and self._is_live_arm(arm)):
+            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
+            max_pos = TRADE_USD * MAX_RISK_MULT
+            if not live_decision and MAX_POSITION_USD > 0:
+                max_pos = MAX_POSITION_USD
+            usd = min(usd_before_limit, max_pos)
+            if not live_decision:
                 # Portfel jak prawdziwy: nie wydamy więcej, niż jest wolne. Brak środków
                 # nie wchodzi do `done`, więc wejście wróci po wpłacie lub zamknięciu pozycji.
                 cash = self._free_cash()
@@ -1576,9 +1611,8 @@ class Engine:
                 continue
             # -----------------------------------------------------------
 
-            # SLIPPAGE CALCULATION (CORRECTED FORMULA)
-            slip = BASE_SLIP + 2 * usd / p["liq"]
-            slip_pct = slip * 100
+            if not isfinite(p["liq"]) or p["liq"] <= 0:
+                continue
 
             # MAXIMUM ACCEPTABLE POSITION for slippage limit
             max_acceptable_usd = int((MAX_ENTRY_SLIPPAGE_PCT/100 - BASE_SLIP) * p["liq"] / 2)
@@ -1591,6 +1625,11 @@ class Engine:
                 reduced = True
                 log.info(f"[SIZING-REDUCE] Pozycja proporcjonalnie zmniejszona: {usd_before_limit:.2f} -> {usd:.2f} "
                          f"(ze względów płynności, limit poślizgu {MAX_ENTRY_SLIPPAGE_PCT}% przy liq={p['liq']:.0f})")
+
+            if not isfinite(usd) or usd <= 0 or (not live_decision and usd < MIN_ENTRY_USD):
+                self._record_buffered_scan_event(
+                    p, "rejected", "PASS", f"SIZE_BELOW_MINIMUM: {usd:.2f} USD", arm)
+                continue
 
             # RE-VERIFICATION after potential reduction
             slip = BASE_SLIP + 2 * usd / p["liq"]  # recalculate slip with possibly reduced usd
@@ -1612,7 +1651,7 @@ class Engine:
             # Log detailed position sizing information
             log.info(f"[SIZING] BASE_TRADE_USD={traade_usd_base}, risk_mult={risk_mult:.4f}, "
                      f"alloc_mult={alloc_mult:.4f}, usd_before_limit={usd_before_limit:.2f}, "
-                     f"MAX_POSITION_USD={MAX_POS}, usd={usd:.2f}, "
+                     f"MAX_POSITION_USD={max_pos}, usd={usd:.2f}, "
                      f"liq={p['liq']:.0f}, slip={slip:.4f} ({slip_pct:.2f}%), "
                      f"max_affordable_usd={max_acceptable_usd:.2f} (for slip<={MAX_ENTRY_SLIPPAGE_PCT}%), "
                      f"reduced={reduced}, decision={decision}")
@@ -1629,14 +1668,19 @@ class Engine:
             # handles this: if reduced and still over limit -> REJECT; if reduced and under limit -> ACCEPT
             # Decyzja LIVE (tryb live + ramię dopuszczone do LIVE) nigdy nie staje się
             # pozycją PAPER. Pozostałe ramiona i tryby off/quote grają na papierze.
-            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
+            if not live_decision:
+                sol_target = TRADE_SOL * (usd / TRADE_USD)
             if self.executor and LIVE_MODE != "off":
                 chk = self.executor.check_entry(p["mint"], sol_target)
                 log.info(f"[{arm}] Jupiter {p['name']}: {chk}")
                 if not chk["ok"]:
-                    self.done.add(key)
                     if live_decision:
                         self._live_audit("BLOCKED", key, p, "jupiter_check_entry", check=str(chk))
+                    if chk.get("retryable"):
+                        if watch is not None:
+                            watch["quote_retry_at"] = self.now() + 30
+                        return
+                    self.done.add(key)
                     continue
             entry = p["price"] * (1 + slip)
             position = dict(pool=pool, arm=arm, name=p["name"], mint=p["mint"], ref=p["price"],
@@ -1961,9 +2005,11 @@ class Engine:
         pos = self.pos[key]
         if pos.get("real"):          # prawdziwe pozycje obsługuje live_tick na wycenach Jupitera
             return
-        price = p.get("price", 0)
-        if price <= 0:
+        price = (p or {}).get("price") or 0
+        if not isfinite(price) or price <= 0:
+            pos["awaiting_price"] = True
             return
+        pos.pop("awaiting_price", None)
         pos["last_price"] = price
         # Własny ślad cen na wykres panelu, gdy GeckoTerminal zwraca 429.
         trail = pos.setdefault("trail", [])
@@ -2002,13 +2048,19 @@ class Engine:
             sol_in = pos.get("sol_in", TRADE_SOL) or TRADE_SOL
             if pos.get("pnl_sol") is not None:
                 pct = pos["pnl_sol"] / sol_in * 100
-        elif p and p.get("price", 0) > 0:
+        elif p and isfinite(p.get("price") or 0) and p.get("price", 0) > 0:
+            size_usd = TRADE_USD if pos.get("usd") is None else pos["usd"]
+            if size_usd <= 0:
+                if self.ledger is not None:
+                    self.ledger.abandon_position(pos["position_id"], "zero_size")
+                self.pos.pop(key)
+                self._save()
+                return
             price = p["price"]
             liq = p.get("liq") or pos.get("liq0") or 1
             # cap: a bad price tick must not push exit price below 0 (loss > stake)
             slip = min(BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1), 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
-            size_usd = pos.get("usd") or TRADE_USD
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
             row = dict(position_id=pos.get("position_id"), ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        pool=pos.get("pool"),
@@ -2019,7 +2071,10 @@ class Engine:
                        usd=size_usd,
                        pnl_usd=round(pnl, 4), pnl_pct=round(pnl / size_usd * 100, 2),
                        reason=reason, hold_min=round(held, 1))
-            self._write_trade(row)
+            if not self._write_trade(row):
+                self.pos.pop(key)
+                self._save()
+                return
             if self.persist:
                 try:
                     price_trail.save_trail(TRAILS_FILE, row.get("position_id"), pos.get("trail"))
@@ -2028,7 +2083,9 @@ class Engine:
             pct = row["pnl_pct"]
             log.info(f"[{pos['arm']}] WYJŚCIE {pos['name']} ({reason}) {row['pnl_pct']:+.1f}%")
         else:
-            log.warning(f"[{pos['arm']}] zamykam {pos['name']} ({reason}) bez wyceny rynkowej")
+            pos["awaiting_price"] = True
+            self._save()
+            return
         if memory and pct is not None:
             mc = pos.get("mem") or {}
             try:
@@ -3089,6 +3146,8 @@ def main():
     eng, src = Engine(executor=executor), LiveSource()
     eng.adopt_unledgered_paper()
     eng.reconcile()
+    if LIVE_MODE != "live":
+        eng._save()
     _start_rejection_observer()
     try:
         from settings_admin import notify

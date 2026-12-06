@@ -721,11 +721,12 @@ def snapshot(include_copy=True):
     positions, now = [], time.time()
     for key, p in (state.get("pos") or {}).items():
         entry, last = num(p.get("entry")) or num(p.get("ref")), num(p.get("last_price"))
-        pnl = (last / entry - 1) * 100 if entry > 0 and last > 0 else None
+        awaiting_price = bool(p.get("awaiting_price"))
+        pnl = (last / entry - 1) * 100 if entry > 0 and last > 0 and not awaiting_price else None
         positions.append(dict(
             arm=p.get("arm") or key.rsplit("|", 1)[-1],
             name=p.get("name") or "?",
-            entry=entry, last=last or None,
+            entry=entry, last=last or None, awaiting_price=awaiting_price,
             pnl_pct=round(pnl, 2) if pnl is not None else None,
             age_min=round((now - num(p.get("t0"))) / 60, 1) if p.get("t0") else None,
             real=bool(p.get("real")),
@@ -753,7 +754,8 @@ def snapshot(include_copy=True):
     trade_usd = num(config_get("TRADE_USD", "10"))
     # Otwarte pozycje rezerwują kapitał natychmiast - pieniądze "znikają" przy wejściu,
     # a wracają (z PnL) dopiero po zamknięciu.
-    open_cost = sum(num(p.get("usd") or trade_usd) for p in (state.get("pos") or {}).values()
+    open_cost = sum(num(trade_usd if p.get("usd") is None else p["usd"])
+                    for p in (state.get("pos") or {}).values()
                     if not p.get("real"))
     deposited = paper_wallet.deposits_total(paper_wallet.wallet_file(path(STATE_FILE)))
     balance_pnl = total_pnl

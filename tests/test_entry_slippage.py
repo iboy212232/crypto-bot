@@ -94,6 +94,57 @@ class EntrySlippageTests(unittest.TestCase):
         )
         self.assertTrue(all(pos["paper_tp"] == 0.25 for pos in engine.pos.values()))
 
+    def test_paper_size_after_all_limits(self):
+        pool = dict(mint="mint", name="pool", price=1.0, liq=100_000, age=10, pc_m5=1,
+                    pc_h1=1, buys=10, sells=5, buyers=5, sellers=2)
+        for cap, slippage, expected in ((3, 10, [3]), (0, 10, [20]), (100, 1, []), (0.50, 10, [])):
+            with self.subTest(cap=cap, slippage=slippage):
+                executor = MagicMock()
+                executor.check_entry.return_value = {"ok": True}
+                eng = dex_bot.Engine(persist=False, executor=executor)
+                with (
+                    patch.multiple(dex_bot, LIVE_MODE="quote", TRADE_USD=10, TRADE_SOL=.05,
+                                   MAX_POSITION_USD=cap, MAX_ENTRY_SLIPPAGE_PCT=slippage,
+                                   BASE_SLIP=.01, MAX_RISK_MULT=2,
+                                   PAPER_MIN_LIQUIDITY_USD=0, memory=None, ai_advisor=None),
+                    patch.object(dex_bot, "entry_signal", return_value=True),
+                    patch.object(eng, "_adaptive_allowed_arms", return_value={"momentum_fast"}),
+                    patch.object(eng, "_adaptive_allocation_for_arm", return_value=3),
+                    patch.object(eng, "_risk_mult", return_value=1),
+                    patch.object(eng, "_record_ml_decision"),
+                ):
+                    eng._entries("pool", pool)
+                self.assertEqual([pos["usd"] for pos in eng.pos.values()], expected)
+                if expected:
+                    executor.check_entry.assert_called_once()
+                    self.assertAlmostEqual(executor.check_entry.call_args.args[1], .05 * expected[0] / 10)
+                else:
+                    executor.check_entry.assert_not_called()
+
+    def test_jupiter_unavailability_retries_after_delay(self):
+        executor = MagicMock()
+        executor.check_entry.side_effect = [{"ok": False, "retryable": True}, {"ok": True}]
+        now = MagicMock(return_value=1000)
+        eng = dex_bot.Engine(now=now, persist=False, executor=executor)
+        pool = dict(mint="mint", name="pool", price=1.0, liq=100_000, age=10, pc_m5=1,
+                    pc_h1=1, buys=10, sells=5, buyers=5, sellers=2)
+        eng.watch["pool"] = {"p": pool, "safe": (True, "ok")}
+        with (
+            patch.multiple(dex_bot, LIVE_MODE="quote", PAPER_MIN_LIQUIDITY_USD=0,
+                           memory=None, ai_advisor=None),
+            patch.object(dex_bot, "entry_signal", return_value=True),
+            patch.object(eng, "_adaptive_allowed_arms", return_value={"momentum_fast"}),
+            patch.object(eng, "_record_ml_decision"),
+        ):
+            eng._entries("pool", pool)
+            eng._entries("pool", pool)
+            executor.check_entry.assert_called_once()
+            self.assertEqual(eng.pos, {})
+            self.assertEqual(list(eng.done), [])
+            now.return_value += 30
+            eng._entries("pool", pool)
+        self.assertIn("pool|momentum_fast", eng.pos)
+
     def test_pool_live_exposure_cap_blocks_live_order(self):
         executor = MagicMock()
         executor.check_entry.return_value = {"ok": True}

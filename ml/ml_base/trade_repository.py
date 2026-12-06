@@ -511,6 +511,7 @@ class TradeRepository(Protocol):
     def recover_closing(self) -> RecoveryReport: ...
     def reopen_live(self, position_id: str, evidence: dict) -> None: ...
     def load_open_positions(self) -> list: ...
+    def position_status(self, position_id: str) -> str: ...
     # wykonania LIVE
     def prepare_execution(self, position_id: str, intent: ExecutionIntent) -> PrepareResult: ...
     def update_execution(self, exec_id: str, result: ExecutionResult) -> str: ...
@@ -1039,6 +1040,11 @@ class SqliteTradeRepository:
             rows = con.execute("SELECT * FROM position_journal WHERE state IN ('OPEN','CLOSING') "
                                "ORDER BY opened_at, position_id").fetchall()
         return [_entry(row) for row in rows]
+
+    def position_status(self, position_id: str) -> str:
+        """Zwraca stan pozycji albo zgłasza brak jej identyfikatora."""
+        with self._read() as con:
+            return self._journal(con, position_id)["state"]
 
     # -- wykonania LIVE
 
