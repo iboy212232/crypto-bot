@@ -126,6 +126,38 @@ class EngineStartupTests(HistoryTestCase):
             self.assertEqual(len(engine.trades), 1)
             self.assertGreater(engine.trades[0]["exit_price"], 1.0)
 
+    def test_restored_paper_keeps_price_tracking_after_safety_rejection(self):
+        state = self.dir / "state.json"
+        key = "pool|momentum_fast"
+        pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,
+                   entry=1.0, qty=10.0, usd=10.0, t0=1000.0, peak=1.0, liq0=100_000, real=False)
+        price = dict(pool="pool", mint="mint", name="TOK", price=1.0, liq=100_000,
+                     age=10, sells=10, buyers=10)
+        for reject_x in (False, True):
+            state.unlink(missing_ok=True)
+            with (
+                self.subTest(reject_x=reject_x),
+                patch.multiple(dex_bot, STATE_FILE=str(state), TRAILS_FILE=str(self.dir / "trails"),
+                               memory=None, ai_advisor=None, X_VERIFY_REQUIRED=reject_x),
+                patch.object(dex_bot, "_record_rejection_and_schedule"),
+                patch.object(dex_bot.x_verify, "verify_token", return_value=(False, "X: konto prywatne")),
+            ):
+                engine = dex_bot.Engine(now=lambda: 1001)
+                self.assertTrue(engine._ledger_open_paper(dict(pos)))
+                restarted = dex_bot.Engine(now=lambda: 1001)
+                src = Mock()
+                src.multi.side_effect = [[price], [dict(price, price=2.0)]]
+                src.safe.return_value = (True, "ok") if reject_x else (False, "RugCheck danger: rug")
+                with patch.object(restarted, "_entries") as entries:
+                    restarted.tick(src)
+                    self.assertIn(key, restarted.pos)
+                    self.assertIn("pool", restarted.watch)
+                    self.assertIn("REJ|pool", restarted.done)
+                    restarted.tick(src)
+                    entries.assert_not_called()
+                self.assertNotIn(key, restarted.pos)
+                self.assertEqual(restarted.ledger.load_open_positions(), [])
+
     def test_restore_legacy_paper_journal_with_a_matching_snapshot(self):
         state = self.dir / "state.json"
         pos = dict(arm="momentum_fast", name="TOK", mint="mint", pool="pool", ref=1.0,

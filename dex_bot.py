@@ -1202,7 +1202,7 @@ class Engine:
                 continue
             w["p"] = p
             has_pos = any(v["pool"] == pool for v in self.pos.values())
-            if p["age"] > MAX_AGE_H * 60 and not has_pos:
+            if not has_pos and (p["age"] > MAX_AGE_H * 60 or "REJ|" + pool in self.done):
                 del self.watch[pool]
                 continue
             if w["safe"] is None:
@@ -1243,7 +1243,8 @@ class Engine:
                             p, "rejected", "FAIL",
                             f"{code}: {w['safe'][1]}"))
                         self.done.add("REJ|" + pool)
-                        del self.watch[pool]
+                        if not has_pos:
+                            del self.watch[pool]
                         continue
                     events.append(self._scan_event_from_pool(p, "evaluated", "PASS", None))
                     if X_VERIFY_REQUIRED:
@@ -1271,7 +1272,9 @@ class Engine:
                                 p, "rejected", "PASS",
                                 f"{'PROVIDER_UNAVAILABLE' if 'API niedostępne' in social_why or 'brak X_BEARER_TOKEN' in social_why else 'MISSING_DATA'}: {social_why}"))
                             self.done.add("REJ|" + pool)
-                            del self.watch[pool]
+                            w["safe"] = (False, social_why)
+                            if not has_pos:
+                                del self.watch[pool]
                             continue
                     if ai_advisor:
                         ai_advisor.note_ask(p, "safe")
@@ -1666,7 +1669,7 @@ class Engine:
             # Decyzja LIVE (tryb live + ramię dopuszczone do LIVE) nigdy nie staje się
             # pozycją PAPER. Pozostałe ramiona i tryby off/quote grają na papierze.
             if not live_decision:
-                sol_target *= usd / usd_before_limit
+                sol_target = TRADE_SOL * (usd / TRADE_USD)
             if self.executor and LIVE_MODE != "off":
                 chk = self.executor.check_entry(p["mint"], sol_target)
                 log.info(f"[{arm}] Jupiter {p['name']}: {chk}")

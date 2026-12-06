@@ -99,10 +99,13 @@ class EntrySlippageTests(unittest.TestCase):
                     pc_h1=1, buys=10, sells=5, buyers=5, sellers=2)
         for cap, slippage, expected in ((3, 10, [3]), (0, 10, [20]), (100, 1, []), (0.50, 10, [])):
             with self.subTest(cap=cap, slippage=slippage):
-                eng = dex_bot.Engine(persist=False)
+                executor = MagicMock()
+                executor.check_entry.return_value = {"ok": True}
+                eng = dex_bot.Engine(persist=False, executor=executor)
                 with (
-                    patch.multiple(dex_bot, LIVE_MODE="quote", TRADE_USD=10, MAX_POSITION_USD=cap,
-                                   MAX_ENTRY_SLIPPAGE_PCT=slippage, BASE_SLIP=.01, MAX_RISK_MULT=2,
+                    patch.multiple(dex_bot, LIVE_MODE="quote", TRADE_USD=10, TRADE_SOL=.05,
+                                   MAX_POSITION_USD=cap, MAX_ENTRY_SLIPPAGE_PCT=slippage,
+                                   BASE_SLIP=.01, MAX_RISK_MULT=2,
                                    PAPER_MIN_LIQUIDITY_USD=0, memory=None, ai_advisor=None),
                     patch.object(dex_bot, "entry_signal", return_value=True),
                     patch.object(eng, "_adaptive_allowed_arms", return_value={"momentum_fast"}),
@@ -112,6 +115,11 @@ class EntrySlippageTests(unittest.TestCase):
                 ):
                     eng._entries("pool", pool)
                 self.assertEqual([pos["usd"] for pos in eng.pos.values()], expected)
+                if expected:
+                    executor.check_entry.assert_called_once()
+                    self.assertAlmostEqual(executor.check_entry.call_args.args[1], .05 * expected[0] / 10)
+                else:
+                    executor.check_entry.assert_not_called()
 
     def test_jupiter_unavailability_retries_after_delay(self):
         executor = MagicMock()
