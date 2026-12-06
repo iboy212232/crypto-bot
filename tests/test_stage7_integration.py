@@ -53,8 +53,9 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(recorded[0]["stage"], "cheap_filter")
         self.assertEqual(recorded[0]["reason_code"], "LIQUIDITY_TOO_LOW")
 
-    def test_safety_failure_records_rejection_and_removes_pool(self):
-        eng = Engine(persist=False)
+    def test_transient_safety_failure_retries_without_marking_done(self):
+        now = MagicMock(return_value=1000)
+        eng = Engine(now=now, persist=False)
         pool = "pool-unsafe"
         p = {
             "pool": pool, "mint": "mint-unsafe", "name": "unsafe",
@@ -65,18 +66,23 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         eng.watch[pool] = {"p": p, "safe": None}
         src = MagicMock()
         src.multi.return_value = [p]
-        src.safe.return_value = (False, "GMGN: brak danych bezpieczeństwa")
-        recorded = []
+        src.safe.side_effect = [(False, "RPC: brak odpowiedzi"), (True, "ok")]
         with (
-            patch("dex_bot.record_rejection", side_effect=lambda **kw: recorded.append(kw) or "rid"),
-            patch("dex_bot.schedule_from_rejection"),
+            patch("dex_bot.record_rejection") as rejected,
             patch.object(dex_bot, "memory", None),
+            patch.object(dex_bot, "ai_advisor", None),
+            patch.object(eng, "_entries") as entries,
         ):
             eng.tick(src)
-        self.assertTrue(recorded)
-        self.assertEqual(recorded[0]["stage"], "safety")
-        self.assertEqual(recorded[0]["reason_code"], "PROVIDER_UNAVAILABLE")
-        self.assertNotIn(pool, eng.watch)
+            eng.tick(src)
+            entries.assert_not_called()
+            src.safe.assert_called_once_with(p["mint"])
+            self.assertIn(pool, eng.watch)
+            self.assertNotIn(pool, eng.done_pools())
+            now.return_value += 30
+            eng.tick(src)
+            entries.assert_called_once_with(pool, p)
+            rejected.assert_not_called()
 
     def test_analytics_failure_does_not_affect_trading(self):
         eng = Engine(persist=False)

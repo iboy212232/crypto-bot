@@ -1079,7 +1079,7 @@ function render(s) {
     <td><span class="b p">${esc(p.arm)}</span></td>
     <td>${esc(p.name)}</td>
     <td class="num">${price(p.entry)}</td>
-    <td class="num">${price(p.last)}</td>
+    <td class="num">${p.awaiting_price ? '<span class="dim">czeka na cenę</span>' : price(p.last)}</td>
     <td class="num ${cls(p.pnl_pct)}">${pct(p.pnl_pct)}</td>
     <td class="num">${p.age_min === null ? '—' : p.age_min.toFixed(0) + ' min'}</td>
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
@@ -1930,7 +1930,8 @@ function positionDetails(p) {
   if (p.arm) parts.push('strategia: ' + p.arm);
   if (p.entry_ts) parts.push('wejście: ' + new Date(p.entry_ts * 1000).toLocaleString());
   if (p.entry) parts.push('cena wejścia: ' + fmtPx(p.entry));
-  if (p.last) parts.push('ostatnia: ' + fmtPx(p.last));
+  if (p.awaiting_price) parts.push('czeka na aktualną cenę');
+  else if (p.last) parts.push('ostatnia: ' + fmtPx(p.last));
   if (p.pnl_pct != null) parts.push('PnL: ' + Number(p.pnl_pct).toFixed(2) + '%');
   if (lv.tp) parts.push('TP: ' + fmtPx(lv.tp));
   if (lv.sl) parts.push('SL: ' + fmtPx(lv.sl));

@@ -259,7 +259,7 @@ class Jupiter:
                        router=buy["router"], fee_bps=buy["fee_bps"], impact=buy["impact_pct"],
                        reason=reason)
         except Exception as e:
-            res = dict(ok=False, round_trip=0.0, reason=f"brak trasy kup/sprzedaj: {e}")
+            res = dict(ok=False, round_trip=0.0, retryable=True, reason=f"brak trasy kup/sprzedaj: {e}")
         # nieudaną wycenę trzymamy krótko, żeby chwilowa awaria nie blokowała tokena
         self._cache[key] = (time.time() if res["ok"] else time.time() - CHECK_TTL + 30, res)
         return res
