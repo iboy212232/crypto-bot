@@ -88,8 +88,6 @@ GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
 # Generowany przy każdym starcie panelu, nigdzie nie wypisywany.
 SESSION_TOKEN = secrets.token_urlsafe(32)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
-_ALLOWED_HOSTS = _LOCAL_HOSTS | {
-    h.strip().lower() for h in os.getenv("GUI_ALLOWED_HOSTS", "").split(",") if h.strip()}
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
 
 # --- OHLCV (Phase B1, read-only) -------------------------------------------
@@ -2135,7 +2133,7 @@ class Handler(BaseHTTPRequestHandler):
             return not write and not authority
         host = match[1]
         if not write:
-            return "*" in _ALLOWED_HOSTS or host in _ALLOWED_HOSTS
+            return True   # odczyt: bez sprawdzania Host (zapis nadal tylko lokalnie lub z tokenem)
         proxy_headers = {"forwarded", "via", "x-real-ip", "cf-connecting-ip", "tailscale-user-login"}
         return (host in _LOCAL_HOSTS
                 and ipaddress.ip_address(self.client_address[0]).is_loopback
@@ -2148,8 +2146,7 @@ class Handler(BaseHTTPRequestHandler):
         elif write:
             self._json({"ok": False, "msg": "zapis z sieci wymaga GUI_AUTH_TOKEN"}, 403)
         else:
-            self._json({"ok": False, "msg": "Host niedozwolony: otwórz panel przez localhost albo ustaw "
-                                            "GUI_ALLOWED_HOSTS (lub GUI_AUTH_TOKEN)"}, 403)
+            self._json({"ok": False, "msg": "brak dostępu"}, 403)
 
     def _admin_ok(self):
         """Punkt rozszerzenia dla ról po sprawdzeniu dostępu do panelu."""

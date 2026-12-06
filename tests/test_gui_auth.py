@@ -78,12 +78,12 @@ class HostCheckTests(unittest.TestCase):
         for host in ("localhost:8765", "127.0.0.1:8765", "[::1]:8765"):
             self.assertTrue(self.ok(host), host)
 
-    def test_foreign_host_is_rejected_without_token(self):
-        self.assertFalse(self.ok("evil.example.com:8765"))
+    def test_any_host_can_read_without_token(self):
+        self.assertTrue(self.ok("evil.example.com:8765"))
 
     def test_allowed_host_can_read_over_network_without_token(self):
         request = handler({"Host": "panel.example"}, "192.0.2.10")
-        with patch.object(gui_app, "GUI_AUTH_TOKEN", ""), patch.object(gui_app, "_ALLOWED_HOSTS", {"panel.example"}):
+        with patch.object(gui_app, "GUI_AUTH_TOKEN", ""):
             self.assertTrue(request._auth_ok())
 
 
@@ -148,7 +148,7 @@ class WriteAuthTests(unittest.TestCase):
         start.assert_not_called()
 
     def test_allowlisted_host_and_proxy_headers_do_not_grant_writes(self):
-        with patch.object(gui_app, "_ALLOWED_HOSTS", {"*"}):
+        if True:
             for peer, host, headers in (
                 ("192.0.2.10", "panel.example", {"X-Forwarded-For": "127.0.0.1"}),
                 ("127.0.0.1", "panel.example", {}),
