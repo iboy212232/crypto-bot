@@ -14,23 +14,26 @@
 tr.paper-row.selected,tr.pos-row.selected{background:var(--active)}
 body{margin:0;background:var(--bg);color:var(--txt);
      font:12px/1.4 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-     display:grid;grid-template-columns:56px 1fr;grid-template-rows:44px 1fr;min-height:100vh}
+     display:grid;grid-template-columns:56px minmax(0,1fr);grid-template-rows:auto 1fr;min-height:100vh}
 .sidebar{grid-column:1;grid-row:1 / -1;position:sticky;top:0;height:100vh;background:var(--sidebar);border-right:1px solid var(--line);
-         display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;z-index:4}
+         height:100dvh;overflow:auto;display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;z-index:4}
 .sidebar button{width:40px;height:40px;border:1px solid transparent;border-radius:8px;background:transparent;
                 color:var(--dim);font-size:11px;font-weight:700;cursor:pointer;display:flex;align-items:center;
-                justify-content:center}
+                justify-content:center;flex-shrink:0}
 .sidebar button:hover{color:var(--txt);border-color:var(--line)}
 .sidebar button.active{color:var(--active-txt);background:var(--active);border-color:var(--accent)}
 .sidebar .spacer{flex:1}
-header{grid-column:2;display:flex;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;gap:12px;align-items:center;justify-content:space-between;
-       padding:10px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;
-       background:var(--topbar);backdrop-filter:blur(6px);z-index:3;height:44px;box-sizing:border-box}
+header{grid-column:2;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;
+       padding:4px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;
+       background:var(--topbar);backdrop-filter:blur(6px);z-index:3;min-height:44px}
+header>div{min-width:0;flex-wrap:wrap}
+.header-controls{display:flex;align-items:center;gap:8px}
+#status,#age{overflow-wrap:anywhere}
 h1{font-size:14px;margin:0;letter-spacing:.3px}
 h2{font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);margin:0 0 8px}
 main{grid-column:2;padding:12px;max-width:none;margin:0;min-width:0}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0;overflow-wrap:anywhere}
 .card .k{font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
 .card .v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .card .s{font-size:10px;color:var(--dim)}
@@ -60,6 +63,7 @@ button.sort-btn:focus-visible{outline:1px solid var(--accent);outline-offset:2px
 .sort-mark{display:inline-block;width:1em;text-align:center;color:var(--accent)}
 label.chk{font-size:12px;color:var(--dim);display:inline-flex;gap:5px;align-items:center}
 #msg{font-size:12px;color:var(--dim);min-width:110px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+#msg:empty{display:none}
 pre#logs{margin:0;max-height:260px;overflow:auto;color:#aab6c8;
          font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
          white-space:pre-wrap;word-break:break-word}
@@ -68,14 +72,15 @@ button.primary{background:#1d2f57;border-color:#31508f}
 .modal{position:fixed;inset:0;background:rgba(5,8,13,.72);display:flex;align-items:flex-start;
        justify-content:center;padding:5vh 16px;z-index:10;overflow:auto}
 .modal[hidden]{display:none}
-.modal .box{width:min(620px,96vw);background:var(--panel);border:1px solid var(--line);
+.modal .box{width:min(620px,100%);min-width:0;overflow-wrap:anywhere;background:var(--panel);border:1px solid var(--line);
             border-radius:12px;padding:16px 18px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.modal pre{white-space:pre-wrap}
 .field{display:grid;gap:4px;margin-bottom:10px}
 .field label{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
 .field input,.field select{background:#0b0f17;border:1px solid var(--line);border-radius:7px;
                            color:var(--txt);padding:7px 9px;font:inherit;width:100%}
 .field input:focus,.field select:focus{outline:none;border-color:var(--accent)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .hint{font-size:11px;color:var(--dim);margin:-2px 0 10px}
 .warn{font-size:11px;color:#ffc857;margin-bottom:10px}
 .modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
@@ -98,43 +103,28 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
 #global_search{background:#11141b;border:1px solid #232938;color:#e6e9ef;border-radius:8px;padding:6px 8px;width:180px}
 #global_search:focus{outline:2px solid var(--accent);outline-offset:2px;border-color:var(--accent)}
 @media (max-width:900px){
-  body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  body{grid-template-columns:minmax(0,1fr)}
   header,main{grid-column:1}
-  header{height:auto;min-height:44px;flex-direction:column;align-items:stretch;gap:8px;overflow:visible;white-space:normal}
-  header>div{flex-wrap:wrap;justify-content:flex-start}
+  header{flex-direction:column;align-items:stretch}
   .span2{grid-column:auto}
-  .sidebar{position:fixed;top:auto;bottom:0;left:0;right:0;height:52px;flex-direction:row;
-           border-right:0;border-top:1px solid var(--line);padding:0 6px;justify-content:space-around}
+  .sidebar{position:fixed;top:auto;bottom:0;left:0;right:0;height:60px;flex-direction:row;
+           border-right:0;border-top:1px solid var(--line);padding:0 6px;gap:0}
   .sidebar .spacer{display:none}
-  main{padding-bottom:68px;padding-left:8px;padding-right:8px}
   .grid{grid-template-columns:1fr}
-  .cards{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
-  table{font-size:11px}
-  .sc{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
-  #global_search{width:100%;max-width:100%}
-  .modal .box{width:calc(100vw - 24px);max-width:calc(100vw - 24px)}
 }
 @media (max-width:480px){
-  .cards{grid-template-columns:1fr}
-  .board{grid-template-columns:1fr}
-  .board .span2{grid-column:auto}
-  header h1{font-size:14px}
-  .sidebar button{width:40px;height:40px}
+  .two{grid-template-columns:minmax(0,1fr)}
 }
 
 .setup-banner{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px;
               background:#2a2216;border:1px solid #6b5524;border-radius:14px;padding:12px 16px}
 @media (max-width:900px){
   /* dolna nawigacja: ikona + krótki podpis */
-  .sidebar{height:60px}
   .sidebar button.nav,.sidebar button{width:auto;min-width:44px;height:52px;flex:1;flex-direction:column;gap:2px;padding:4px 0}
   .sidebar .nav-label{display:block;font-size:10px;font-weight:500;line-height:1.1;white-space:nowrap}
   /* zwarty nagłówek: Konfiguracja i Administracja są w zakładce Ustawienia */
-  header>div:last-child{grid-template-columns:auto 1fr 1fr auto !important}
-  header>div:last-child #config,header>div:last-child #admin_open{display:none}
-  header>div:last-child label.chk{grid-column:auto !important}
-  header>div:last-child #cur{min-height:44px}
-  header>div:last-child #global_search{width:100%;max-width:none}
+  .header-controls #config,.header-controls #admin_open{display:none}
+  .header-controls #cur{min-height:44px}
 }
 
 /* ---- Ustawienia ---- */
@@ -172,7 +162,7 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
 .st-opt input{margin:4px 0 0;width:16px;height:16px;accent-color:var(--accent)}
 .st-opt b{font-weight:600}
 .st-opt .hint{grid-column:2;margin:0}
-.st-events{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px}
+.st-events{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:6px}
 .st-events label{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px 10px;cursor:pointer;min-height:44px}
 .st-events input{width:16px;height:16px;accent-color:var(--accent)}
 .st-events .crit{font-size:11px;color:var(--warn);margin-left:auto}
@@ -189,7 +179,7 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
 }
 @media (max-width:600px){
   .st-row{grid-template-columns:1fr}
-  .st-bar-btns{width:100%}
+  .st-bar-btns{width:100%;flex-wrap:wrap}
   .st-bar-btns button{flex:1;min-height:44px}
 }
 
@@ -198,7 +188,7 @@ button.ghost:hover:not(:disabled){background:#162038;border-color:var(--line)}
 .board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
 .board .span2{grid-column:span 2}
 section>h2{margin:0;padding:10px 12px;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0;
-           color:#aab2c5;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+           color:#aab2c5;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
 section>.pad{padding:10px 12px}
 .sc{overflow:auto;max-height:380px}
 .sc.short{max-height:300px}
@@ -219,9 +209,8 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .pill{padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--dim);cursor:pointer;font-size:11px}
 .pill.active{background:var(--active);color:var(--active-txt);border-color:var(--accent)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#232938;border-radius:6px}
-@media (max-width:1100px){.board{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.board .span2{grid-column:span 2}}
-@media (max-width:900px){.board{grid-template-columns:minmax(0,1fr)}.board .span2{grid-column:auto}
-  #global_search{width:140px}}
+@media (max-width:1200px){.board{grid-template-columns:minmax(0,1fr)}.board .span2{grid-column:auto}}
+@media (max-height:420px){header{position:static}}
 
 /* ---- design 2: czytelne liczby, jedno główne miejsce na pieniądze, wygoda na telefonie ---- */
 :root{--bg:#0f1217;--panel:#161a22;--card:#161a22;--line:#262c38;--txt:#ece9e3;--dim:#9ba2af;
@@ -229,7 +218,7 @@ textarea:focus{outline:none;border-color:var(--accent)}
       --sidebar:#12151c;--topbar:#12151c}
 body{font:14px/1.5 "Segoe UI",system-ui,-apple-system,"Inter",Roboto,sans-serif}
 main{padding:16px}
-.cards{gap:14px;margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.cards{gap:14px;margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
 .card{padding:14px 16px;border-radius:14px}
 .card .k{font-size:12px;text-transform:none;letter-spacing:0}
 .card .v{font-family:inherit;font-size:24px;font-weight:650;letter-spacing:-.01em;margin-top:4px}
@@ -252,26 +241,34 @@ button{min-height:36px;font-size:14px;border-radius:10px}
 .badge,.b{font-size:12px}
 .pill{font-size:12px;padding:6px 12px}
 #global_search,.field input[type=search]{font-size:14px;padding:8px 12px;border-radius:10px}
+#sc_q{width:min(220px,100%);min-width:0}
+#position_chart{height:340px;height:clamp(180px,48dvh,340px);background:#0b0d12;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 @media (max-width:900px){
   header{position:static;padding:10px 12px;gap:10px}
   #age,#ai_badge{display:none}
-  header>div:last-child{display:grid !important;grid-template-columns:1fr 1fr 1fr;gap:8px}
-  header>div:last-child #global_search{grid-column:1 / -1;order:-1}
-  header>div:last-child #msg{display:none}
-  header>div:last-child button{min-height:44px}
-  header>div:last-child label.chk{justify-content:center;grid-column:1 / -1}
+  .header-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+  .header-controls #global_search{grid-column:1 / -1;order:-1;width:100%;min-width:0}
+  .header-controls #msg{display:none}
+  .header-controls button{min-height:44px}
+  .header-controls label.chk{justify-content:center}
   main{padding:12px 10px 84px}
   .cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .card{padding:12px 14px}
   .card .v{font-size:20px}
   .card.hero .v{font-size:32px}
   td{height:46px}
+}
+@media (max-width:600px){
   /* na telefonie tylko kolumny, które coś mówią: token, wynik, kwota, powód */
   table:has(#positions) :is(th,td):is(:nth-child(1),:nth-child(3),:nth-child(4),:nth-child(7)),
   table:has(#paper) :is(th,td):is(:nth-child(1),:nth-child(2),:nth-child(7)){display:none}
 }
-@media (max-width:480px){
-  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (max-width:360px){
+  .cards{grid-template-columns:minmax(0,1fr)}
+  .card.hero{grid-column:auto}
+}
+@media (max-width:300px){
+  .header-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 </style>
 </head>
@@ -294,7 +291,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
     <span id="status" class="dim">…</span>
     <span id="age" class="dim"></span>
   </div>
-  <div style="display:flex;align-items:center;gap:8px">
+  <div class="header-controls">
     <input id="global_search" type="search" placeholder="Szukaj tokena, minta, portfela…" aria-label="Szukaj">
     <span id="msg"></span>
     <select id="cur" aria-label="Waluta" title="Waluta wyświetlania (tylko podgląd)" onchange="setCur(this.value)"><option>SOL</option><option>USD</option><option>EUR</option></select>
@@ -540,7 +537,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
         </select>
       </div>
       <div style="position:relative">
-        <div id="position_chart" style="width:100%;height:340px;background:#0b0d12;border:1px solid var(--line);border-radius:8px;overflow:hidden"></div>
+        <div id="position_chart"></div>
         <div id="position_chart_legend" class="hint" style="position:absolute;top:6px;left:10px;z-index:3;pointer-events:none;font-variant-numeric:tabular-nums"></div>
         <div id="position_chart_empty" class="hint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none">brak wykresu</div>
       </div>
@@ -560,7 +557,7 @@ button{min-height:36px;font-size:14px;border-radius:10px}
         <button class="pill" data-stage="rejected">Odrzucone</button>
         <button class="pill" data-stage="shortlisted">Shortlist</button>
         <button class="pill" data-stage="entered">Wejścia</button>
-        <input id="sc_q" type="text" placeholder="szukaj symbol/mint/pool" style="min-width:220px">
+        <input id="sc_q" type="text" placeholder="szukaj symbol/mint/pool">
         <button id="sc_reload" class="primary">Odśwież</button>
         <button id="sc_more">Załaduj więcej</button>
         <span id="sc_status" class="hint"></span>
