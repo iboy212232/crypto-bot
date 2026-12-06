@@ -139,6 +139,7 @@ MAX_OPEN_PER_ARM = int(os.getenv("MAX_OPEN_PER_ARM", "10"))
 FEE = 0.005                 # opłata DEX + priority fee (na stronę)
 BASE_SLIP = 0.01            # bazowy poślizg 1%
 MAX_ENTRY_SLIPPAGE_PCT = float(os.getenv("MAX_ENTRY_SLIPPAGE_PCT", "10"))
+MAX_EXIT_JUMP = 50          # cena > 50x wejścia to zły tick, nie wynik (paper)
 RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
@@ -2010,6 +2011,9 @@ class Engine:
             pos["awaiting_price"] = True
             return
         pos.pop("awaiting_price", None)
+        if price > pos["ref"] * MAX_EXIT_JUMP:   # shortcut: pomijamy tick, pozycja czeka na rozsądną cenę
+            log.warning(f"[PAPER] odrzucony tick {pos['name']}: {price:.3g} > {MAX_EXIT_JUMP}x wejścia")
+            return
         pos["last_price"] = price
         # Własny ślad cen na wykres panelu, gdy GeckoTerminal zwraca 429.
         trail = pos.setdefault("trail", [])

@@ -356,3 +356,17 @@ class FixOutliersTests(LedgerTestCase):
         self.assertEqual(sorted(r[0] for r in rows), [-100.0, -30.0])
         self.assertEqual(con.execute("SELECT COUNT(*) FROM trade_corrections").fetchone()[0], 1)
         con.close()
+
+
+class ExitSpikeTests(LedgerTestCase):
+    def test_spike_win_is_zeroed(self):
+        from tools import fix_paper_outliers as f
+        self.repo.open_position(position("s"))
+        self.repo.close_position(closed("s", pnl_usd=3e5, pnl_pct=2e6, exit_price=70.0))
+        self.repo.close()
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"BACKUP_DIR": str(self.dir / "bk"), "SETTINGS_DB": str(self.dir / "s.db")}):
+            f.main(["--ledger", str(self.path), "--apply"])
+        con = sqlite3.connect(self.path)
+        self.assertEqual(con.execute("SELECT pnl_usd, pnl_pct FROM trades").fetchone(), (0.0, 0.0))
