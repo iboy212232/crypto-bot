@@ -30,7 +30,6 @@ cryptobot/
 │   └── archive/            # historyczne plany/specyfikacje/raporty
 ├── .env.example            # wszystkie zmienne środowiskowe
 ├── docker-compose.yml      # bot + PostgreSQL + panel
-├── casaos-compose.yml      # wariant CasaOS
 └── Dockerfile
 ```
 

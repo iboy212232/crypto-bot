@@ -433,10 +433,6 @@ ustawienia `GUI_BIND_ADDRESS` oraz `GUI_ALLOWED_HOSTS` dla odczytu bez tokenu. J
 połączenia widoczny dla panelu na adres mostu, zapis wymaga `GUI_AUTH_TOKEN`
 także z przeglądarki na hoście.
 
-CasaOS: zbuduj obraz (`docker compose build`), zaimportuj `casaos-compose.yml`
-i ustaw `GUI_AUTH_TOKEN` w środowisku kontenera przed pierwszym zapisem w panelu.
-
-- panel: `http://<adres-serwera>:8765`,
 - dane: `/DATA/AppData/cryptobot/data`,
 - **nie wystawiaj panelu do internetu**,
 - nie uruchamiaj kilku replik bota na tym samym stanie — otwarte pozycje nie
