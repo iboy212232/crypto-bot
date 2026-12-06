@@ -818,7 +818,7 @@ def snapshot(include_copy=True):
     config = dict(
         configured=configured,
         rpc_mode="public" if rpc in ("", SETUP.PUBLIC_RPC) else "custom",
-        rpc_label="publiczny" if rpc in ("", SETUP.PUBLIC_RPC) else SETUP.mask(rpc),
+        rpc_label="publiczny" if rpc in ("", SETUP.PUBLIC_RPC) else "własny",
         wallet=os.path.basename(wallet_path) if wallet_path else ("base58" if wallet_b58 else ""),
         jupiter=bool(config_get("JUPITER_API_KEY", "")),
         dexscreener=bool(config_get("DEXSCREENER_API_KEY", "")),
@@ -1146,7 +1146,7 @@ def _record_market_data_health(provider, ok, status_code=None, error=None, laten
         h["stale"] = False
     else:
         h["consecutive_failures"] = int(h.get("consecutive_failures") or 0) + 1
-        h["last_error"] = str(error or "")[:160] or (f"HTTP {status_code}" if status_code else "unknown")
+        h["last_error"] = f"HTTP {status_code}" if isinstance(status_code, int) else "provider request failed"
         if status_code == 429:
             h["status"] = "RATE_LIMITED"
         elif status_code and int(status_code) >= 500:
@@ -1186,7 +1186,7 @@ def _provider_health_payload(rpc_health: dict = None) -> dict:
             out["market_data"] = {
                 "available": True,
                 "last_success": summ.get("last_success"),
-                "last_error": summ.get("last_error"),
+                "last_error": "provider request failed" if summ.get("last_error") else None,
                 "stale": bool(summ.get("stale", False)),
             }
         else:

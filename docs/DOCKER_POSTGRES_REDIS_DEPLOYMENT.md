@@ -109,7 +109,7 @@ Na docelowym hoście z Docker Engine i Compose v2:
 
 Nie dodano klienta Redis do `requirements.txt` w tym etapie — należy do
 etapu implementacji Market Data Client. Nie dodano backfillu ani watchlist
-workera. `casaos-compose.yml` pozostaje niezmieniony jako alternatywa.
+workera.
 
 ## 5. Backup i restore — runbook (nie wykonano)
 

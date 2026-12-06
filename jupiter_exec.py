@@ -387,15 +387,15 @@ class Jupiter:
                         continue
                 j = r.json()
                 if "error" in j:
-                    raise JupiterError(f"RPC {method}: {j['error']}")
+                    raise JupiterError(f"RPC {method}: dostawca zwrócił błąd")
                 return j["result"]
             except requests.RequestException as e:
-                last = f"{type(e).__name__}: {e}"
+                last = type(e).__name__
                 if attempt + 1 < MAX_RETRIES:
                     time.sleep(min(10.0, 0.5 * 2 ** attempt))
                     continue
-            except ValueError as e:
-                raise JupiterError(f"RPC {method}: odpowiedź nie jest JSON ({e})")
+            except ValueError:
+                raise JupiterError(f"RPC {method}: odpowiedź nie jest JSON") from None
         raise JupiterError(f"RPC {method}: nie udało się po {MAX_RETRIES} próbach ({last})")
 
     def sol_balance(self):

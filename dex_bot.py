@@ -636,9 +636,8 @@ class LiveSource:
                     r = self.s.post(RPC, timeout=SAFE_RPC_TIMEOUT, json={
                         "jsonrpc": "2.0", "id": 1, "method": "getMultipleAccounts",
                         "params": [chunk, {"encoding": "jsonParsed"}]}).json()
-                except Exception as e:
-                    r = None
-                    out.update({m: (False, f"RPC: {e}", True) for m in chunk})
+                except Exception:
+                    out.update({m: (False, "RPC: brak odpowiedzi", True) for m in chunk})
                     continue
             if r is None:
                 if not any(m in out for m in chunk):
@@ -648,8 +647,7 @@ class LiveSource:
                 out.update({m: (False, "RPC: nieoczekiwana odpowiedź", True) for m in chunk})
                 continue
             if r.get("error"):
-                msg = (r.get("error") or {}).get("message", "błąd RPC")
-                out.update({m: (False, f"RPC: {msg}", True) for m in chunk})
+                out.update({m: (False, "RPC: dostawca zwrócił błąd", True) for m in chunk})
                 continue
             vals = list((r.get("result") or {}).get("value") or [])
             vals += [None] * (len(chunk) - len(vals))

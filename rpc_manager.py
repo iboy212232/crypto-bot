@@ -62,8 +62,7 @@ class RpcManager:
         self._lock = threading.RLock()
         self._health = {
             url: {
-                "url": url,
-                "label": redact_url(url),
+                "label": f"RPC {index}",
                 "status": "configured",
                 "consecutive_failures": 0,
                 "last_success": None,
@@ -74,7 +73,7 @@ class RpcManager:
                 "requests": 0,
                 "failures": 0,
             }
-            for url in self.endpoints
+            for index, url in enumerate(self.endpoints, start=1)
         }
         self.failover_count = 0
         self._active = self.endpoints[0] if self.endpoints else None
@@ -124,13 +123,13 @@ class RpcManager:
             h["cooldown_until"] = 0.0
             self._active = url
 
-    def _mark_failure(self, url: str, error: str):
+    def _mark_failure(self, url: str):
         with self._lock:
             h = self._health[url]
             h["consecutive_failures"] += 1
             h["failures"] += 1
             h["last_failure"] = time.time()
-            h["last_error"] = str(error)[:160]
+            h["last_error"] = "RPC request failed"
             if h["consecutive_failures"] >= self.failure_threshold:
                 h["status"] = "degraded"
                 h["cooldown_until"] = time.time() + self.cooldown_sec
@@ -142,7 +141,6 @@ class RpcManager:
             return None
         timeout = self.timeout if timeout is None else float(timeout)
         ordered = self._ordered_endpoints(time.time())
-        last_error = None
         for idx, url in enumerate(ordered):
             if idx > 0:
                 with self._lock:
@@ -163,9 +161,8 @@ class RpcManager:
                 latency_ms = (time.time() - started) * 1000.0
                 self._mark_success(url, latency_ms)
                 return data
-            except Exception as e:  # noqa: BLE001 - provider failures must be contained
-                last_error = e
-                self._mark_failure(url, e)
+            except Exception:  # noqa: BLE001 - provider failures must be contained
+                self._mark_failure(url)
                 continue
         # All providers failed.
         return None
@@ -177,9 +174,10 @@ class RpcManager:
                 h = dict(self._health[url])
                 h["active"] = url == self._active
                 rows.append(h)
+            active = self._health[self._active]["label"] if self._active else None
             return {
-                "active": self._active,
-                "active_label": redact_url(self._active) if self._active else "not configured",
+                "active": active,
+                "active_label": active or "not configured",
                 "failover_count": self.failover_count,
                 "providers": rows,
             }
@@ -195,10 +193,12 @@ class RpcManager:
             r.raise_for_status()
             data = r.json()
             if isinstance(data, dict) and data.get("error"):
-                return False, str(data["error"])[:120]
+                return False, "RPC returned an error"
             latency_ms = (time.time() - started) * 1000.0
-            self._mark_success(target, latency_ms)
+            if target in self._health:
+                self._mark_success(target, latency_ms)
             return True, f"ok ({latency_ms:.0f} ms)"
-        except Exception as e:  # noqa: BLE001
-            self._mark_failure(target, e)
-            return False, str(e)[:120]
+        except Exception:  # noqa: BLE001
+            if target in self._health:
+                self._mark_failure(target)
+            return False, "RPC request failed"

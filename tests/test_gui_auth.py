@@ -2,10 +2,12 @@
 
 import base64
 import io
+import json
 import unittest
 from unittest.mock import Mock, patch
 
 from gui import app as gui_app
+from rpc_manager import RpcManager
 
 
 def handler(headers=None, peer="127.0.0.1", path="/"):
@@ -83,6 +85,45 @@ class HostCheckTests(unittest.TestCase):
         request = handler({"Host": "panel.example"}, "192.0.2.10")
         with patch.object(gui_app, "GUI_AUTH_TOKEN", ""), patch.object(gui_app, "_ALLOWED_HOSTS", {"panel.example"}):
             self.assertTrue(request._auth_ok())
+
+
+class StateRpcHealthTests(unittest.TestCase):
+    def test_state_only_exposes_safe_rpc_health(self):
+        rpc_url = "https://rpc-user:rpc-password@private.example/secret-path?key=secret-query"
+        manager = RpcManager([rpc_url, "https://backup.example/backup-secret"])
+        backup = Mock()
+        backup.json.return_value = {"result": "ok"}
+        with patch("rpc_manager.requests.post", side_effect=[RuntimeError(f"request to {rpc_url} failed"), backup]):
+            self.assertEqual(manager.post("getHealth", []), {"result": "ok"})
+
+        request = handler({"Authorization": "Bearer configured-token"}, "192.0.2.10", "/api/state")
+        request._send = Mock()
+        with patch.object(gui_app, "GUI_AUTH_TOKEN", "configured-token"), \
+                patch.object(gui_app, "RPC_MANAGER", manager), \
+                patch.dict(gui_app._STATE_CACHE, clear=True), \
+                patch.dict("os.environ", {"SOLANA_RPC": rpc_url}), \
+                patch.object(gui_app.SETUP, "read_env", return_value={"SOLANA_RPC": rpc_url}), \
+                patch.object(gui_app, "_settings_readable", return_value=False), \
+                patch.object(gui_app, "external_pids", return_value=[]):
+            request.do_GET()
+
+        request._send.assert_called_once()
+        body, content_type = request._send.call_args.args
+        self.assertIn("application/json", content_type)
+        for value in (rpc_url, "rpc-user", "rpc-password", "private.example", "secret-path",
+                      "secret-query", "backup.example", "backup-secret"):
+            self.assertNotIn(value, body)
+        state = json.loads(body)
+        self.assertEqual(state["config"]["rpc_mode"], "custom")
+        health = state["rpc_health"]
+        self.assertEqual(health["active_label"], "RPC 2")
+        self.assertEqual(health["failover_count"], 1)
+        self.assertEqual(health["providers"][0]["status"], "degraded")
+        self.assertEqual(health["providers"][0]["failures"], 1)
+        self.assertEqual(health["providers"][0]["last_error"], "RPC request failed")
+        self.assertEqual(state["provider_health"]["rpc"], health)
+        self.assertEqual(health["providers"][1]["status"], "healthy")
+        self.assertEqual(state["provider_health"]["capabilities"]["solana_rpc"]["active"], "RPC 2")
 
 
 class WriteAuthTests(unittest.TestCase):
