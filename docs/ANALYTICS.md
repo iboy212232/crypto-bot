@@ -149,4 +149,4 @@ nie jest zainstalowana.
 - `ml/README.md` — instrukcja pakietu ML,
 - `ml/INTEGRATION_NOTES.md` — notatki integracyjne,
 - `docs/reports/` — raporty z etapów 1–3 i audytu,
-- `PROJECT_MAP.md` — mapa całego projektu.
+- `docs/wiki/kod.md` — mapa całego projektu.

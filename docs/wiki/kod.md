@@ -1,209 +1,61 @@
-# Mapa projektu
+# Kod
 
-Ten dokument odpowiada na pytanie: **„który plik za co odpowiada i jak dane
-przepływają przez bota?”**. Jest dla osób, które chcą czytać kod lub go
-rozbudowywać. Pierwsze uruchomienie opisuje [`README.md`](README.md).
+[← wiki](README.md)
 
-## Struktura katalogów
-
-```text
-cryptobot/
-├── dex_bot.py              # główny bot: skan, strategie, pozycje, pętla
-├── jupiter_exec.py         # wyceny i prawdziwe swapy przez Jupitera
-├── ai_advisor.py           # opcjonalny doradca AI (veto/review)
-├── memory.py               # pamięć: WARN/PATTERN, EMA, szok, TTL
-├── live_check.py           # preflight przed LIVE
-├── execution_quality.py    # metryki jakości wykonania
-├── x_verify.py             # opcjonalna weryfikacja profilu X/Twitter
-├── gui/
-│   └── app.py              # panel WWW (tylko biblioteka standardowa)
-├── ml/
-│   ├── ml_base/            # analityka, ML, SQLite, on-chain
-│   ├── tests/              # testy ML
-│   └── requirements-ml.txt # opcjonalne zależności ML
-├── tests/                  # testy runtime (bot, safety, slippage)
-├── tools/
-│   └── setup.py            # kreator .env (tryb, RPC, portfel)
-├── docs/
-│   ├── ANALYTICS.md        # Stages 9–14, ML, on-chain
-│   ├── reports/            # aktualne raporty audytu i etapów
-│   └── archive/            # historyczne plany/specyfikacje/raporty
-├── .env.example            # wszystkie zmienne środowiskowe
-├── docker-compose.yml      # bot + PostgreSQL + panel
-└── Dockerfile
-```
-
-## Przepływ danych
-
-```text
-                 ┌──────────────────────────────┐
-                 │ LiveSource                   │
-                 │  new_pools()  → nowe pule    │
-                 │  multi()      → świeże dane  │
-                 │  safe()       → bezpieczeństwo│
-                 └──────────────┬───────────────┘
-                                │
-                                ▼
-                 ┌──────────────────────────────┐
-                 │ Engine                       │
-                 │  scan()  → watchlista        │
-                 │  tick()  → filtry + wejścia  │
-                 │  _manage() → wyjścia paper   │
-                 │  live_tick() → wyjścia LIVE  │
-                 │  report() → raport           │
-                 └──────┬───────────┬───────────┘
-                        │           │
-          ┌─────────────▼──┐   ┌────▼──────────────┐
-          │ memory.py      │   │ ml/ml_base/store  │
-          │ lekcje WARN/   │   │ decyzje, audyty,  │
-          │ PATTERN        │   │ odrzucenia, wyniki│
-          └────────────────┘   └───────────────────┘
-                        │
-                        ▼
-              dex_state.json, dex_trades.csv,
-              dex_live_trades.csv, dex_memory.jsonl
-```
-
-## Najważniejsze pliki
-
-### `dex_bot.py`
-
-Serce projektu. Zawiera:
-
-- konfigurację z `.env` (na górze pliku),
-- `entry_signal()` i `ARMS` — logikę czterech strategii,
-- `LiveSource` — pobieranie pul i filtry bezpieczeństwa,
-- `Engine` — stan, pozycje, wejścia/wyjścia, raporty,
-- `main()` — pętlę główną.
-
-Kolejność pętli głównej:
-
-1. `scan()` — nowe pule trafiają do `self.watch`,
-2. `tick()` — odświeżenie danych, filtry, zarządzanie papierem, wejścia,
-3. `live_tick()` — szybkie wyjścia z prawdziwych pozycji (także po halcie),
-4. `report()` — raport co `REPORT_SEC`,
-5. obserwator odrzuceń — pasywnie sprawdza odrzucone tokeny w tle.
-
-### `LiveSource`
-
-- `new_pools()` — GeckoTerminal → DexScreener,
-- `multi()` — dane wielu pul naraz; fallback DexScreener, backoff przy 429,
-- `prefetch()` / `safe_many()` — batch RPC + RugCheck,
-- cache: twarde cechy mintu na zawsze, RugCheck z TTL.
-
-### `Engine`
-
-- `self.pos` — otwarte pozycje (klucz `pool|arm`),
-- `self.watch` — obserwowane pule,
-- `self.done` — zakończone pule/ramiona i odrzucenia,
-- `self.trades` — historia papierowa,
-- `_risk_mult()` — dynamiczny mnożnik ryzyka,
-- `_entries()` — otwieranie pozycji,
-- `_manage()` / `_manage_live()` — wyjścia,
-- `_live_risk_ok()` — bramka nowych realnych wejść (limity LIVE),
-- `_enforce_limits()` / `_hard_limit_breached()` — kill switch LIVE,
-- `_arm_stats()` — wspólne statystyki ramienia dla `champion()` i `report()`,
-- `reconcile()` — uzgadnianie stanu z rzeczywistym portfelem po restarcie.
-
-### `memory.py`
-
-Uczy się na zamkniętych transakcjach:
-
-- `bucket()` — grupuje warunki wejścia,
-- `check()` — blokuje podobne straty (WARN),
-- `pattern()` — wzmacnia dobre układy (PATTERN),
-- EMA, szok (`MEMORY_SHOCK_PCT`), TTL i scalanie lekcji.
-
-### `ml/ml_base/`
-
-Warstwa analityczna i badawcza. **Nie autoryzuje transakcji.** Najważniejsze:
+## Pliki
 
 | Plik | Rola |
 |---|---|
-| `store.py` | SQLite: decyzje, audyty, odrzucenia, etykiety wyników |
-| `features.py` | cechy liczbowe z danych puli |
-| `market_regime.py` | reżim rynku (bull/bear/sideways/volatility) |
-| `rejection_observer.py` | obserwacja odrzuconych tokenów po czasie |
-| `autopsy.py` | analiza po fakcie |
-| `shadow.py` | predykcje „na boku” |
-| `onchain.py`, `wallet.py`, `copy_trading.py`, `kol.py` | Stages 9–12 |
-| `fees.py`, `token_risk.py` | Stages 13–14 |
-| `train.py`, `predict.py`, `evaluation.py` | trening i ocena modeli |
-| `adaptive_strategy.py` | ranking ramion dla PAPER |
+| `dex_bot.py` | bot: skan, filtry, strategie, pozycje, limity, pętla |
+| `gui/app.py`, `gui/index.html` | panel WWW (biblioteka standardowa), uruchamia bota |
+| `jupiter_exec.py` | wyceny i swapy przez Jupitera |
+| `memory.py` | lekcje WARN / PATTERN |
+| `ai_advisor.py` | doradca AI |
+| `live_gate.py`, `live_stage.py`, `live_check.py` | blokada, etapy i preflight LIVE |
+| `shadow.py` | prawdziwa wycena obok wejścia papierowego |
+| `settings_admin/` | ustawienia z panelu, ntfy, kopie i reset |
+| `envfile.py` | gdzie leży `.env` |
+| `rpc_manager.py` | failover RPC |
+| `x_verify.py` | filtr X/Twitter |
+| `paper_wallet.py`, `price_trail.py`, `fx.py` | portfel demo, ślad cen, kursy |
+| `trade_retention.py`, `paper_trades.py` | retencja i dawny format CSV |
+| `execution_quality.py` | telemetria wykonania LIVE |
+| `ml/ml_base/` | ledger (`trade_repository.py`), analityka, copy trading, ML |
+| `tools/` | raporty, importy, naprawy, kreator `.env` |
+| `tests/`, `ml/tests/` | testy |
 
-Szczegóły: [`docs/ANALYTICS.md`](docs/ANALYTICS.md).
+## Przepływ
 
-### `gui/app.py`
-
-Panel tylko do odczytu plików bota + Start/Stop. Nie handluje i nie zmienia
-logiki strategii. Endpointy: `/api/state`, `/api/watchlist`, `/api/setup`,
-`/api/start`, `/api/stop`. Wymaga nagłówka `X-GUI: 1` dla operacji zapisu.
-
-### `jupiter_exec.py`
-
-- `quote()` — wycena,
-- `check_entry()` — wykonalność wejścia i round-trip,
-- `swap()` — prawdziwa transakcja,
-- `sol_balance()` / `token_balance()` — salda.
-
-W trybie `off`/`quote` nie podpisuje transakcji.
-
-## Pliki stanu i logów
-
-| Plik | Znaczenie |
-|---|---|
-| `dex_state.json` | otwarte pozycje, `done`, limity strat, dzień |
-| `dex_trades.csv` | wyniki papierowe |
-| `dex_live_trades.csv` | wyniki LIVE (jedyne źródło prawdy o realnych) |
-| `dex_memory.json` | pamięć lekcji |
-| `dex_memory.jsonl` | surowe zdarzenia pamięci |
-| `dex_execution.jsonl` | audyt wycen/wykonania LIVE |
-| `ai_audit.jsonl`, `ai_review.md` | audyt doradcy AI |
-| `ml/data/` | dane i modele ML (opcjonalne) |
-
-Wszystkie pliki stanu są w `.gitignore`. Nie commituj `.env` ani portfela.
+```text
+LiveSource (new_pools, multi, quick, safe)
+        │
+        ▼
+Engine (scan → tick → _entries → _manage / _manage_live → report)
+        │
+        ▼
+ledger (trades.sqlite3), dex_state.json, ml_events.sqlite3
+        ▲
+        │ odczyt
+panel (gui/app.py)
+```
 
 ## Gdzie co zmienić
 
-| Chcę zmienić... | Plik |
+| Chcę zmienić | Miejsce |
 |---|---|
-| progi wejścia / strategie | `ARMS`, `entry_signal`, `cheap_ok` w `dex_bot.py` |
-| filtry bezpieczeństwa | `LiveSource._hard_verdict`, `_rugcheck`, `_soft_check` |
-| rozmiar pozycji / ryzyko | `_risk_mult`, `TRADE_USD`, `TRADE_SOL`, `.env` |
-| wyjścia | `_manage`, `_manage_live` w `dex_bot.py` |
-| pamięć / lekcje | `memory.py` |
-| panel WWW | `gui/app.py` |
-| analitykę / ML | `ml/ml_base/` |
-| dokumentację startową | `README.md` |
+| strategie | `ARMS`, `entry_signal` w `dex_bot.py` |
+| tanie filtry | `cheap_ok` |
+| bezpieczeństwo tokena | `LiveSource._hard_verdict`, `_rugcheck` |
+| rozmiar pozycji | `Engine._risk_mult`, `Engine._entries` |
+| wyjścia | `Engine._manage`, `Engine._manage_live` |
+| ustawienia w panelu | `settings_admin.SCHEMA` |
+| zdarzenia ntfy | `settings_admin/notify.py` |
 
-## Zasady, których lepiej nie łamać
+Po zmianie przebuduj obraz i sprawdź ją najpierw na papierze.
 
-1. **Domyślnie papier.** LIVE tylko po świadomej konfiguracji.
-2. **Brak danych = odrzucenie** w filtrach bezpieczeństwa (fail-closed).
-3. **Analityka nie autoryzuje transakcji.** Nie podłączaj ML do ścieżki
-   wejścia bez testów i zrozumienia ryzyka.
-4. **Nie ponawiaj `POST /execute`** — ponowienie może wysłać transakcję dwa razy.
-5. **Stan LIVE to `dex_live_trades.csv` + `dex_state.json`.** Papier i LIVE
-   nie mogą się mieszać.
-6. **Nie wystawiaj GUI publicznie** — panel może uruchomić bota.
+## Zasady
 
-## Testy
-
-```bash
-# runtime
-PYTHONPATH=. python -m unittest discover -s tests
-
-# ML (opcjonalnie)
-pip install -r ml/requirements-ml.txt
-PYTHONPATH=. python -m unittest discover -s ml/tests
-```
-
-Na Windows PowerShell ustaw najpierw `$env:PYTHONPATH="."`.
-
-## Dalsza lektura
-
-- [`README.md`](README.md) — start od zera,
-- [`LIVE.md`](LIVE.md) — prawdziwe środki,
-- [`docs/ANALYTICS.md`](docs/ANALYTICS.md) — ML i on-chain,
-- [`ml/README.md`](ml/README.md) — pakiet ML,
-- [`docs/reports/`](docs/reports/) — raporty audytu i etapów.
+1. Domyślnie papier.
+2. Brak danych w filtrach bezpieczeństwa oznacza odrzucenie.
+3. ML i analityka nie autoryzują transakcji.
+4. Powiadomienia, wykres i telemetria nie mogą zatrzymać handlu.
