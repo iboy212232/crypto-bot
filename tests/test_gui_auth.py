@@ -142,8 +142,17 @@ class WriteAuthTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 start.assert_called_once()
 
-    def test_loopback_header_alone_does_not_authorize_network_writes(self):
-        status, start = self.post("192.0.2.10")
+    def test_lan_and_tailscale_write_without_token(self):
+        for peer, host in (("192.168.1.20", "192.168.1.5:8765"), ("172.18.0.1", "localhost:8765"),
+                           ("100.64.1.2", "100.64.0.1:8765"), ("100.64.1.2", "host.example.ts.net"),
+                           ("192.168.1.20", "casaos.local:8765"), ("192.168.1.20", "casaos")):
+            with self.subTest(peer=peer, host=host):
+                status, start = self.post(peer, host=host)
+                self.assertEqual(status, 200)
+                start.assert_called_once()
+
+    def test_internet_peer_cannot_write_without_token(self):
+        status, start = self.post("8.8.8.8")
         self.assertEqual(status, 403)
         start.assert_not_called()
 

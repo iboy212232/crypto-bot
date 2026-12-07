@@ -87,7 +87,7 @@ PORT = int(os.getenv("GUI_PORT", "8765"))
 GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
 # Generowany przy każdym starcie panelu, nigdzie nie wypisywany.
 SESSION_TOKEN = secrets.token_urlsafe(32)
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
 
 # --- OHLCV (Phase B1, read-only) -------------------------------------------
@@ -2126,7 +2126,8 @@ class Handler(BaseHTTPRequestHandler):
                 hmac.compare_digest(credential.encode(), token.encode())
                 for token in (GUI_AUTH_TOKEN, SESSION_TOKEN)
             )
-        # Host chroni przed DNS rebinding. Adres gniazda rozstrzyga, czy zapis jest lokalny.
+        # TYMCZASOWO bez tokenu: zapis z LAN/Tailscale (do przywrócenia: tylko localhost).
+        # Host chroni przed DNS rebinding, adres gniazda odcina internet.
         authority = (self.headers.get("Host") or "").strip().lower()
         match = re.fullmatch(r"(\[[^\]]+\]|[^\[\]:]+)(?::[0-9]+)?", authority)
         if not match:
@@ -2135,8 +2136,13 @@ class Handler(BaseHTTPRequestHandler):
         if not write:
             return True   # odczyt: bez sprawdzania Host (zapis nadal tylko lokalnie lub z tokenem)
         proxy_headers = {"forwarded", "via", "x-real-ip", "cf-connecting-ip", "tailscale-user-login"}
-        return (host in _LOCAL_HOSTS
-                and ipaddress.ip_address(self.client_address[0]).is_loopback
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+        except ValueError:   # nazwa: tylko taka, której obca strona nie przekieruje na nasz adres
+            if "." in host and not host.endswith((".local", ".lan", ".home.arpa", ".ts.net")):
+                return False
+        peer = ipaddress.ip_address(self.client_address[0])
+        return ((peer.is_private or peer in _TAILSCALE_NET)
                 and not any(name.lower() in proxy_headers or name.lower().startswith("x-forwarded-")
                             for name in self.headers))
 
@@ -2144,7 +2150,7 @@ class Handler(BaseHTTPRequestHandler):
         if GUI_AUTH_TOKEN:
             self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
         elif write:
-            self._json({"ok": False, "msg": "zapis z sieci wymaga GUI_AUTH_TOKEN"}, 403)
+            self._json({"ok": False, "msg": "zapis spoza sieci lokalnej wymaga GUI_AUTH_TOKEN"}, 403)
         else:
             self._json({"ok": False, "msg": "brak dostępu"}, 403)
 
@@ -2603,13 +2609,12 @@ def vendor_asset(route):
 
 
 def exposure_warning(host, token):
-    """Wyjaśnia blokadę zapisu, gdy panel nasłuchuje na adresie sieciowym."""
+    """Ostrzega o otwartym zapisie, gdy panel nasłuchuje na adresie sieciowym."""
     local = ("127.0.0.1", "localhost", "::1")
     if token or host in local:
         return None
-    return (f"Panel nasłuchuje na {host} bez GUI_AUTH_TOKEN. Zapis działa tylko przez "
-            "bezpośrednie połączenie z localhost. Ustaw GUI_AUTH_TOKEN do zapisu z sieci "
-            "lub przez przekierowanie portu Dockera.")
+    return (f"Panel nasłuchuje na {host} bez GUI_AUTH_TOKEN. Każdy w LAN/Tailscale "
+            "może sterować botem. Ustaw GUI_AUTH_TOKEN, aby to zablokować.")
 
 
 def main():

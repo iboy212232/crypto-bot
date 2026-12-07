@@ -110,7 +110,7 @@ przez zmienne `COPY_*` (zakomentowane w `.env.example`).
 Panel pod `http://127.0.0.1:8765` ma widoki: Overview, Scanner (audyt
 odrzuceń), Wallets (śledzone portfele), Copy Trading, Security/On-chain
 (wywiad łańcuchowy + inteligencja strategii), Logs, Settings. Zapis wymaga
-nagłówka `X-GUI: 1`. Z sieci wymaga też ustawienia `GUI_AUTH_TOKEN`. Po ustawieniu
+nagłówka `X-GUI: 1`. Tymczasowo zapis bez tokenu działa z LAN i Tailscale; `GUI_AUTH_TOKEN` to blokuje. Po ustawieniu
 tokenu zaloguj się w przeglądarce jako `cryptobot`, używając tokenu jako hasła.
 Skrypty mogą wysyłać token w nagłówku `Authorization: Bearer <token>`.
 
@@ -355,7 +355,7 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `PAPER_ADAPTIVE_WAIT` | `true` | pozwól stanowi WAIT (brak wejść) |
 | `TRADE_RETENTION_DAYS` | `0` | usuwaj zamknięte transakcje (paper i LIVE CSV) starsze niż N dni; `0` = nie usuwaj; kopia `.bak` przed każdym usunięciem |
 | `GUI_PORT` | `8765` | port panelu WWW |
-| `GUI_AUTH_TOKEN` | — | token logowania panelu, wymagany do zapisu z sieci |
+| `GUI_AUTH_TOKEN` | — | token logowania panelu, bez niego każdy w LAN/Tailscale może zapisywać (tymczasowo) |
 | `GUI_ALLOWED_HOSTS` | — | bez tokenu: dodatkowe nazwy Host (po przecinku) dopuszczone do odczytu |
 | `GUI_REFRESH_MS` | `3000` | odświeżanie panelu (ms) |
 
@@ -429,9 +429,8 @@ przed pierwszym startem nowego `webui`. Dane pozostają w katalogach hosta.
 Konfiguracja PostgreSQL + Redis, wymagane zmienne i runbook backup/restore:
 [`docs/DOCKER_POSTGRES_REDIS_DEPLOYMENT.md`](docs/DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
 Docker domyślnie publikuje port na `127.0.0.1`. Dostęp z LAN wymaga jawnego
-ustawienia `GUI_BIND_ADDRESS` oraz `GUI_ALLOWED_HOSTS` dla odczytu bez tokenu. Jeśli przekierowanie Dockera zmienia adres
-połączenia widoczny dla panelu na adres mostu, zapis wymaga `GUI_AUTH_TOKEN`
-także z przeglądarki na hoście.
+ustawienia `GUI_BIND_ADDRESS`. Tymczasowo każdy w LAN/Tailscale może zapisywać
+bez tokenu; ustaw `GUI_AUTH_TOKEN`, aby to zablokować.
 
 - dane: `/DATA/AppData/cryptobot/data`,
 - **nie wystawiaj panelu do internetu**,

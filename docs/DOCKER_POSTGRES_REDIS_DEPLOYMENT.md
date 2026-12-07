@@ -42,7 +42,7 @@ zależność `webui` od `bot`, `LIVE_MODE: off` oraz wszystkie zmienne
 | `REDIS_URL` | opcjonalna | Adres Redis dla aplikacji; domyślnie wewnętrzna sieć projektu |
 | `REDIS_PASSWORD` | opcjonalna | Hasło Redis dla przyszłego klienta; przekazywane też do `bot`/`webui` jako kontrat, obecnie nieodczytywane |
 | `GUI_BIND_ADDRESS` | opcjonalna | Adres hosta dla portu panelu; domyślnie `127.0.0.1` |
-| `GUI_AUTH_TOKEN` | do zapisu z sieci | Hasło użytkownika `cryptobot` i token Bearer do API panelu |
+| `GUI_AUTH_TOKEN` | opcjonalna (tymczasowo) | Hasło użytkownika `cryptobot` i token Bearer do API panelu |
 
 Żadna z tych wartości nie jest zapisana w repozytorium. Sekrety ustawia
 operator w środowisku wdrożenia (nigdy w pilikach `.env` trzymanych w repo).
@@ -102,9 +102,8 @@ Na docelowym hoście z Docker Engine i Compose v2:
 4. Obserwuj: `docker compose logs -f webui` oraz logi bota w panelu.
 5. Domyślnie Docker publikuje panel na `http://127.0.0.1:8765`. Aby udostępnić
    panel w zaufanej sieci lokalnej, ustaw `GUI_BIND_ADDRESS` na adres LAN oraz
-   skonfiguruj `GUI_AUTH_TOKEN` do zapisu. Jeśli Docker przekazuje połączenie z
-   adresem mostu, token jest potrzebny także do zapisu przez port hosta
-   `127.0.0.1:8765`. `GUI_HOST=0.0.0.0` włącza nasłuch wewnątrz kontenera,
+   pamiętaj, że tymczasowo każdy w LAN/Tailscale może zapisywać bez tokenu;
+   `GUI_AUTH_TOKEN` to blokuje. `GUI_HOST=0.0.0.0` włącza nasłuch wewnątrz kontenera,
    a publikacją portu na hoście steruje `GUI_BIND_ADDRESS`.
 
 Nie dodano klienta Redis do `requirements.txt` w tym etapie — należy do
