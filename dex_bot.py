@@ -146,7 +146,7 @@ RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
 TICK_SEC = float(os.getenv("TICK_SEC", "30"))
-POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "10"))  # ceny otwartych pozycji papierowych; 0 = wył.
+POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "2"))  # ceny otwartych pozycji papierowych; 0 = wył.
 QUICK_TIMEOUT = 5           # krótki: to zapytanie siedzi w pętli głównej
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
@@ -2130,7 +2130,9 @@ class Engine:
         pos["last_price"] = price
         # Własny ślad cen na wykres panelu, gdy GeckoTerminal zwraca 429.
         trail = pos.setdefault("trail", [])
-        trail.append([int(self.now()), price])
+        # przy cyklu co 2 s ta sama cena wraca wielokrotnie; zapisujemy zmiany i punkt co 30 s
+        if not trail or trail[-1][1] != price or self.now() - trail[-1][0] >= 30:
+            trail.append([int(self.now()), price])
         del trail[:-600]
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60

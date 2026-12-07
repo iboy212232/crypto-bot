@@ -315,7 +315,7 @@ Pełna lista jest w [`.env.example`](.env.example). Najważniejsze zmienne:
 | `TRADE_USD` | `10` | rozmiar pozycji papierowej |
 | `SCAN_SEC` | `150` | co ile sekund szukać nowych pul |
 | `TICK_SEC` | `30` | co ile sekund aktualizować pozycje |
-| `POSITION_TICK_SEC` | `10` | co ile sekund odświeżać ceny otwartych pozycji papierowych (0 = wyłączone) |
+| `POSITION_TICK_SEC` | `2` | co ile sekund odświeżać ceny otwartych pozycji papierowych (0 = wyłączone) |
 | `LIVE_TICK_SEC` | `5` | co ile sekund pilnować prawdziwych pozycji |
 | `OBSERVER_TICK_SEC` | `60` | co ile sekund obserwator odrzuconych tokenów |
 | `REPORT_SEC` | `600` | co ile sekund raport |
