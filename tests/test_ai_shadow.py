@@ -45,6 +45,12 @@ class AiShadowTest(unittest.TestCase):
         self.assertTrue(ai_advisor.allow({"mint": "MINT1"}))   # shadow nie blokuje
         self.assertIsNone(ai_advisor.confidence("MINT1"))      # ani nie zwiększa ryzyka
 
+    def test_confident_deny_never_grows_position(self):
+        with patch.object(ai_advisor, "MODE", "veto"):
+            for action, expected in (("deny", None), ("allow", 0.9)):
+                ai_advisor._verdicts["M8"] = (1e18, {"action": action, "confidence": 0.9})
+                self.assertEqual(ai_advisor.confidence("M8"), expected, action)
+
     def test_api_error_is_logged_as_none(self):
         with patch.object(ai_advisor, "_post", side_effect=RuntimeError("429")):
             self.assertIsNone(ai_advisor._veto_call("M2", {}))

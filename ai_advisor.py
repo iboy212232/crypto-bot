@@ -271,7 +271,7 @@ def allow(p):
 
 
 def confidence(mint):
-    """Zwraca confidence (0..1) z cache werdyktu albo None, jeśli brak werdyktu."""
+    """Pewność (0..1) werdyktu "allow" albo None. Pewne "deny" nie może powiększać pozycji."""
     if not enabled() or MODE != "veto" or not mint:
         return None
     now = time.time()
@@ -284,7 +284,7 @@ def confidence(mint):
                 _verdicts[mint] = (now, verdict)
                 _pending.pop(mint, None)
                 item = _verdicts[mint]
-        if item and now - item[0] < VERDICT_TTL and item[1] is not None:
+        if item and now - item[0] < VERDICT_TTL and item[1] is not None and item[1].get("action") == "allow":
             try:
                 return float(item[1].get("confidence"))
             except (TypeError, ValueError):

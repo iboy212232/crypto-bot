@@ -6,7 +6,14 @@ import statistics
 import threading
 import time
 
-SHADOW_FILE = os.getenv("DEX_SHADOW_FILE", "dex_shadow.jsonl")
+
+def default_file():
+    """Obok pliku stanu: w kontenerze to wolumen, więc dane przeżywają jego odtworzenie."""
+    return os.getenv("DEX_SHADOW_FILE") or os.path.join(
+        os.path.dirname(os.getenv("DEX_STATE_FILE", "")), "dex_shadow.jsonl")
+
+
+SHADOW_FILE = default_file()
 _lock = threading.Lock()
 
 
