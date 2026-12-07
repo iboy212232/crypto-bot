@@ -231,9 +231,11 @@ STALL_SEC = 180.0       # brak postępu pętli dłużej niż tyle = ostrzeżenie
 class Heartbeat:
     """Postęp pętli głównej: bieżący etap, czasy etapów i wykrywanie zawieszenia."""
 
-    def __init__(self, clock=time.monotonic, stall_sec=STALL_SEC):
+    def __init__(self, clock=time.monotonic, stall_sec=STALL_SEC, idle=None):
         self.clock, self.stall_sec = clock, stall_sec
-        self.stage, self.last = "loop", clock()
+        self.stage, self.last = idle or "loop", clock()
+        self.idle = idle            # etap czekania wątku roboczego: wtedy brak postępu to norma
+        self.thread_id = threading.main_thread().ident      # czyj stos zrzucać
         self.done = {}              # etap -> kiedy ostatnio się skończył
         self._reported = None       # ``last`` zgłoszonego już zawieszenia
 
@@ -256,20 +258,21 @@ class Heartbeat:
     def check(self):
         """Raz na zawieszenie: log, stos wątku głównego, ntfy. True, gdy właśnie zgłoszono."""
         last, now = self.last, self.clock()
-        if now - last <= self.stall_sec or last == self._reported:
+        if now - last <= self.stall_sec or last == self._reported or self.stage == self.idle:
             return False
         self._reported = last
         stage = self.stage
         ages = ", ".join(f"{k} {now - v:.0f} s temu" for k, v in self.done.copy().items())
-        frame = sys._current_frames().get(threading.main_thread().ident)
+        frame = sys._current_frames().get(self.thread_id)
         stack = "".join(traceback.format_stack(frame)) if frame else "(brak)"
         msg = f"Brak postępu pętli od {now - last:.0f} s, etap: {stage}"
-        log.warning(f"[WATCHDOG] {msg}. Ostatnio ukończone: {ages or 'nic'}\nStos wątku głównego:\n{stack}")
+        log.warning(f"[WATCHDOG] {msg}. Ostatnio ukończone: {ages or 'nic'}\nStos wątku:\n{stack}")
         _notify("bot_stalled", f"{time.time():.0f}", "CryptoBot: bot stoi", msg)
         return True
 
 
 HEARTBEAT = Heartbeat()
+COPY_HEARTBEAT = Heartbeat(idle="czeka")     # osobny, żeby copy nie maskował zawieszenia pętli
 
 
 def _start_watchdog(interval=10.0):
@@ -280,6 +283,7 @@ def _start_watchdog(interval=10.0):
             time.sleep(interval)
             try:
                 HEARTBEAT.check()
+                COPY_HEARTBEAT.check()
             except Exception:
                 log.exception("[WATCHDOG] błąd")
     threading.Thread(target=loop, daemon=True, name="loop-watchdog").start()
@@ -2260,7 +2264,7 @@ class Engine:
 
     # --- prawdziwe transakcje
     def _live_open_count(self):
-        return sum(1 for v in self.pos.values() if v.get("real"))
+        return sum(1 for v in list(self.pos.values()) if v.get("real"))   # list(): woła też wątek copy
 
     def _live_risk_ok(self):
         """Return True when no hard live-loss limit blocks a new real entry."""
@@ -2282,7 +2286,7 @@ class Engine:
             return {"approved": False, "reason_codes": ["LIVE_DISABLED"],
                     "mode": mode, "scope": "copy"}
         if self.recovery_required or self.halted:
-            reasons.extend(sorted(self.halt_reasons) or ["HALTED"])
+            reasons.extend(sorted(self.halt_reasons.copy()) or ["HALTED"])
         reasons.extend(sorted(self._current_hard_limit_reasons()))
         try:
             amount_sol = float(p.get("amount_sol"))
@@ -2300,13 +2304,13 @@ class Engine:
             reasons.append("MAX_OPEN_COPY_POSITIONS")
         exposure_sol = sum(
             float(v.get("sol_in", v.get("sol_target", 0.0)) or 0.0)
-            for v in self.pos.values() if v.get("real")
+            for v in list(self.pos.values()) if v.get("real")
         )
         if exposure_sol + amount_sol > COPY_MAX_TOTAL_EXPOSURE_SOL:
             reasons.append("MAX_TOTAL_COPY_EXPOSURE")
         mint = p.get("token") or p.get("output_mint")
         if mint and any(v.get("real") and v.get("mint") == mint
-                        for v in self.pos.values()):
+                        for v in list(self.pos.values())):
             if p.get("fraction") is None:  # new entry into an existing token
                 reasons.append("EXISTING_TOKEN_POSITION")
         try:
@@ -3217,6 +3221,25 @@ def _start_rejection_observer():
     return observer
 
 
+def _start_copy_thread(eng, interval=COPY_TICK_SEC):
+    """copy_tick we własnym wątku: odpytywanie portfeli trwa dziesiątki sekund.
+
+    Pisze tylko do własnych tabel (nowe połączenie na zapytanie); stan Engine jedynie czyta."""
+    def loop():
+        COPY_HEARTBEAT.thread_id = threading.get_ident()
+        while True:
+            start = time.monotonic()
+            try:
+                with COPY_HEARTBEAT.timed("copy"):
+                    eng.copy_tick()
+            except Exception:
+                log.exception("Błąd w copy_tick")
+            time.sleep(max(1.0, interval - (time.monotonic() - start)))
+    thread = threading.Thread(target=loop, daemon=True, name="copy-tick")
+    thread.start()
+    return thread
+
+
 def _log_live_readiness(executor):
     """Gotowość do NOWYCH wejść. Nie przerywa startu: istniejące pozycje muszą być
     obsługiwane także przy niskim saldzie (wejścia blokuje ``Engine._sol_ok``)."""
@@ -3305,11 +3328,12 @@ def main():
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_scan = next_tick = next_report = next_copy = next_adaptive = 0.0
+    next_scan = next_tick = next_report = next_adaptive = 0.0
     next_retention = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
+    _start_copy_thread(eng)                     # sygnały kopiowania z obserwowanych portfeli
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
@@ -3328,10 +3352,6 @@ def main():
                     eng.tick(src)
                 next_tick = t + TICK_SEC
             eng.pulse()                         # prawdziwe wyjścia na wycenach Jupitera
-            if t >= next_copy:                  # sygnały kopiowania z obserwowanych portfeli
-                with HEARTBEAT.timed("copy"):
-                    eng.copy_tick()
-                next_copy = t + COPY_TICK_SEC
             if t >= next_report:
                 with HEARTBEAT.timed("report"):
                     eng.report()
