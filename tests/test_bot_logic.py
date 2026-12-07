@@ -99,12 +99,14 @@ class ExitRuleTests(unittest.TestCase):
         self.assertGreater(row["exit_price"], 0)
         self.assertGreaterEqual(row["pnl_pct"], -100.0)
 
-    def test_time_exit_wins_over_stop(self):
+    def test_stop_wins_over_time_exit(self):
         engine = dex_bot.Engine(persist=False)
         with patch.object(engine, "now", return_value=10_000.0):
             self._open(engine, t0=10_000.0 - 16 * 60)
             engine._close_position = MagicMock()
             engine._manage("pool-1|momentum_fast", pool(price=0.5, liq=50_000.0))
+            self.assertEqual(engine._close_position.call_args.args[3], "stop")
+            engine._manage("pool-1|momentum_fast", pool(price=1.0, liq=50_000.0))
         self.assertEqual(engine._close_position.call_args.args[3], "czas")
 
     def test_liquidity_collapse_fires_before_stop(self):

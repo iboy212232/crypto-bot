@@ -146,6 +146,8 @@ RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
 TICK_SEC = float(os.getenv("TICK_SEC", "30"))
+POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "10"))  # ceny otwartych pozycji papierowych; 0 = wył.
+QUICK_TIMEOUT = 5           # krótki: to zapytanie siedzi w pętli głównej
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
 MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
@@ -457,7 +459,24 @@ def _endpoint_label(url):
         return "configured endpoint"
 
 
-def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False):
+class MinInterval:
+    """Minimalny odstęp między zapytaniami do jednego API; po 429 dłuższa przerwa."""
+
+    def __init__(self, sec, clock=time.monotonic):
+        self.sec, self.clock, self._next = sec, clock, 0.0
+
+    def take(self):
+        now = self.clock()
+        if now < self._next:
+            return False
+        self._next = now + self.sec
+        return True
+
+    def block(self, wait):
+        self._next = self.clock() + max(wait, 30.0)
+
+
+def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False, on_429=None):
     """Pobiera JSON z retry/backoff; po wyczerpaniu prób zwraca None.
 
     Bot jest odporny na chwilowe błędy API: `None` oznacza "brak danych",
@@ -469,6 +488,8 @@ def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False):
         try:
             r = requests.get(url, params=params, headers=headers, timeout=timeout)
             last_status = r.status_code
+            if r.status_code == 429 and on_429:
+                on_429(_retry_after(r, i))
             if (r.status_code == 429 or 500 <= r.status_code < 600) and i + 1 < tries:
                 wait = _retry_after(r, i)
                 log.debug(f"GET {label}: {r.status_code}, czekam {wait:.1f}s")
@@ -558,6 +579,9 @@ class LiveSource:
         self._soft = {}                  # mint -> (ok, powód, do_kiedy) - RugCheck z TTL
         self._multi_backoff_until = 0.0
         self._ds_pools = set()           # adresy par DexScreener (routing w multi)  # czas, do którego pomijamy multi po błędzie API
+        # szybki cykl pozycji: najwyżej ~40% darmowych limitów (DS ~300/min, GT ~30/min)
+        self._ds_guard = MinInterval(0.5)
+        self._gt_guard = MinInterval(5.0)
 
     def new_pools(self):
         """Zwraca świeże pule z GeckoTerminal i DexScreener (bez duplikatów)."""
@@ -604,6 +628,26 @@ class LiveSource:
             log.info(f"Skan DexScreener: pobrano {len(ds_pools)} pul (lacznie {len(out)})")
         if not out:
             log.warning("Skan: brak pul (GT+DexScreener)")
+        return out
+
+    def quick(self, addrs):
+        """Ceny pul otwartych pozycji: DexScreener (do 30 naraz), brakujące z GeckoTerminal (do 10).
+
+        Jedna próba i krótki timeout; czego się nie uda pobrać, obsłuży zwykły tick."""
+        out = []
+        if self._ds_guard.take():
+            headers = {"Accept": "application/json"}
+            if DS_API_KEY:
+                headers["X-API-Key"] = DS_API_KEY
+            j = get_json(f"{DS}/" + ",".join(addrs[:30]), None, headers, tries=1,
+                         timeout=QUICK_TIMEOUT, silent=True, on_429=self._ds_guard.block)
+            out = [x for x in map(parse_ds_pair, (j or {}).get("pairs") or []) if x["price"] > 0]
+        got = {x["pool"] for x in out}
+        missing = [a for a in addrs if a not in got][:10]
+        if missing and self._gt_guard.take():
+            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(missing)}", None, self.H, tries=1,
+                         timeout=QUICK_TIMEOUT, silent=True, on_429=self._gt_guard.block)
+            out += [parse_pool(x) for x in (j or {}).get("data", [])]
         return out
 
     def multi(self, addrs):
@@ -964,6 +1008,9 @@ class Engine:
         self.halt_reasons = set()
         self._sol_cache = None
         self._next_live = 0.0
+        self.quick_source = None         # ustawia main(); None = brak szybkiego cyklu pozycji
+        self._next_quick = 0.0
+        self._quick_at = {}              # pula -> kiedy szybki cykl ostatnio dał cenę
         # Kupna LIVE o nieustalonym wyniku. To NIE są pozycje: nie są wyceniane ani
         # sprzedawane, blokują nowe wejścia LIVE do ręcznego rozstrzygnięcia.
         self.live_review = {}
@@ -1249,6 +1296,7 @@ class Engine:
         self.pulse()
         with HEARTBEAT.timed("multi"):
             snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
+        snap_at = time.monotonic()
         self.pulse()
         pend = [p["mint"] for pool, w in self.watch.items()
                 if w.get("safe") is None and start >= w.get("safety_retry_at", 0)
@@ -1260,8 +1308,10 @@ class Engine:
         for pool, w in list(self.watch.items()):
             self.pulse()                    # src.safe / x_verify poniżej bywają wolne
             p = snaps.get(pool)
-            for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
-                self._manage(key, p)
+            # po świeższej cenie z szybkiego cyklu starszy snapshot nie może wyzwolić wyjścia
+            if self._quick_at.get(pool, 0) < snap_at:
+                for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
+                    self._manage(key, p)
             if not p:
                 continue
             w["p"] = p
@@ -2087,11 +2137,8 @@ class Engine:
         arm = ARMS[pos["arm"]]
         target = pos["ref"] * (1 + pos.get("paper_tp", arm["tp"]))
         reason = None
-        # najpierw limit czasu - przeterminowana pozycja zamyka się jako "czas",
-        # a nie jako sztuczny liq-collapse po nieświeżej cenie
-        if held >= arm["max_min"]:
-            reason = "czas"
-        elif p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
+        # limit czasu na końcu: spadek poniżej stopu ma być policzony jako stop, nie "czas"
+        if p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
             reason = "liq-collapse"
         elif price <= pos["ref"] * (1 - arm["sl"]):
             reason = "stop"
@@ -2102,6 +2149,8 @@ class Engine:
         elif price >= target:
             # TP means an actual exit once observed, not just permission to trail.
             reason = "target"
+        elif held >= arm["max_min"]:
+            reason = "czas"
         if reason:
             self._close_position(key, pos, p, reason, held)
 
@@ -2129,6 +2178,10 @@ class Engine:
             slip = min(BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1), 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
+            sl_price = (pos.get("ref") or 0) * (1 - ARMS[pos["arm"]]["sl"])
+            if exit_p < sl_price:
+                log.info(f"[GAP] {pos['name']} ({reason}): SL {sl_price:.6g}, cena {price:.6g}, "
+                         f"wyjście {exit_p:.6g}, {(exit_p / sl_price - 1) * 100:+.1f}% względem SL")
             row = dict(position_id=pos.get("position_id"), ts=int(self.now()), arm=pos["arm"], name=pos["name"], mint=pos["mint"],
                        pool=pos.get("pool"),
                        entry_ts=int(pos.get("t0") or self.now()),
@@ -2820,6 +2873,25 @@ class Engine:
             self._next_live = t + LIVE_TICK_SEC
             with HEARTBEAT.timed("pulse"):
                 self.live_tick()
+        self.position_pulse()
+
+    def position_pulse(self):
+        """Szybkie wyjścia papierowe: świeże ceny tylko otwartych pozycji, co POSITION_TICK_SEC."""
+        if self.quick_source is None or time.monotonic() < self._next_quick:
+            return
+        self._next_quick = time.monotonic() + POSITION_TICK_SEC
+        pools = sorted({v["pool"] for v in self.pos.values() if not v.get("real")},
+                       key=lambda a: self._quick_at.get(a, 0))   # przy >30 najdawniej odświeżone najpierw
+        if not pools:
+            return
+        try:
+            with HEARTBEAT.timed("positions"):
+                for p in self.quick_source.quick(pools):
+                    self._quick_at[p["pool"]] = time.monotonic()
+                    for key in [k for k, v in self.pos.items() if v["pool"] == p["pool"]]:
+                        self._manage(key, p)
+        except Exception:
+            log.exception("[POZYCJE] błąd szybkiego cyklu")
 
     def live_tick(self):
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
@@ -3233,6 +3305,8 @@ def main():
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
     next_scan = next_tick = next_report = next_copy = next_adaptive = 0.0
     next_retention = 0.0
+    if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
+        eng.quick_source = src
     _start_watchdog()
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
