@@ -36,8 +36,9 @@ Uruchom:  python dex_bot.py
 # 8. Engine - limity i halt (_enforce_limits, _hard_limit_breached, _live_risk_ok)
 # 9. Engine - champion, report, statystyki (_arm_stats)
 # 10. Kopiowanie sygnałów (copy_tick)
-import os, json, csv, time, logging, statistics, random, threading, uuid
+import os, sys, json, csv, time, logging, statistics, random, threading, traceback, uuid
 import faulthandler
+from contextlib import contextmanager
 import datetime as dt
 from math import isfinite
 from concurrent.futures import ThreadPoolExecutor
@@ -220,6 +221,66 @@ LIVE_EXIT_RECHECK_SEC = float(os.getenv("LIVE_EXIT_RECHECK_SEC", "60"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("dexbot")
+
+
+STALL_SEC = 180.0       # brak postępu pętli dłużej niż tyle = ostrzeżenie, stos i ntfy
+
+
+class Heartbeat:
+    """Postęp pętli głównej: bieżący etap, czasy etapów i wykrywanie zawieszenia."""
+
+    def __init__(self, clock=time.monotonic, stall_sec=STALL_SEC):
+        self.clock, self.stall_sec = clock, stall_sec
+        self.stage, self.last = "loop", clock()
+        self.done = {}              # etap -> kiedy ostatnio się skończył
+        self._reported = None       # ``last`` zgłoszonego już zawieszenia
+
+    def beat(self):
+        self.last = self.clock()
+
+    @contextmanager
+    def timed(self, stage):
+        outer, self.stage = self.stage, stage
+        start = self.clock()
+        self.beat()
+        try:
+            yield
+        finally:
+            self.beat()
+            self.done[stage], self.stage = self.last, outer
+            took = self.last - start
+            log.log(logging.INFO if took >= 1.0 else logging.DEBUG, f"[czas] {stage}: {took:.1f} s")
+
+    def check(self):
+        """Raz na zawieszenie: log, stos wątku głównego, ntfy. True, gdy właśnie zgłoszono."""
+        last, now = self.last, self.clock()
+        if now - last <= self.stall_sec or last == self._reported:
+            return False
+        self._reported = last
+        stage = self.stage
+        ages = ", ".join(f"{k} {now - v:.0f} s temu" for k, v in self.done.copy().items())
+        frame = sys._current_frames().get(threading.main_thread().ident)
+        stack = "".join(traceback.format_stack(frame)) if frame else "(brak)"
+        msg = f"Brak postępu pętli od {now - last:.0f} s, etap: {stage}"
+        log.warning(f"[WATCHDOG] {msg}. Ostatnio ukończone: {ages or 'nic'}\nStos wątku głównego:\n{stack}")
+        _notify("bot_stalled", f"{time.time():.0f}", "CryptoBot: bot stoi", msg)
+        return True
+
+
+HEARTBEAT = Heartbeat()
+
+
+def _start_watchdog(interval=10.0):
+    HEARTBEAT.beat()        # start bota (reconcile itd.) nie liczy się jako postój
+
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                HEARTBEAT.check()
+            except Exception:
+                log.exception("[WATCHDOG] błąd")
+    threading.Thread(target=loop, daemon=True, name="loop-watchdog").start()
 
 try:
     from execution_quality import record as record_execution
@@ -1186,7 +1247,8 @@ class Engine:
         events = []
         self._scan_events_buffer = events
         self.pulse()
-        snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
+        with HEARTBEAT.timed("multi"):
+            snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
         self.pulse()
         pend = [p["mint"] for pool, w in self.watch.items()
                 if w.get("safe") is None and start >= w.get("safety_retry_at", 0)
@@ -2752,10 +2814,12 @@ class Engine:
     def pulse(self):
         """Wywołaj prawdziwe wyjścia, jeśli minął LIVE_TICK_SEC. Wołane z głównej pętli i z
         bezpiecznych punktów długiego ticku, żeby stop-loss nie czekał na wolne API."""
+        HEARTBEAT.beat()        # długi, ale idący do przodu tick to nie zawieszenie
         t = time.time()
         if t >= self._next_live:
             self._next_live = t + LIVE_TICK_SEC
-            self.live_tick()
+            with HEARTBEAT.timed("pulse"):
+                self.live_tick()
 
     def live_tick(self):
         """Szybka pętla tylko dla prawdziwych pozycji (LIVE_TICK_SEC)."""
@@ -3169,28 +3233,35 @@ def main():
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
     next_scan = next_tick = next_report = next_copy = next_adaptive = 0.0
     next_retention = 0.0
+    _start_watchdog()
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
             if t >= next_retention:
-                daily_retention(eng)
+                with HEARTBEAT.timed("retention"):
+                    daily_retention(eng)
                 next_retention = t + 86400.0
             if t >= next_scan:
-                eng.scan(src)
+                with HEARTBEAT.timed("scan"):
+                    eng.scan(src)
                 next_scan = t + SCAN_SEC
             if t >= next_tick:                  # wejścia + papierowe wyjścia
-                eng.tick(src)
+                with HEARTBEAT.timed("tick"):
+                    eng.tick(src)
                 next_tick = t + TICK_SEC
             eng.pulse()                         # prawdziwe wyjścia na wycenach Jupitera
             if t >= next_copy:                  # sygnały kopiowania z obserwowanych portfeli
-                eng.copy_tick()
+                with HEARTBEAT.timed("copy"):
+                    eng.copy_tick()
                 next_copy = t + COPY_TICK_SEC
             if t >= next_report:
-                eng.report()
+                with HEARTBEAT.timed("report"):
+                    eng.report()
                 next_report = t + REPORT_SEC
             if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
+                HEARTBEAT.beat()
                 try:
                     from ml.ml_base.adaptive_strategy import compute_adaptive_ranking
                     from ml.ml_base.market_regime import classify_regime
