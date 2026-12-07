@@ -37,6 +37,7 @@ Uruchom:  python dex_bot.py
 # 9. Engine - champion, report, statystyki (_arm_stats)
 # 10. Kopiowanie sygnałów (copy_tick)
 import os, json, csv, time, logging, statistics, random, threading, uuid
+import faulthandler
 import datetime as dt
 from math import isfinite
 from concurrent.futures import ThreadPoolExecutor
@@ -3169,6 +3170,8 @@ def main():
     next_scan = next_tick = next_report = next_copy = next_adaptive = 0.0
     next_retention = 0.0
     while True:
+        # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
+        faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
             if t >= next_retention:
