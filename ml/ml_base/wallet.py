@@ -102,6 +102,7 @@ DEFAULT_WALLET_CIRCUIT_RESET_SEC = 60.0
 DEFAULT_WALLET_RETRY_MAX = 3
 DEFAULT_WALLET_RETRY_BASE_SEC = 0.5
 DEFAULT_WALLET_FETCH_TIMEOUT_SEC = 10.0
+DEFAULT_WALLET_DEADLINE_SEC = 20.0      # total wall clock per HTTP request
 DEFAULT_WALLET_MAX_ACTIVE_SNAPSHOTS = 1000
 
 SOL_LAMPORTS = 1_000_000_000
@@ -110,6 +111,37 @@ SOL_LAMPORTS = 1_000_000_000
 # ---------------------------------------------------------------------------
 # Resilient JSON-RPC POST helper (RPC sources need POST; OnchainClient is GET)
 # ---------------------------------------------------------------------------
+
+
+_RPC_INFLIGHT = threading.BoundedSemaphore(4)    # caps abandoned, still-hanging requests
+
+
+def _post_with_deadline(url, payload, timeout, deadline):
+    """``requests`` counts its timeout per socket read, so a dripping response never ends.
+
+    Wait at most ``deadline`` seconds; an abandoned request stays on its daemon thread."""
+    import requests
+    if not _RPC_INFLIGHT.acquire(blocking=False):
+        raise TimeoutError("too many hung RPC requests")
+    box = []
+
+    def run():
+        try:
+            box.append((requests.post(url, timeout=timeout, json=payload), None))
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller
+            box.append((None, exc))
+        finally:
+            _RPC_INFLIGHT.release()
+
+    worker = threading.Thread(target=run, daemon=True, name="rpc-post")
+    worker.start()
+    worker.join(deadline)
+    if not box:
+        raise TimeoutError(f"no response within {deadline:g} s")
+    response, error = box[0]
+    if error is not None:
+        raise error
+    return response
 
 
 class _RpcCaller:
@@ -126,8 +158,10 @@ class _RpcCaller:
                  timeout_sec: float = DEFAULT_WALLET_FETCH_TIMEOUT_SEC,
                  retry_max: int = DEFAULT_WALLET_RETRY_MAX,
                  retry_base_sec: float = DEFAULT_WALLET_RETRY_BASE_SEC,
-                 name: str = "rpc"):
+                 name: str = "rpc",
+                 deadline_sec: float = DEFAULT_WALLET_DEADLINE_SEC):
         self.endpoint = endpoint
+        self.deadline_sec = deadline_sec
         self.timeout_sec = timeout_sec
         self.retry_max = retry_max
         self.retry_base_sec = retry_base_sec
@@ -151,7 +185,6 @@ class _RpcCaller:
 
     def post(self, method: str, params: list) -> Optional[dict]:
         """POST a JSON-RPC request with full resilience stack."""
-        import requests  # stdlib-optional; only used when no fixture fetcher
         if not self.breaker.allow_request():
             return None
         timeout = float(self.timeout_sec)
@@ -171,7 +204,7 @@ class _RpcCaller:
         last_err: Optional[BaseException] = None
         for attempt in range(self.retry_max):
             try:
-                r = requests.post(self.endpoint, timeout=timeout, json=payload)
+                r = _post_with_deadline(self.endpoint, payload, timeout, self.deadline_sec)
                 if r.status_code == 429 or 500 <= r.status_code < 600:
                     raise RuntimeError(f"http {r.status_code}")
                 r.raise_for_status()
@@ -187,6 +220,9 @@ class _RpcCaller:
                 else:
                     self.cache.set(cache_key, result)
                 return result
+            except TimeoutError as exc:     # hung endpoint: retrying only multiplies the wait
+                last_err = exc
+                break
             except Exception as exc:  # noqa: BLE001 - defensive, never raise
                 last_err = exc
                 if attempt + 1 < self.retry_max:

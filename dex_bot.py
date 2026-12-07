@@ -231,7 +231,8 @@ STALL_SEC = 180.0       # brak postępu pętli dłużej niż tyle = ostrzeżenie
 class Heartbeat:
     """Postęp pętli głównej: bieżący etap, czasy etapów i wykrywanie zawieszenia."""
 
-    def __init__(self, clock=time.monotonic, stall_sec=STALL_SEC, idle=None):
+    def __init__(self, clock=time.monotonic, stall_sec=STALL_SEC, idle=None, what="pętli"):
+        self.what = what
         self.clock, self.stall_sec = clock, stall_sec
         self.stage, self.last = idle or "loop", clock()
         self.idle = idle            # etap czekania wątku roboczego: wtedy brak postępu to norma
@@ -265,14 +266,15 @@ class Heartbeat:
         ages = ", ".join(f"{k} {now - v:.0f} s temu" for k, v in self.done.copy().items())
         frame = sys._current_frames().get(self.thread_id)
         stack = "".join(traceback.format_stack(frame)) if frame else "(brak)"
-        msg = f"Brak postępu pętli od {now - last:.0f} s, etap: {stage}"
+        msg = f"Brak postępu {self.what} od {now - last:.0f} s, etap: {stage}"
         log.warning(f"[WATCHDOG] {msg}. Ostatnio ukończone: {ages or 'nic'}\nStos wątku:\n{stack}")
-        _notify("bot_stalled", f"{time.time():.0f}", "CryptoBot: bot stoi", msg)
+        _notify("bot_stalled", f"{time.time():.0f}",
+                "CryptoBot: bot stoi" if self.what == "pętli" else f"CryptoBot: problem {self.what}", msg)
         return True
 
 
 HEARTBEAT = Heartbeat()
-COPY_HEARTBEAT = Heartbeat(idle="czeka")     # osobny, żeby copy nie maskował zawieszenia pętli
+COPY_HEARTBEAT = Heartbeat(idle="czeka", what="wątku copy")     # osobny, żeby copy nie maskował zawieszenia pętli
 
 
 def _start_watchdog(interval=10.0):
@@ -333,6 +335,7 @@ except ImportError:
 # COPY_CONFIDENCE_MIN - próg pewności sygnału dla auto-copy (low/medium/high, domyślnie low)
 COPY_TICK_SEC = float(os.getenv("COPY_TICK_SEC", "60"))
 COPY_WALLET_BATCH_SIZE = int(os.getenv("COPY_WALLET_BATCH_SIZE", "10"))
+COPY_CYCLE_BUDGET_SEC = 60.0    # po tym czasie cykl kończy, reszta portfeli w następnym
 COPY_CONFIDENCE_MIN = os.getenv("COPY_CONFIDENCE_MIN", "low").strip().lower()
 if COPY_CONFIDENCE_MIN not in ("unknown", "low", "medium", "high"):
     COPY_CONFIDENCE_MIN = "low"
@@ -655,61 +658,58 @@ class LiveSource:
         return out
 
     def multi(self, addrs):
-        """Pobiera aktualne dane wielu pul naraz, z cache i fallbackiem DexScreener."""
-        out = []
-        ds_addrs = [a for a in addrs if a in self._ds_pools]
-        gt_addrs = [a for a in addrs if a not in self._ds_pools]
+        """Dane wielu pul: najpierw DexScreener (30 naraz), GeckoTerminal tylko tam, gdzie trzeba.
 
-        # GeckoTerminal (z backoffem)
-        gt_failed = False
-        if gt_addrs:
-            if time.time() < self._multi_backoff_until:
-                log.debug("multi: backoff GeckoTerminal, pomijam skan GT")
-                gt_failed = True
-            else:
-                failed_chunks = []
-                for idx in range(0, len(gt_addrs), 10):
-                    chunk = gt_addrs[idx:idx+10]
-                    j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(chunk)}", None, self.H, silent=True)
-                    if idx + 10 < len(gt_addrs):
-                        time.sleep(0.5)
-                    if j is None:
-                        failed_chunks.append(chunk)
-                        continue
-                    out += [parse_pool(x) for x in (j or {}).get("data", [])]
-                # Fallback DexScreener dla chunkow GT, ktore padly
-                if failed_chunks and time.time() >= self._multi_backoff_until:
-                    for chunk in failed_chunks:
-                        try:
-                            ds_headers = {"Accept": "application/json"}
-                            if DS_API_KEY:
-                                ds_headers["X-API-Key"] = DS_API_KEY
-                            jd = get_json(f"{DS}/" + ",".join(chunk), None, ds_headers, tries=2, timeout=15, silent=True) or {}
-                            for p in (jd.get("pairs") or []):
-                                out.append(parse_ds_pair(p))
-                        except Exception as e:
-                            log.debug(f"multi: DexScreener fallback: {e}")
-                if gt_addrs and failed_chunks and not any(p.get("_source") == "geckoterminal" for p in out) and not ds_addrs:
-                    self._multi_backoff_until = time.time() + 30.0
-                    gt_failed = True
+        GT dostaje pule, których DS nie zna (lub bez płynności/wieku), oraz kandydatów do wejścia,
+        bo tylko GT podaje liczbę kupujących (filtr buyers i ramię buy_flow)."""
+        found = {}
+        headers = {"Accept": "application/json"}
+        if DS_API_KEY:
+            headers["X-API-Key"] = DS_API_KEY
 
-        # DexScreener (bezposrednio dla pul odkrytych przez DS)
-        if ds_addrs:
+        def limited(name):
+            return lambda wait: log.warning(f"multi: {name} 429 (limit zapytań)")
+
+        for i in range(0, len(addrs), 30):
             try:
-                ds_headers = {"Accept": "application/json"}
-                if DS_API_KEY:
-                    ds_headers["X-API-Key"] = DS_API_KEY
-                jd = get_json(f"{DS}/" + ",".join(ds_addrs), None, ds_headers, tries=2, timeout=15, silent=True) or {}
-                for p in (jd.get("pairs") or []):
-                    out.append(parse_ds_pair(p))
+                j = get_json(f"{DS}/" + ",".join(addrs[i:i + 30]), None, headers, tries=2, timeout=15,
+                             silent=True, on_429=limited("DexScreener")) or {}
+                for it in j.get("pairs") or []:
+                    p = parse_ds_pair(it)
+                    # para odkryta w GT bez płynności lub daty: zerowy wiek/liq wyrzuciłby ją z obserwacji
+                    if p["pool"] in self._ds_pools or (p["price"] > 0 and p["liq"] > 0 and it.get("pairCreatedAt")):
+                        found[p["pool"]] = p
             except Exception as e:
-                log.debug(f"multi: DexScreener ds_pools: {e}")
+                log.debug(f"multi: DexScreener: {e}")
 
-        # Jesli wszystko padlo (GT backoff + brak DS) - sygnal dla ticka
-        if gt_failed and not ds_addrs and not out:
-            log.warning("multi: GeckoTerminal niedostepny; wznawiam skan za 30 s")
-            return []
-        return out
+        gt_pools = [a for a in addrs if a not in self._ds_pools]
+        wanted = ([a for a in gt_pools if a not in found]
+                  + [a for a in gt_pools if a in found and cheap_ok(found[a])])
+        got_gt = False
+
+        def gt_limited(wait):
+            log.warning("multi: GeckoTerminal 429 (limit zapytań), przerwa 30 s")
+            self._multi_backoff_until = time.time() + max(wait, 30.0)
+
+        for i in range(0, len(wanted), 10):
+            if time.time() < self._multi_backoff_until:
+                break
+            if i:
+                time.sleep(0.5)
+            j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(wanted[i:i + 10])}", None, self.H,
+                         tries=1, silent=True, on_429=gt_limited)
+            if j is None:
+                if not got_gt:
+                    self._multi_backoff_until = max(self._multi_backoff_until, time.time() + 30.0)
+                continue
+            got_gt = True
+            for x in j.get("data", []):
+                p = parse_pool(x)
+                found[p["pool"]] = p
+
+        if addrs and not found:
+            log.warning("multi: brak danych z DexScreener i GeckoTerminal")
+        return list(found.values())
 
     # --- bezpieczeństwo: twarde cechy batchowo, RugCheck z cache
     @staticmethod
@@ -3063,14 +3063,15 @@ class Engine:
         # Bounded polling (Phase D2): do not hammer providers for large watchlists.
         # Process a rotating slice each tick; the rest follows in later cycles.
         bs = max(1, int(COPY_WALLET_BATCH_SIZE))
-        if len(addresses) > bs:
-            start = self._copy_wallet_offset % len(addresses)
-            rotated = addresses[start:] + addresses[:start]
-            batch = rotated[:bs]
-            self._copy_wallet_offset = (start + bs) % len(addresses)
-        else:
-            batch = addresses
-        for addr in batch:
+        start = self._copy_wallet_offset % len(addresses)
+        batch = (addresses[start:] + addresses[:start])[:bs]
+        began = time.monotonic()
+        for done, addr in enumerate(batch):
+            if done and time.monotonic() - began >= COPY_CYCLE_BUDGET_SEC:
+                log.info(f"copy_tick: budżet {COPY_CYCLE_BUDGET_SEC:.0f} s, sprawdzone {done}/{len(batch)} portfeli")
+                break
+            self._copy_wallet_offset = (start + done + 1) % len(addresses)
+            COPY_HEARTBEAT.beat()
             try:
                 current = tracker.fetch(addr)
             except Exception:
