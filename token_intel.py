@@ -8,11 +8,49 @@ import json
 import os
 import threading
 import time
+from collections import deque
 
 from ml.ml_base.db import DEFAULT_DB, connect
 
 PUMPPORTAL_STREAM = os.getenv("PUMPPORTAL_STREAM", "false").lower() == "true"
 PUMPPORTAL_URL = os.getenv("PUMPPORTAL_URL", "wss://pumpportal.fun/api/data")
+# Źródła kandydatów z tego samego strumienia (SCAN_SOURCES w dex_bot / panelu). Tylko darmowe subskrypcje.
+_SRC_NEW, _SRC_MIG = "pumpportal_new_token", "pumpportal_migration"
+CAND_TTL_SEC = 3 * 3600
+_cands = {_SRC_NEW: deque(maxlen=500), _SRC_MIG: deque(maxlen=500)}  # (ts, mint)
+_cand_lock = threading.Lock()
+
+
+def _sources():
+    # czytane przy użyciu, nie przy imporcie: panel nakłada SCAN_SOURCES na środowisko dopiero po imporcie tego modułu
+    return {x.strip() for x in os.getenv("SCAN_SOURCES", "").split(",")}
+
+
+def _want_new():
+    return PUMPPORTAL_STREAM or _SRC_NEW in _sources()
+
+
+def _stream_enabled():
+    return _want_new() or _SRC_MIG in _sources()
+
+
+def add_candidate(kind, mint, ts=None):
+    with _cand_lock:
+        _cands[kind].append((float(ts if ts is not None else time.time()), mint))
+
+
+def candidates(kind, limit=30, now=None):
+    """Najświeższe unikalne mincie ze strumienia (nie starsze niż TTL), nowe najpierw. Nie usuwa:
+    token młodszy niż MIN_AGE_MIN ma wrócić w kolejnym skanie, gdy już przejdzie filtr wieku."""
+    now = float(now if now is not None else time.time())
+    out = []
+    with _cand_lock:
+        for ts, m in reversed(_cands[kind]):
+            if now - ts <= CAND_TTL_SEC and m not in out:
+                out.append(m)
+            if len(out) >= limit:
+                break
+    return out
 
 _DDL = (
     "CREATE TABLE IF NOT EXISTS token_intel(decision_id TEXT PRIMARY KEY, ts REAL, mint TEXT, intel_json TEXT)",
@@ -107,18 +145,42 @@ def record_intel(decision_id, mint, intel, ts=None, db_path=DEFAULT_DB):
     return intel
 
 
+def handle_message(m, db_path=DEFAULT_DB):
+    """Jedna wiadomość strumienia: migracja albo nowy token. Zwraca rodzaj albo None."""
+    if not isinstance(m, dict) or not m.get("mint"):
+        return None
+    if m.get("txType") == "migrate":
+        if _SRC_MIG in _sources():
+            add_candidate(_SRC_MIG, m["mint"])
+        return "migration"
+    if m.get("traderPublicKey"):
+        if _want_new():
+            record_launch(m["mint"], m["traderPublicKey"], db_path=db_path)
+        if _SRC_NEW in _sources():
+            add_candidate(_SRC_NEW, m["mint"])
+        return "new"
+    return None
+
+
+def _auth_failed(e):
+    code = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
+    return code in (401, 403)
+
+
 def _stream_loop(log, db_path):  # pragma: no cover - sieć
     import asyncio
     import websockets
 
     async def run():
         async with websockets.connect(PUMPPORTAL_URL, ping_interval=20) as ws:
-            await ws.send(json.dumps({"method": "subscribeNewToken"}))  # tylko odczyt, bez klucza
+            # tylko darmowe subskrypcje, tylko odczyt, bez klucza
+            if _want_new():
+                await ws.send(json.dumps({"method": "subscribeNewToken"}))
+            if _SRC_MIG in _sources():
+                await ws.send(json.dumps({"method": "subscribeMigration"}))
             async for raw in ws:
                 try:
-                    m = json.loads(raw)
-                    if m.get("mint") and m.get("traderPublicKey"):
-                        record_launch(m["mint"], m["traderPublicKey"], db_path=db_path)
+                    handle_message(json.loads(raw), db_path)
                 except Exception as e:
                     log.warning(f"PumpPortal msg: {e}")
 
@@ -126,13 +188,17 @@ def _stream_loop(log, db_path):  # pragma: no cover - sieć
         try:
             asyncio.run(run())
         except Exception as e:
+            if _auth_failed(e):
+                log.error(f"PumpPortal odmówił dostępu ({e}); strumień wymaga klucza API, którego nie używamy. "
+                          "Źródła pumpportal_* są nieaktywne do restartu bota.")
+                return
             log.warning(f"PumpPortal stream: {e}; ponowna próba za 30 s")
         time.sleep(30)
 
 
 def start_stream(log, db_path=DEFAULT_DB):
-    """Daemon thread; no-op gdy PUMPPORTAL_STREAM != true."""
-    if not PUMPPORTAL_STREAM:
+    """Daemon thread; no-op gdy ani PUMPPORTAL_STREAM, ani źródło pumpportal_* nie jest włączone."""
+    if not _stream_enabled():
         return None
     t = threading.Thread(target=_stream_loop, args=(log, db_path), daemon=True, name="pumpportal")
     t.start()

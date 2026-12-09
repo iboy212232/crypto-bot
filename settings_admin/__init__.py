@@ -22,6 +22,10 @@ SCHEMA = {
     "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True, default="15000"),
     "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True, default="150"),
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True, default="2.0"),
+    # skąd bot bierze kandydatów (lista po przecinku, min. jedno); pumpportal_* domyślnie wyłączone
+    "SCAN_SOURCES": dict(type=str, restart=True, default="geckoterminal,dexscreener_boosts",
+                         regex=r"(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
+                               r"(,(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
     "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True,
                     default="off"),
     # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera

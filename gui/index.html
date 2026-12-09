@@ -663,6 +663,10 @@ button{min-height:36px;font-size:14px;border-radius:10px}
       <div class="pad" id="st_trade"></div>
     </section>
     <section class="st-group">
+      <h2>Źródła kandydatów <span class="st-tag">po restarcie bota</span></h2>
+      <div class="pad" id="st_src"></div>
+    </section>
+    <section class="st-group">
       <h2>Doradca AI <span class="st-tag">po restarcie bota</span></h2>
       <div class="pad" id="st_ai"></div>
     </section>
@@ -1404,6 +1408,14 @@ const ST_FIELDS = {
   SCAN_SEC: {group: 'st_trade', label: 'Skanuj nowe pule co', unit: 's', step: '10',
     help: 'Krócej = szybsze wejścia, ale więcej zapytań do darmowych API (ryzyko blokad 429).',
     warn: v => v < 30 ? 'Skan częściej niż co 30 s często kończy się limitami darmowych API.' : ''},
+  SCAN_SOURCES: {group: 'st_src', label: 'Skąd bot bierze kandydatów', kind: 'checks',
+    help: 'Zaznacz źródła. Każdy kandydat i tak przechodzi wszystkie filtry (płynność, wiek, RugCheck, ryzyka). Zmiana po restarcie bota.',
+    options: {
+      geckoterminal: ['GeckoTerminal: nowe pule', 'Obecne, domyślne źródło: najnowsze pule Solany.'],
+      dexscreener_boosts: ['DexScreener: tokeny z boostami', 'Obecne, domyślne źródło: tokeny, za które ktoś zapłacił reklamę.'],
+      pumpportal_migration: ['PumpPortal: migracje z pump.fun', 'Token właśnie przeszedł na PumpSwap, więc ma realną płynność. Darmowy strumień, bez klucza.'],
+      pumpportal_new_token: ['PumpPortal: nowe tokeny pump.fun', 'Każdy świeżo wypuszczony token, trafia do bota po osiągnięciu minimalnego wieku. Darmowy strumień, bez klucza.']},
+    warn: v => /pumpportal_new_token/.test(v) ? 'Wczesne tokeny pump.fun to większość rug pulli i honeypotów; filtry je odsiewają, ale ryzyko jest wyższe.' : (/pumpportal_migration/.test(v) ? 'Tokeny po migracji bywają pompowane i szybko spadają; filtry nadal obowiązują.' : '')},
   AI_MODE: {group: 'st_ai', label: 'Tryb doradcy AI', kind: 'radio',
     options: {off: ['Wyłączony', 'AI nie jest używane.'],
               shadow: ['Shadow (test)', 'AI tylko zapisuje swoje werdykty do porównania; nie wpływa na bota.'],
@@ -1431,7 +1443,11 @@ let stClear = new Set();
 function stFieldHtml(key, info) {
   const f = ST_FIELDS[key], id = 'st_f_' + key, val = info.effective ?? '';
   let ctl;
-  if (f.kind === 'radio') {
+  if (f.kind === 'checks') {
+    const on = new Set(String(val).split(','));
+    ctl = `<div class="st-opts" id="${id}">` + Object.entries(f.options).map(([v, [t, h]]) =>
+      `<label class="st-opt"><input type="checkbox" data-src="${esc(v)}" ${on.has(v) ? 'checked' : ''}><b>${esc(t)}</b><span class="hint">${esc(h)}</span></label>`).join('') + '</div>';
+  } else if (f.kind === 'radio') {
     ctl = `<div class="st-opts" role="radiogroup" aria-label="${esc(f.label)}">` + Object.entries(f.options).map(([v, [t, h]]) =>
       `<label class="st-opt"><input type="radio" name="${id}" value="${esc(v)}" data-key="${key}" ${v === val ? 'checked' : ''}><b>${esc(t)}</b><span class="hint">${esc(h)}</span></label>`).join('') + '</div>';
   } else if (f.kind === 'select') {
@@ -1448,15 +1464,16 @@ function stFieldHtml(key, info) {
   const def = info.default !== undefined && info.default !== '' ? `domyślnie ${esc(info.default)}${f.unit ? ' ' + esc(f.unit) : ''}` : '';
   const src = `<div class="st-src"><span>${esc(ST_SRC[info.source] || '')}${info.source !== 'default' && def ? ' · ' + def : ''}</span>` +
     (info.source === 'panel' ? `<button type="button" class="ghost" data-clear="${key}" title="Usuń wartość z panelu; znów obowiązuje .env lub domyślna">Przywróć</button>` : '') + '</div>';
-  const wide = f.kind === 'radio';
+  const wide = f.kind === 'radio' || f.kind === 'checks';
   return `<div class="st-row${wide ? ' st-col' : ''}" data-row="${key}">
-    <div><div class="st-lbl">${f.kind === 'radio' ? esc(f.label) : `<label for="${id}">${esc(f.label)}</label>`}</div>${f.help ? `<div class="hint">${esc(f.help)}</div>` : ''}${wide ? '' : src}</div>
+    <div><div class="st-lbl">${wide ? esc(f.label) : `<label for="${id}">${esc(f.label)}</label>`}</div>${f.help ? `<div class="hint">${esc(f.help)}</div>` : ''}${wide ? '' : src}</div>
     <div class="st-ctl">${ctl}<div class="st-err" data-err="${key}"></div><div class="st-warn" data-warn="${key}"></div>${wide ? src : ''}</div>
   </div>`;
 }
 
 function stRead(key) {
   const f = ST_FIELDS[key];
+  if (f.kind === 'checks') return Object.keys(f.options).filter(v => document.querySelector(`#st_f_${key} input[data-src="${v}"]`).checked).join(',');
   if (f.kind === 'radio') return (document.querySelector(`input[name="st_f_${key}"]:checked`) || {}).value ?? '';
   if (f.kind === 'quiet') {
     const [a, b] = [...$('st_f_' + key).querySelectorAll('input')].map(i => i.value);
@@ -1487,7 +1504,7 @@ function stCollect() {
     } else {
       if (raw === was) continue;              // bez zmiany: nie oceniamy starej wartości z .env
       if (info.regex && !new RegExp('^(?:' + info.regex + ')$').test(raw)) {
-        errors[key] = key === 'NTFY_QUIET' ? 'Ustaw obie godziny albo zostaw obie puste.' : 'Dozwolone: litery, cyfry, - i _ (do 64 znaków).';
+        errors[key] = key === 'SCAN_SOURCES' ? 'Zaznacz co najmniej jedno źródło.' : key === 'NTFY_QUIET' ? 'Ustaw obie godziny albo zostaw obie puste.' : 'Dozwolone: litery, cyfry, - i _ (do 64 znaków).';
         continue;
       }
       if (f.warn && f.warn(raw)) warnings.push([key, f.warn(raw)]);
@@ -1537,7 +1554,7 @@ function stUpdate() {
 
 function stRender() {
   const st = stData.settings;
-  for (const g of ['st_trade', 'st_ai', 'st_ntfy']) {
+  for (const g of ['st_trade', 'st_src', 'st_ai', 'st_ntfy']) {
     $(g).innerHTML = Object.keys(ST_FIELDS).filter(k => ST_FIELDS[k].group === g && st[k]).map(k => stFieldHtml(k, st[k])).join('');
   }
   const nt = stData.ntfy, muted = new Set(nt.muted || []);

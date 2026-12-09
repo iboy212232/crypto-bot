@@ -35,3 +35,38 @@ def test_record_and_prior_launches(tmp_path, monkeypatch):
 def test_stream_off_by_default_no_thread(monkeypatch):
     monkeypatch.setattr(ti, "PUMPPORTAL_STREAM", False)
     assert ti.start_stream(None) is None and ti.stream_seen("m") is None
+
+
+def test_handle_message_routes_candidates_by_enabled_source(monkeypatch, tmp_path):
+    ti._cands[ti._SRC_NEW].clear(); ti._cands[ti._SRC_MIG].clear()
+    db = tmp_path / "t.sqlite3"
+    monkeypatch.setattr(ti, "PUMPPORTAL_STREAM", False)
+    monkeypatch.setenv("SCAN_SOURCES", "geckoterminal,pumpportal_migration")
+    assert ti.handle_message({"mint": "M1", "txType": "migrate"}, db) == "migration"
+    assert ti.handle_message({"mint": "N1", "traderPublicKey": "D", "txType": "create"}, db) == "new"
+    assert ti.candidates(ti._SRC_MIG) == ["M1"]
+    assert ti.candidates(ti._SRC_NEW) == []          # źródło wyłączone: nie zbieramy
+    assert ti.handle_message({"foo": 1}, db) is None
+    monkeypatch.setenv("SCAN_SOURCES", "pumpportal_new_token")
+    ti.handle_message({"mint": "N2", "traderPublicKey": "D"}, db)
+    assert ti.candidates(ti._SRC_NEW) == ["N2"] and ti.stream_seen("N2", db) is None
+
+
+def test_candidates_ttl_dedupe_newest_first():
+    ti._cands[ti._SRC_MIG].clear()
+    ti.add_candidate(ti._SRC_MIG, "old", ts=-ti.CAND_TTL_SEC - 1)
+    ti.add_candidate(ti._SRC_MIG, "a", ts=100)
+    ti.add_candidate(ti._SRC_MIG, "b", ts=200)
+    ti.add_candidate(ti._SRC_MIG, "a", ts=300)
+    assert ti.candidates(ti._SRC_MIG, now=300 + 10) == ["a", "b"]
+    assert ti.candidates(ti._SRC_MIG, limit=1, now=310) == ["a"]
+
+
+def test_stream_starts_only_for_enabled_sources(monkeypatch):
+    monkeypatch.setattr(ti, "PUMPPORTAL_STREAM", False)
+    monkeypatch.setenv("SCAN_SOURCES", "geckoterminal,dexscreener_boosts")
+    assert ti.start_stream(None) is None
+    started = []
+    monkeypatch.setattr(ti.threading, "Thread", lambda **k: type("T", (), {"start": lambda s: started.append(k)})())
+    monkeypatch.setenv("SCAN_SOURCES", "pumpportal_migration")
+    assert ti.start_stream(None) is not None and started

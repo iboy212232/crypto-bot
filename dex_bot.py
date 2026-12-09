@@ -137,6 +137,10 @@ MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka 
 MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
 if MAX_POSITION_USD <= 0:
     MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
+SCAN_SOURCES_ALL = ("geckoterminal", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
+SCAN_SOURCES_DEFAULT = "geckoterminal,dexscreener_boosts"   # dotychczasowe zachowanie
+SCAN_SOURCES = [x for x in (s.strip() for s in os.getenv("SCAN_SOURCES", "geckoterminal,dexscreener_boosts").split(","))
+                if x in SCAN_SOURCES_ALL] or SCAN_SOURCES_DEFAULT.split(",")
 MIN_LIQ = float(os.getenv("MIN_LIQ", "15000"))      # min. płynność puli (USD)
 MIN_AGE_MIN = float(os.getenv("MIN_AGE_MIN", "10")) # nie wchodzimy w pierwsze minuty
 MAX_AGE_H = float(os.getenv("MAX_AGE_H", "6"))      # obserwujemy tokeny do 6h życia
@@ -596,38 +600,60 @@ class LiveSource:
         self._ds_guard = MinInterval(0.5)
         self._gt_guard = MinInterval(5.0)
 
-    def new_pools(self):
-        """Zwraca świeże pule z GeckoTerminal i DexScreener (bez duplikatów)."""
-        # GeckoTerminal
-        gt_pools = []
+    def _gt_new_pools(self):
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
-        gt_pools = [parse_pool(i) for i in (j or {}).get("data", [])]
-        if gt_pools:
-            log.info(f"Skan GeckoTerminal: pobrano {len(gt_pools)} pul")
+        pools = [parse_pool(i) for i in (j or {}).get("data", [])]
+        if pools:
+            log.info(f"Skan GeckoTerminal: pobrano {len(pools)} pul")
         else:
             log.warning("Skan GeckoTerminal: API nie zwrocilo pul; probuj DexScreener")
+        return pools
 
-        # DexScreener - zawsze (nie tylko fallback), dla wiekszej pokrycia memecoinow
-        ds_pools = []
-        try:
-            boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
-            sol = [b for b in boosts if b.get("chainId") == "solana"]
-            addrs = [b["tokenAddress"] for b in sol[:20] if b.get("tokenAddress")]
-            if addrs:
-                ds_headers = {"Accept": "application/json"}
-                if DS_API_KEY:
-                    ds_headers["X-API-Key"] = DS_API_KEY
-                j2 = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
-                             None, ds_headers, tries=2, timeout=15) or {}
-                for p in (j2.get("pairs") or []):
-                    ds_pools.append(parse_ds_pair(p))
-        except Exception as e:
-            log.debug(f"Skan DexScreener: {e}")
+    def _ds_tokens(self, addrs, via=None):
+        """Pary DexScreener dla listy mintów (do 30), w tym samym formacie co reszta skanu."""
+        ds_headers = {"Accept": "application/json"}
+        if DS_API_KEY:
+            ds_headers["X-API-Key"] = DS_API_KEY
+        j = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
+                     None, ds_headers, tries=2, timeout=15) or {}
+        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])]
+        if via:
+            pairs = sorted(pairs, key=lambda p: -(p["liq"] or 0))   # główna pula tokenu pierwsza
+            for p in pairs:
+                p["_via"] = via
+        return pairs
 
-        # Deduplikacja po mint (preferuj GeckoTerminal - bogatsze dane m5)
+    def _ds_boosts(self):
+        boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
+        addrs = [b["tokenAddress"] for b in [b for b in boosts if b.get("chainId") == "solana"][:20]
+                 if b.get("tokenAddress")]
+        return self._ds_tokens(addrs) if addrs else []
+
+    def _pump_pools(self, kind):
+        # kandydaci tylko podają mint; płynność, wiek, RugCheck itd. sprawdza zwykły skan
+        addrs = token_intel.candidates(kind)
+        pools = self._ds_tokens(addrs, via=kind) if addrs else []
+        if pools:
+            log.info(f"Skan {kind}: {len(addrs)} mintów, {len(pools)} par")
+        return pools
+
+    def new_pools(self):
+        """Zwraca świeże pule z włączonych źródeł (SCAN_SOURCES), bez duplikatów po mint."""
+        fetchers = {"geckoterminal": self._gt_new_pools,       # kolejność = pierwszeństwo przy duplikatach
+                    "dexscreener_boosts": self._ds_boosts,
+                    "pumpportal_migration": lambda: self._pump_pools("pumpportal_migration"),
+                    "pumpportal_new_token": lambda: self._pump_pools("pumpportal_new_token")}
+        allp = []
+        for name in SCAN_SOURCES_ALL:
+            if name not in SCAN_SOURCES:
+                continue
+            try:
+                allp += fetchers[name]()
+            except Exception as e:
+                log.debug(f"Skan {name}: {e}")
         seen = set()
         out = []
-        for p in gt_pools + ds_pools:
+        for p in allp:
             mint = p.get("mint")
             if mint and mint in seen:
                 continue
@@ -636,11 +662,8 @@ class LiveSource:
             out.append(p)
             if p.get("_source") == "dexscreener":
                 self._ds_pools.add(p["pool"])
-
-        if ds_pools:
-            log.info(f"Skan DexScreener: pobrano {len(ds_pools)} pul (lacznie {len(out)})")
         if not out:
-            log.warning("Skan: brak pul (GT+DexScreener)")
+            log.warning(f"Skan: brak pul ({'+'.join(SCAN_SOURCES)})")
         return out
 
     def quick(self, addrs):
@@ -3351,7 +3374,7 @@ def main():
     if LIVE_MODE != "live":
         eng._save()
     _start_rejection_observer()
-    token_intel.start_stream(log)   # no-op bez PUMPPORTAL_STREAM=true
+    token_intel.start_stream(log)   # no-op bez PUMPPORTAL_STREAM=true lub źródła pumpportal_* w SCAN_SOURCES
     try:
         from settings_admin import notify
         notify.start_worker()
