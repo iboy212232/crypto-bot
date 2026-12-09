@@ -320,6 +320,9 @@ def shadow_report(db_path=DEFAULT_DB):
 
 if __name__ == "__main__":  # python -m ml.ml_base.strategy_learner trades.csv dex_memory.jsonl [db]
     import sys
+    if sys.argv[1] == "report":  # python -m ml.ml_base.strategy_learner report [db]
+        print(json.dumps(shadow_report(sys.argv[2] if len(sys.argv) > 2 else DEFAULT_DB), indent=1))
+        raise SystemExit
     data = build_dataset(sys.argv[1], sys.argv[2])
     res = propose(data, sys.argv[3] if len(sys.argv) > 3 else DEFAULT_DB)
     g = {k: v for k, v in res["gate"].items() if k != "folds"}
