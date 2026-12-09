@@ -14,8 +14,10 @@ frame and pass its name in `cat_features`.
 """
 
 import json
+import logging
 import sqlite3
 import time
+import zlib
 from itertools import product
 from pathlib import Path
 
@@ -131,7 +133,7 @@ def evaluate(d, cat_features=CAT_FEATURES, n_boot=2000, seed=7):
 
 # ---------------------------------------------------------------- proposals
 def _con(db_path):
-    con = sqlite3.connect(str(db_path))
+    con = sqlite3.connect(str(db_path), timeout=2)
     con.row_factory = sqlite3.Row
     con.executescript("""
     CREATE TABLE IF NOT EXISTS learner_proposals(
@@ -143,6 +145,11 @@ def _con(db_path):
     CREATE TABLE IF NOT EXISTS learner_shadow(
       id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, proposal_id INTEGER, mint TEXT, arm TEXT,
       cell TEXT, proposed_mult REAL, applied_mult REAL, pnl_usd REAL);""")
+    have = {r[1] for r in con.execute("PRAGMA table_info(learner_shadow)")}
+    for col, typ in (("grp", "TEXT"), ("veto", "INTEGER"), ("pnl_pct", "REAL"), ("model_version", "TEXT"),
+                     ("decision_id", "TEXT"), ("features_json", "TEXT")):
+        if col not in have:
+            con.execute(f"ALTER TABLE learner_shadow ADD COLUMN {col} {typ}")
     return con
 
 
@@ -204,41 +211,111 @@ def rollback(db_path=DEFAULT_DB, reason="manual"):
     return cur["id"]
 
 
-# ---------------------------------------------------------------- shadow logging (bot hooks)
-def log_shadow(mint, arm, liq, age_min, pc_m5, applied_mult=1.0, db_path=DEFAULT_DB):
-    """Log proposed vs applied multiplier for one entry. Returns the proposed mult (caller must not use it)."""
+# ---------------------------------------------------------------- bot hooks
+MODES = ("off", "shadow", "active")
+CONTROL_PCT = 20          # % of entries (hash of mint|arm) that ML never influences
+GUARD_MIN_N, GUARD_MARGIN_PCT = 30, 2.0
+log = logging.getLogger("ml.learner")
+
+
+def _is_control(mint, arm):
+    return zlib.crc32(f"{mint}|{arm}".encode()) % 100 < CONTROL_PCT
+
+
+def decide(mint, arm, liq, age_min, pc_m5, applied_mult=1.0, mode="shadow", live=False, veto_enabled=False,
+           db_path=DEFAULT_DB):
+    """Log the ML view of one entry and return what the bot may apply.
+
+    Returns {"mult": factor for alloc_mult (1.0 unless mode=active, group=active, live=False),
+             "veto": bool, "group": "shadow"|"active"|"control"}.
+    """
     prop = active_proposal(db_path)
     cell = cell_key(arm, liq, age_min, pc_m5)
     proposed = json.loads(prop["mults_json"]).get(cell, 1.0) if prop else 1.0
+    group = "shadow" if (mode != "active" or live) else ("control" if _is_control(mint, arm) else "active")
+    veto = bool(group == "active" and veto_enabled and proposed <= MULT_MIN)
+    mult = proposed if group == "active" else 1.0
+    version = f"learner-p{prop['id']}" if prop else "none"
     con = _con(db_path)
     try:
-        con.execute("INSERT INTO learner_shadow(ts,proposal_id,mint,arm,cell,proposed_mult,applied_mult) VALUES(?,?,?,?,?,?,?)",
-                    (time.time(), prop["id"] if prop else None, mint, arm, cell, proposed, applied_mult))
+        con.execute("INSERT INTO learner_shadow(ts,proposal_id,mint,arm,cell,proposed_mult,applied_mult,grp,veto,"
+                    "model_version,features_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (time.time(), prop["id"] if prop else None, mint, arm, cell, proposed,
+                     0.0 if veto else applied_mult * mult, group, int(veto), version,
+                     json.dumps({"liq": liq, "age_min": age_min, "pc_m5": pc_m5})))
         con.commit()
     finally:
         con.close()
-    return proposed
+    log.info(f"[ML] mode={mode} group={group} {arm} {mint[:8]} cell={cell} proposed={proposed:.2f} "
+             f"applied={'VETO' if veto else f'{mult:.2f}'} model={version}")
+    return {"mult": mult, "veto": veto, "group": group}
 
 
-def label_shadow(mint, arm, pnl_usd, db_path=DEFAULT_DB):
+def attach_decision(mint, arm, decision_id, db_path=DEFAULT_DB):
     con = _con(db_path)
     try:
-        con.execute("UPDATE learner_shadow SET pnl_usd=? WHERE id=(SELECT MAX(id) FROM learner_shadow "
-                    "WHERE mint=? AND arm=? AND pnl_usd IS NULL)", (pnl_usd, mint, arm))
+        con.execute("UPDATE learner_shadow SET decision_id=? WHERE id=(SELECT MAX(id) FROM learner_shadow "
+                    "WHERE mint=? AND arm=? AND decision_id IS NULL AND veto=0)", (decision_id, mint, arm))
         con.commit()
     finally:
         con.close()
+
+
+def label_shadow(mint, arm, pnl_usd, pnl_pct=None, db_path=DEFAULT_DB):
+    con = _con(db_path)
+    try:
+        con.execute("UPDATE learner_shadow SET pnl_usd=?, pnl_pct=? WHERE id=(SELECT MAX(id) FROM learner_shadow "
+                    "WHERE mint=? AND arm=? AND pnl_usd IS NULL AND veto=0)", (pnl_usd, pnl_pct, mint, arm))
+        con.commit()
+    finally:
+        con.close()
+
+
+def guard(db_path=DEFAULT_DB):
+    """Auto-fallback to shadow: if size-weighted return of ML-influenced entries is worse than control, roll back."""
+    con = _con(db_path)
+    try:
+        rows = con.execute("SELECT grp, pnl_pct, proposed_mult FROM learner_shadow WHERE pnl_pct IS NOT NULL "
+                           "AND grp IN ('active','control') AND proposal_id=(SELECT MAX(id) FROM learner_proposals "
+                           "WHERE status='PROPOSED')").fetchall()
+    finally:
+        con.close()
+    a = [r["pnl_pct"] * r["proposed_mult"] for r in rows if r["grp"] == "active"]
+    c = [r["pnl_pct"] for r in rows if r["grp"] == "control"]
+    if len(a) < GUARD_MIN_N or len(c) < GUARD_MIN_N:
+        return {"tripped": False, "n_active": len(a), "n_control": len(c)}
+    diff = float(np.mean(a) - np.mean(c))
+    tripped = diff < -GUARD_MARGIN_PCT
+    if tripped:
+        rollback(db_path, f"guard: active {np.mean(a):.2f}% vs control {np.mean(c):.2f}%")
+        log.warning(f"[ML] GUARD tripped, back to neutral: active vs control {diff:+.2f}pp")
+    return {"tripped": tripped, "n_active": len(a), "n_control": len(c), "diff_pp": diff}
+
+
+def retrain(db_path=DEFAULT_DB, trades_path=None, memory_path=None):
+    """Full learning cycle: guard, rebuild dataset from the ledger, validate, record proposal."""
+    from memory import LOG_FILE
+    from .ledger_schema import default_ledger_path
+    g = guard(db_path)
+    d = build_dataset(trades_path or default_ledger_path(), memory_path or LOG_FILE)
+    res = propose(d, db_path)
+    log.info(f"[ML] retrain n={len(d)} status={res['status']} guard={g}")
+    return res
 
 
 def shadow_report(db_path=DEFAULT_DB):
-    """Realised (applied) vs hypothetical (proposed) PnL over labelled shadow rows."""
+    """Per group: n, mean weighted return (pct*applied_mult) and PnL; plus hypothetical proposed vs applied."""
     con = _con(db_path)
     try:
-        r = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl_usd*applied_mult),0), COALESCE(SUM(pnl_usd*proposed_mult),0) "
-                        "FROM learner_shadow WHERE pnl_usd IS NOT NULL AND proposal_id IS NOT NULL").fetchone()
+        grp = {r["grp"]: dict(r) for r in con.execute(
+            "SELECT grp, COUNT(*) n, AVG(pnl_pct*applied_mult) w_ret, SUM(pnl_usd) pnl FROM learner_shadow "
+            "WHERE pnl_usd IS NOT NULL GROUP BY grp")}
+        r = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl_usd),0), "
+                        "COALESCE(SUM(pnl_usd/NULLIF(applied_mult,0)*proposed_mult),0) FROM learner_shadow "
+                        "WHERE pnl_usd IS NOT NULL AND proposal_id IS NOT NULL AND applied_mult>0").fetchone()
     finally:
         con.close()
-    return {"n": r[0], "applied_usd": r[1], "proposed_usd": r[2], "delta_usd": r[2] - r[1]}
+    return {"n": r[0], "applied_usd": r[1], "proposed_usd": r[2], "delta_usd": r[2] - r[1], "groups": grp}
 
 
 if __name__ == "__main__":  # python -m ml.ml_base.strategy_learner trades.csv dex_memory.jsonl [db]
