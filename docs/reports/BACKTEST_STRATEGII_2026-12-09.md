@@ -1,0 +1,33 @@
+# Backtest korekt strategii paper (2026-12-09)
+
+Dane: `server_export` z 2026-12-07 12:30 (1442 transakcji, 723 pule). **Eksport poprzedza commit 6d535a3 (tick pozycji co 2 s, 13:06)**, więc wszystkie stopy w nim to stare, spóźnione stopy (śr. -31%).
+Skrypty: `tools/strategy_data.py`, `tools/strategy_backtest.py`, `tools/strategy_extra.py` (`python tools/strategy_backtest.py <server_export>`).
+Metoda: CI 95% z bootstrapu po pulach (ramiona jednej puli nie są niezależne), podział czasowy train 60% / test 40%. Płynność z kubełków `dex_memory` (<10k, 10-30k, 30-100k, 100k+).
+
+## Wyniki (E = średni wynik na transakcję, $)
+| kandydat | N (pule) | E [CI] | PF | train → test E |
+|---|---|---|---|---|
+| bez filtra | 1442 (723) | -2,23 [-3,00; -1,50] | 0,53 | -2,56 → -1,73 |
+| liq ≥ 10k | 703 (329) | -1,20 [-2,14; -0,38] | 0,66 | -1,10 → -1,43 |
+| liq ≥ 30k | 114 (50) | +0,05 [-2,14; +2,65] | 1,02 | +0,32 → -0,81 |
+| mint z końcówką pump | 861 (415) | -0,98 [-1,80; -0,18] | 0,72 | -0,76 → -1,27 |
+| mint bez pump | 581 (308) | -4,08 [-5,28; -2,80] | 0,36 | -4,96 → -2,53 |
+| liq ≥ 10k i pump | 528 | — | — | -0,53 → -1,26 |
+| bez buy_flow / tylko dip_after_pump | 1265 / 180 | -2,25 / -0,60 | 0,53 / 0,83 | bez poprawy |
+
+- **Żaden filtr nie daje udowodnionego plusa.** Wszystkie CI dla E poza pewnym wyjątkiem obejmują zero lub leżą pod nim; test 40% pokazuje E ujemne dla każdego wariantu.
+- **liq-collapse zależy od płynności:** <10k 11,6%, 10-30k 6,8%, ≥30k 0% (0 z 114; przy stawce 8% szansa na to ≈ 7e-5). To jedyny mocny, istotny wynik. Ale przewaga ≥30k to tylko 8% transakcji (~15/dobę), a E nadal nie jest różne od zera.
+- **pump vs nie-pump:** różnica E +3,1 $ (CI +1,6..+4,6), znak stabilny w train (+4,2) i test (+1,26 [-0,57; +3,11]); efekt trzyma się w każdym kubełku płynności. Mechanizm jest wiarygodny (świeże tokeny pump.fun mają inny profil), ale test nie jest już istotny.
+- **Rozmiar:** średni pnl% nie zależy od rozmiaru (-10,6 / -9,0 / -9,3%), więc zmniejszanie pozycji skaluje stratę, nie poprawia przewagi.
+- **Wyjścia:** nie mogę ich uczciwie testować na tych danych (ślady kończą się na realnym wyjściu, mediana 2 ticki, stopy z lagiem 66 s). Górna granica, gdyby stop trafiał w SL+3 pp (zakładając brak gapów): E -0,77 (PF 0,76), z liq ≥ 10k E -0,13 [-0,98; +0,61], z liq ≥ 30k +1,15 [-0,56; +3,45]. To scenariusz, nie wynik.
+- Wniosek ogólny: strata jest głównie w ogonach (stopy z poślizgiem czasowym i liq-collapse), nie w trafności wejść (win 46%).
+
+## Co zmieniono
+- `PAPER_NONPUMP_SIZE_MULT` (domyślnie 1 = bez zmian; 0 = nie wchodź w mint bez końcówki `pump`; 0,5 = połowa rozmiaru). Tylko pozycje paper. Testy: `tests/test_nonpump_size.py`.
+- Bez zmian w kodzie, ale poparte danymi, wystarczy env: `PAPER_MIN_LIQUIDITY_USD=10000` (istnieje, działa przy LIVE_MODE=quote), `PAPER_ADAPTIVE_MODE=false`.
+- Nie zmieniałem wyjść, rozmiaru bazowego ani logiki stopów: brak danych po 6d535a3.
+
+## Do zatwierdzenia / następny krok
+1. Świeży eksport paper po wdrożeniu ticka 2 s (trades, `dex_memory.jsonl`, `ai_asks.jsonl`, trails). Dopiero on pozwoli ocenić stopy i parametry wyjść.
+2. Do testu A/B na paper: `PAPER_MIN_LIQUIDITY_USD=10000` (zmniejsza liq-collapse o ~połowę, traci połowę transakcji), potem `PAPER_NONPUMP_SIZE_MULT=0,5`.
+3. `PAPER_ADAPTIVE_MODE=false` nie da się ocenić z eksportu (brak historii profilu); sensowne tylko jako uproszczenie eksperymentu.

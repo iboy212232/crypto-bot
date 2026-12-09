@@ -113,6 +113,9 @@ PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip
 PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
+# Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
+# Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
+PAPER_NONPUMP_SIZE_MULT = max(0.0, float(os.getenv("PAPER_NONPUMP_SIZE_MULT", "1")))
 PAPER_TAKE_PROFIT_PCT = float(os.getenv("PAPER_TAKE_PROFIT_PCT", "0"))
 if not 0 <= PAPER_TAKE_PROFIT_PCT < float("inf"):
     raise SystemExit("PAPER_TAKE_PROFIT_PCT musi być skończonym procentem >= 0")
@@ -1688,6 +1691,14 @@ class Engine:
             # === Position Sizing Diagnostics (CORRECTED) ===
             traade_usd_base = TRADE_USD  # From .env - user's intentional setting
 
+            cohort_mult = 1.0
+            if not (LIVE_MODE == "live" and self._is_live_arm(arm)) and not str(p.get("mint", "")).endswith("pump"):
+                cohort_mult = PAPER_NONPUMP_SIZE_MULT
+                if cohort_mult <= 0:
+                    self.done.add(key)
+                    self._record_buffered_scan_event(p, "rejected", "PASS", "NONPUMP_MINT", arm)
+                    continue
+
             risk_mult = self._risk_mult(arm, c, p)
             # risk_mult: starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT
 
@@ -1695,7 +1706,7 @@ class Engine:
             # alloc_mult: 1.0 when PAPER_ADAPTIVE_MODE=false; otherwise computed from adaptive profile
 
             # KEY CALCULATIONS (all values visible in log)
-            usd_before_limit = TRADE_USD * risk_mult * alloc_mult
+            usd_before_limit = TRADE_USD * risk_mult * alloc_mult * cohort_mult
             # For TRADE_USD=1000, risk_mult=1.75, alloc_mult=1.0: usd_before_limit = 1750
 
             live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
