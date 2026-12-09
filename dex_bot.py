@@ -109,7 +109,14 @@ except Exception:  # pragma: no cover - manager is optional
     RPC_MANAGER = None
 RUGCHECK_API_KEY = os.getenv("RUGCHECK_API_KEY", "").strip()
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
-ML_LEARNER_SHADOW = os.getenv("ML_LEARNER_SHADOW", "false").strip().lower() in ("1", "true", "yes", "on")
+# off | shadow (loguje propozycję) | active (PAPER: mnożnik rozmiaru; nigdy w live). ML_LEARNER_SHADOW=true = stary alias shadow.
+ML_LEARNER_MODE = os.getenv("ML_LEARNER_MODE", "").strip().lower() or (
+    "shadow" if os.getenv("ML_LEARNER_SHADOW", "false").strip().lower() in ("1", "true", "yes", "on") else "off")
+if ML_LEARNER_MODE not in ("off", "shadow", "active"):
+    ML_LEARNER_MODE = "off"
+ML_LEARNER_SHADOW = ML_LEARNER_MODE != "off"
+ML_LEARNER_VETO = os.getenv("ML_LEARNER_VETO", "false").strip().lower() in ("1", "true", "yes", "on")
+ML_LEARNER_RETRAIN_SEC = float(os.getenv("ML_LEARNER_RETRAIN_SEC", "21600"))
 PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
@@ -1729,12 +1736,19 @@ class Engine:
             # risk_mult: starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT
 
             alloc_mult = self._adaptive_allocation_for_arm(arm)
-            if ML_LEARNER_SHADOW:  # shadow only: logs the proposal next to alloc_mult, never applies it
+            if ML_LEARNER_SHADOW:  # shadow: tylko log; active: mnożnik rozmiaru w PAPER (20% wejść = grupa kontrolna)
                 try:
-                    from ml.ml_base.strategy_learner import log_shadow
-                    log_shadow(p.get("mint") or c.get("mint"), arm, p["liq"], p["age"], p["pc_m5"], alloc_mult)
+                    from ml.ml_base.strategy_learner import decide
+                    ml = decide(p.get("mint") or c.get("mint"), arm, p["liq"], p["age"], p["pc_m5"], alloc_mult,
+                                mode=ML_LEARNER_MODE, live=(LIVE_MODE == "live" and self._is_live_arm(arm)),
+                                veto_enabled=ML_LEARNER_VETO)
+                    if ml["veto"]:
+                        self.done.add(key)
+                        self._record_buffered_scan_event(p, "rejected", "PASS", "ML_VETO", arm)
+                        continue
+                    alloc_mult *= ml["mult"]
                 except Exception as e:
-                    log.debug(f"learner shadow skipped: {e}")
+                    log.warning(f"[ML] decide skipped: {e}")
             # alloc_mult: 1.0 when PAPER_ADAPTIVE_MODE=false; otherwise computed from adaptive profile
 
             # KEY CALCULATIONS (all values visible in log)
@@ -2101,6 +2115,12 @@ class Engine:
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
+            if ML_LEARNER_SHADOW:
+                try:
+                    from ml.ml_base.strategy_learner import attach_decision
+                    attach_decision(pos["mint"], pos["arm"], pos["decision_id"])
+                except Exception as e:
+                    log.debug(f"[ML] attach_decision skipped: {e}")
             if TOKEN_INTEL_LOG:
                 try:
                     token_intel.record_intel(pos["decision_id"], pos["mint"],
@@ -2304,7 +2324,7 @@ class Engine:
                 if ML_LEARNER_SHADOW:
                     try:
                         from ml.ml_base.strategy_learner import label_shadow
-                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"])
+                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"], row["pnl_pct"])
                     except Exception as e:
                         log.debug(f"learner shadow label skipped: {e}")
                 try:
@@ -3388,7 +3408,7 @@ def main():
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_scan = next_tick = next_report = next_adaptive = 0.0
+    next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
     next_retention = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
@@ -3429,6 +3449,15 @@ def main():
                 except Exception as e:
                     log.debug(f"adaptive ranking update failed: {e}")
                 next_adaptive = t + ADAPTIVE_SEC
+            if ML_LEARNER_SHADOW and t >= next_ml:   # uczenie w osobnym wątku, nie blokuje pętli
+                next_ml = t + ML_LEARNER_RETRAIN_SEC
+                def _ml_retrain():
+                    try:
+                        from ml.ml_base.strategy_learner import retrain
+                        retrain()
+                    except Exception as e:
+                        log.warning(f"[ML] retrain failed: {e}")
+                threading.Thread(target=_ml_retrain, name="ml-retrain", daemon=True).start()
         except Exception:
             log.exception("Błąd w pętli")
         time.sleep(min(1.0, TICK_SEC))

@@ -46,18 +46,52 @@ class TestStrategyLearner(unittest.TestCase):
         d = synth()
         p1 = sl.propose(d, self.db, n_boot=300)["id"]
         p2 = sl.propose(d, self.db, n_boot=300)["id"]
-        a, b = (json.loads(sl.active_proposal(self.db)["mults_json"]), None)
         self.assertEqual(sl.rollback(self.db), p2)
         self.assertEqual(sl.active_proposal(self.db)["id"], p1)
 
-    def test_shadow_compare(self):
+    def _mint(self, group):  # find a mint hashing into the wanted group
+        for i in range(1000):
+            if sl._is_control(f"M{i}", "a") == (group == "control"):
+                return f"M{i}"
+
+    def test_modes(self):
+        for _ in range(3):  # step limit: 1.0 -> 0.75 -> 0.5 -> 0.25
+            sl.propose(synth(), self.db, n_boot=300)
+        m = self._mint("active")
+        r = sl.decide(m, "a", 5000, 10, 5, 1.0, mode="shadow", db_path=self.db)
+        self.assertEqual((r["mult"], r["group"]), (1.0, "shadow"))
+        r = sl.decide(m, "a", 5000, 10, 5, 1.0, mode="active", db_path=self.db)
+        self.assertEqual(r["group"], "active")
+        self.assertLess(r["mult"], 1.0)
+        self.assertFalse(r["veto"])
+        r = sl.decide(m, "a", 5000, 10, 5, 1.0, mode="active", veto_enabled=True, db_path=self.db)
+        self.assertTrue(r["veto"])
+        r = sl.decide(m, "a", 5000, 10, 5, 1.0, mode="active", live=True, db_path=self.db)
+        self.assertEqual((r["mult"], r["group"]), (1.0, "shadow"))   # never in live
+        r = sl.decide(self._mint("control"), "a", 5000, 10, 5, 1.0, mode="active", db_path=self.db)
+        self.assertEqual((r["mult"], r["group"]), (1.0, "control"))
+
+    def test_label_and_report(self):
         sl.propose(synth(), self.db, n_boot=300)
-        pm = sl.log_shadow("M", "a", 5000, 10, 5, 1.0, self.db)
-        self.assertLess(pm, 1.0)
-        sl.label_shadow("M", "a", -10.0, self.db)
+        m = self._mint("active")
+        sl.decide(m, "a", 5000, 10, 5, 1.0, mode="active", db_path=self.db)
+        sl.attach_decision(m, "a", "dec1", self.db)
+        sl.label_shadow(m, "a", -10.0, -10.0, self.db)
         rep = sl.shadow_report(self.db)
         self.assertEqual(rep["n"], 1)
-        self.assertGreater(rep["delta_usd"], 0)
+        self.assertEqual(rep["groups"]["active"]["n"], 1)
+
+    def test_guard_trips_and_falls_back(self):
+        sl.propose(synth(), self.db, n_boot=300)
+        for i in range(40):
+            for grp, pct in (("active", -20.0), ("control", 0.0)):
+                m = self._mint(grp) + str(i)
+                con = sl._con(self.db)
+                con.execute("INSERT INTO learner_shadow(proposal_id,mint,arm,grp,proposed_mult,applied_mult,pnl_usd,pnl_pct,veto)"
+                            " VALUES(1,?,?,?,1.0,1.0,0,?,0)", (m, "a", grp, pct))
+                con.commit(); con.close()
+        self.assertTrue(sl.guard(self.db)["tripped"])
+        self.assertIsNone(sl.active_proposal(self.db))
 
 
 if __name__ == "__main__":
