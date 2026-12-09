@@ -31,3 +31,10 @@ Metoda: CI 95% z bootstrapu po pulach (ramiona jednej puli nie są niezależne),
 1. Świeży eksport paper po wdrożeniu ticka 2 s (trades, `dex_memory.jsonl`, `ai_asks.jsonl`, trails). Dopiero on pozwoli ocenić stopy i parametry wyjść.
 2. Do testu A/B na paper: `PAPER_MIN_LIQUIDITY_USD=10000` (zmniejsza liq-collapse o ~połowę, traci połowę transakcji), potem `PAPER_NONPUMP_SIZE_MULT=0,5`.
 3. `PAPER_ADAPTIVE_MODE=false` nie da się ocenić z eksportu (brak historii profilu); sensowne tylko jako uproszczenie eksperymentu.
+
+## Aktualizacja: dane po ticku 2 s (pobrane z serwera 9.12 ok. 13:35, tylko odczyt)
+Nowy eksport: `server_export/20261209/` (trades.sqlite3, dex_memory, ai_asks, dex_trails, dex_shadow, bot.log z crona `botlog_collect`, env bez sekretów). Środowisko po 7.12: `MIN_LIQ=30000`, `PAPER_ADAPTIVE_MODE=false`, tick pozycji 2 s.
+- Transakcje po 6d535a3: **32 (14 pul, 23 z końcówką pump), suma +19,9 $, win 75%, PF 2,06, E na pulę +0,26 $** (zakres średnich po pulach -5,8..+4,3). Po 9.12 11:12 nie było już wyjść; ok. 14 transakcji na dobę.
+- Stopy po ticku 2 s: -14,4 / -15,6 / -13,1 / -15,7% (momentum, SL 10-12%) i jeden -29% (dip, SL 10%), czyli koniec średnich -31%. Zero liq-collapse.
+- N=14 pul: CI średniej obejmuje zero (szacunkowo ±1,2 $). To zgodne ze scenariuszem górnej granicy (liq≥30k po ścięciu stopów: +1,15 $), ale nie jest dowodem.
+- Zebranie 300 transakcji przy 14/dobę zajmie ok. 3 tygodni; na progu 10k byłoby kilka razy szybciej.
