@@ -37,6 +37,7 @@ main{grid-column:2;padding:12px;max-width:none;margin:0;min-width:0}
 .card .k{font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
 .card .v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .card .s{font-size:10px;color:var(--dim)}
+.scanfun i{color:var(--dim);font-style:normal;align-self:center;opacity:.5}.sc-f b{color:var(--txt)}.sc-e b{color:var(--accent)}.sc-r b{color:var(--neg)}.sc-s b{color:var(--warn,#fbbf24)}.sc-g b{color:var(--pos)}.scanfun{display:flex;gap:6px;flex-wrap:wrap;font-size:inherit}.scanfun div{display:flex;flex-direction:column;align-items:center;min-width:44px;cursor:help}.scanfun b{font-size:20px;font-weight:650;line-height:1.1}.scanfun span{font-size:10px;font-weight:400;color:var(--dim)}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;
         padding:0;margin:0;overflow:hidden;min-width:0}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px}
@@ -46,7 +47,7 @@ th{text-align:left;color:var(--dim);font-weight:500;font-size:9px;text-transform
 td{padding:4px 8px;border-bottom:1px solid rgba(29,34,48,.55);white-space:nowrap;height:30px}
 tr:last-child td{border-bottom:0}
 .num{text-align:right}
-.pos{color:var(--pos)}.neg{color:var(--neg)}.dim{color:var(--dim)}
+.warn{color:var(--warn,#fbbf24)}.pos{color:var(--pos)}.neg{color:var(--neg)}.dim{color:var(--dim)}
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;
        border:1px solid var(--line);background:#0f1420}
 .badge.live{color:var(--neg);border-color:#5c2330}
@@ -1034,7 +1035,8 @@ function render(s) {
   $('promote_btn').style.display = st.enabled && st.promotion_suggested ? '' : 'none';
   const sh = s.shadow || {};
   $('c_shadow').textContent = sh.n ? (sh.share_quote_worse == null ? `${sh.n} wierszy` : `${Math.round(sh.share_quote_worse * 100)}% gorzej`) : '—';
-  $('c_shadow_s').textContent = sh.n ? `mediana luki ${sh.median_gap_pct == null ? '—' : sh.median_gap_pct.toFixed(1) + ' pkt'} · brak trasy ${sh.no_route}` : 'brak danych';
+  $('c_shadow').className = 'v ' + (sh.share_quote_worse == null ? '' : sh.share_quote_worse > 0.6 ? 'neg' : sh.share_quote_worse > 0.3 ? 'warn' : 'pos');
+  $('c_shadow_s').textContent = sh.n ? `wycena Jupiter gorsza niż papier w tylu próbach (z ${sh.n}) · mediana luki ${sh.median_gap_pct == null ? '—' : sh.median_gap_pct.toFixed(1) + ' pkt'} · brak trasy ${sh.no_route}` : 'brak danych';
   $('c_live').className = 'v ' + cls(s.live_net);
   const wallet = s.wallet || {};
   $('c_wallet').textContent = wallet.available && wallet.balance_native != null
@@ -1047,7 +1049,7 @@ function render(s) {
   $('c_onchain').textContent = onchain.available
     ? String(onchain.total ?? 0) : '—';
   $('c_onchain_s').textContent = onchain.available
-    ? `migawki · wysokie zaufanie ${onchain.high_confidence_count ?? 0}`
+    ? `migawek on-chain · ${onchain.high_confidence_count ?? 0} z wysoką wiarygodnością`
     : 'moduł niedostępny';
 
   const si = s.strategy_intelligence || {};
@@ -1068,11 +1070,10 @@ function render(s) {
   }
   const scanner = s.scanner || {};
   const sc = scanner.counters || {};
-  $('c_scan').textContent = scanner.available
-    ? `${sc.pools_fetched ?? 0}/${sc.evaluated ?? 0}/${sc.rejected ?? 0}/${sc.shortlisted ?? 0}/${sc.entered ?? 0}`
-    : '—';
+  setHTML('c_scan', scanner.available ? `<div class="scanfun">${[['pools_fetched','Pobrane','pule pobrane ze źródeł w ostatnim cyklu skanu','sc-f'],['evaluated','Ocenione','sprawdzone filtrami','sc-e'],['rejected','Odrzucone','odpadły na filtrach (powody w zakładce Skaner)','sc-r'],['shortlisted','Shortlista','przeszły filtry, kandydaci do wejścia','sc-s'],['entered','Wejścia','otwarte pozycje w tym cyklu','sc-g']].map(([k,l,t,c]) => `<div class="${c}" title="${t}"><b>${sc[k] ?? 0}</b><span>${l}</span></div>`).join('<i>›</i>')}</div>` : '—');
+  $('c_scan_s').className = 's' + (scanner.available && scanner.stale ? ' neg' : '');
   $('c_scan_s').textContent = scanner.available
-    ? `ostatni ${scanner.last_scan_age ?? '?'}s · ${scanner.stale ? 'STALE' : 'ok'}`
+    ? `ostatni cykl ${scanner.last_scan_age ?? '?'}s temu · ${scanner.stale ? 'SKANER STOI (brak świeżych cykli)' : 'działa'}${sc.evaluated ? ` · odrzucono ${Math.round(100 * (sc.rejected ?? 0) / sc.evaluated)}% ocenionych` : ' · nic jeszcze nie oceniono'}`
     : (scanner.reason || 'moduł niedostępny');
   if ($('sc_total')) {
     $('sc_total').textContent = scanner.available ? (scanner.events_total ?? 0) : '—';
