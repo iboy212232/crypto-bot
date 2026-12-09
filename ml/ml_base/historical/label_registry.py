@@ -224,7 +224,6 @@ register_label(LabelDef(
 __all__ = [
     "LABEL_REGISTRY",
     "LabelDef",
-    "LabelRegistry",
     "list_labels",
     "get_label",
     "register_label",

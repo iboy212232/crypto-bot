@@ -130,7 +130,7 @@ def run_import(adapter, request, http_get=None, sleep_fn=None):
         save_checkpoint(data_dir, ckpt)
         try:
             from .retry import retry_call, is_transient
-            def _fetch():
+            def _fetch(part=part):
                 try:
                     raw, status = adapter.fetch_partition(part, request)
                     ok = (status == "OK")

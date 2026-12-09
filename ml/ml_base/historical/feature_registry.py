@@ -576,13 +576,11 @@ register_label(LabelDef(
 __all__ = [
     "FEATURE_REGISTRY",
     "FeatureDef",
-    "FeatureRegistry",
     "list_features",
     "get_feature",
     "register_feature",
     "LABEL_REGISTRY",
     "LabelDef",
-    "LabelRegistry",
     "list_labels",
     "get_label",
     "register_label",
