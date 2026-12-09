@@ -38,3 +38,10 @@ Nowy eksport: `server_export/20261209/` (trades.sqlite3, dex_memory, ai_asks, de
 - Stopy po ticku 2 s: -14,4 / -15,6 / -13,1 / -15,7% (momentum, SL 10-12%) i jeden -29% (dip, SL 10%), czyli koniec średnich -31%. Zero liq-collapse.
 - N=14 pul: CI średniej obejmuje zero (szacunkowo ±1,2 $). To zgodne ze scenariuszem górnej granicy (liq≥30k po ścięciu stopów: +1,15 $), ale nie jest dowodem.
 - Zebranie 300 transakcji przy 14/dobę zajmie ok. 3 tygodni; na progu 10k byłoby kilka razy szybciej.
+
+## Aktualizacja 2: większa próba z ml_events.sqlite3 (decisions, 20.11-9.12)
+Cron na serwerze robi tylko `botlog_collect.py` (co 3 min, bot.log od 4.12 13:09, 4,4 MB). Właściwa historia leży w `ml_events.sqlite3` (2,6 GB, kontener): `decisions` 3625 (2055 z wynikiem, z cechami: płynność, wiek, m5/h1, buy/sell, holderzy), `rejections` 155 tys. i `observation_schedules` (ceny odrzuconych po 5/15/30/60 min, 20 436 zaobserwowanych). Eksport: `server_export/20261209/ml_decisions.jsonl`, `ml_observations.jsonl`. Skrypt: `tools/strategy_decisions.py`. Wynik % bez rozmiaru, CI po mintach, głównie sprzed ticka 2 s.
+- pump vs nie-pump: -9,2% vs -19,2% (N 1268/787); na TEST 40%: -5,4% [-10,6; -0,1] vs -17,0% [-23,7; -10,7]. Efekt przetrwał większą próbę.
+- Płynność: <10k -17,9%, 10-20k -10,1%, 20-30k -17,4%, ≥30k ok. -1,5% (N=265, CI obejmuje 0); liq-collapse 13% → 8% → 2,7% → 1,2%.
+- ≥30k i pump: +1,3% [-10,0; +12,6]; ≥30k nie-pump -7,9% [-12,3; -0,8].
+- Brak liczby holderów w cechach: -17,6% (N=383) vs -3..-5% przy znanej liczbie; to cecha danych, nie przyczyna.
