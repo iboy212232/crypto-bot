@@ -108,6 +108,7 @@ except Exception:  # pragma: no cover - manager is optional
     RPC_MANAGER = None
 RUGCHECK_API_KEY = os.getenv("RUGCHECK_API_KEY", "").strip()
 REQUIRE_RUGCHECK = os.getenv("REQUIRE_RUGCHECK", "true").lower() != "false"
+ML_LEARNER_SHADOW = os.getenv("ML_LEARNER_SHADOW", "false").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
@@ -1703,6 +1704,12 @@ class Engine:
             # risk_mult: starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT
 
             alloc_mult = self._adaptive_allocation_for_arm(arm)
+            if ML_LEARNER_SHADOW:  # shadow only: logs the proposal next to alloc_mult, never applies it
+                try:
+                    from ml.ml_base.strategy_learner import log_shadow
+                    log_shadow(p.get("mint") or c.get("mint"), arm, p["liq"], p["age"], p["pc_m5"], alloc_mult)
+                except Exception as e:
+                    log.debug(f"learner shadow skipped: {e}")
             # alloc_mult: 1.0 when PAPER_ADAPTIVE_MODE=false; otherwise computed from adaptive profile
 
             # KEY CALCULATIONS (all values visible in log)
@@ -2260,6 +2267,12 @@ class Engine:
                         })
                     except Exception as e:
                         log.warning(f"paper exit autopsy not recorded for {pos.get('name')}: {e}")
+                if ML_LEARNER_SHADOW:
+                    try:
+                        from ml.ml_base.strategy_learner import label_shadow
+                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"])
+                    except Exception as e:
+                        log.debug(f"learner shadow label skipped: {e}")
                 try:
                     from ml.ml_base.shadow import on_paper_outcome
                     on_paper_outcome(pos["decision_id"])
