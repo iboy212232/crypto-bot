@@ -50,6 +50,7 @@ import shadow
 import paper_wallet
 import price_trail
 import trade_retention
+import token_intel
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
     ExecutionResult, default_ledger_path, initialize_ledger, new_position_id)
@@ -121,6 +122,7 @@ X_VERIFY_REQUIRED = os.getenv("X_VERIFY_REQUIRED", "false").lower() in ("1", "tr
 # Weryfikacja bezpieczeństwa: twarde cechy mintu idą jednym zapytaniem batch,
 # RugCheck tylko dla tych, które przeszły, a wyniki siedzą w cache.
 SAFE_RPC_TIMEOUT = float(os.getenv("SAFE_RPC_TIMEOUT", "4"))      # sekundy na batch RPC
+TOKEN_INTEL_LOG = os.getenv("TOKEN_INTEL_LOG", "true").lower() != "false"  # tylko logowanie cech, bez wpływu na wejścia
 SAFE_HTTP_TIMEOUT = float(os.getenv("SAFE_HTTP_TIMEOUT", "5"))    # sekundy na RugCheck
 SAFE_TTL_SEC = float(os.getenv("SAFE_TTL_SEC", "600"))            # ile ważny werdykt RugCheck
 SAFE_CACHE_MAX = int(os.getenv("SAFE_CACHE_MAX", "20000"))        # limit wpisów w cache
@@ -2022,11 +2024,10 @@ class Engine:
                 pending["status"] = "needs_review"
                 self._live_audit("NEEDS_REVIEW", key, pos, "interrupted_during_sell")
 
-    def _holders_for(self, mint):
-        """Liczba holderów z raportu RugCheck.
+    def _intel_for(self, mint):
+        """Cechy tokenu z pełnego raportu RugCheck (jedno zapytanie, cache 1 h).
 
         Tylko do zapisu cech decyzji: wynik nie wpływa na wejście. Brak danych = None.
-        Cache na godzinę, żeby nie odpytywać tego samego mintu przy każdym wejściu.
         """
         if not mint:
             return None
@@ -2037,12 +2038,15 @@ class Engine:
         j = get_json(f"https://api.rugcheck.xyz/v1/tokens/{mint}/report",
                      headers={"X-API-Key": RUGCHECK_API_KEY} if RUGCHECK_API_KEY else None,
                      timeout=SAFE_HTTP_TIMEOUT, tries=1, silent=True)
-        holders = j.get("totalHolders") if isinstance(j, dict) else None
-        value = int(holders) if isinstance(holders, (int, float)) and holders >= 0 else None
+        intel = token_intel.extract_intel(j, mint)
         if len(self._holder_cache) > 5000:
             self._holder_cache.clear()
-        self._holder_cache[mint] = (value, now)
-        return value
+        self._holder_cache[mint] = (intel, now)
+        return intel
+
+    def _holders_for(self, mint):
+        intel = self._intel_for(mint)
+        return intel["holders"] if intel else None
 
     def _record_ml_decision(self, pos, pool):
         """Store decision-time features without affecting entry authorization."""
@@ -2056,6 +2060,13 @@ class Engine:
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
+            if TOKEN_INTEL_LOG:
+                try:
+                    token_intel.record_intel(pos["decision_id"], pos["mint"],
+                                             self._intel_for(pos["mint"]) or token_intel.extract_intel(None, pos["mint"]),
+                                             ts=self.now())
+                except Exception as e:
+                    log.warning(f"token_intel: {e}")
             if record_entry_audit and pool_condition:
                 try:
                     _mv = manifest_version(pos["arm"]) if manifest_version else None
@@ -3316,6 +3327,7 @@ def main():
     if LIVE_MODE != "live":
         eng._save()
     _start_rejection_observer()
+    token_intel.start_stream(log)   # no-op bez PUMPPORTAL_STREAM=true
     try:
         from settings_admin import notify
         notify.start_worker()

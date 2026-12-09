@@ -33,9 +33,10 @@ class HolderFeatureTests(unittest.TestCase):
              patch.object(dex_bot, "record_decision", return_value="d1") as rec, \
              patch.object(dex_bot, "record_entry_audit"), \
              patch("ml.ml_base.shadow.on_paper_decision"), \
-             patch.object(dex_bot, "record_strategy_signal"):
+             patch.object(dex_bot, "record_strategy_signal"),              patch.object(dex_bot.token_intel, "record_intel") as intel:
             self.engine._record_ml_decision(pos, pool)
         self.assertEqual(rec.call_args.args[1]["holder_count"], 321)
+        self.assertEqual(intel.call_args.args[2]["holders"], 321)
 
 
 if __name__ == "__main__":
