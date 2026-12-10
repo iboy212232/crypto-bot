@@ -1020,7 +1020,8 @@ function render(s) {
   $('c_paper').className = 'v ' + (cash <= 0 ? 'neg' : '');
   $('card_wallet').classList.toggle('broke', cash < 1);
   const result = s.paper.n
-    ? `Wynik ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ z ${s.paper.n} transakcji, ${s.paper.win}% wygranych.`
+    ? `Dziś ${s.paper.today_pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.today_pnl_usd, 2)}$. ` +
+      `Wynik ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ (${pct(s.paper.return_pct)}) z ${s.paper.n} transakcji, ${s.paper.win}% wygranych.`
     : `Start ${nstr(s.paper.start_usd, 0)}$, jeszcze bez transakcji.`;
   const locked = s.paper.open_cost_usd ? ` W otwartych pozycjach: ${nstr(s.paper.open_cost_usd, 2)}$.` : '';
   $('c_paper_s').textContent = result + locked + (cash < 1 ? ' Bot nie otworzy nowych pozycji, dopóki nie wpłacisz pieniędzy.' : '');

@@ -8,6 +8,7 @@ Parser CSV (``LoaderTests``) nadal obsługuje import.
 import csv
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -371,6 +372,18 @@ class PanelTests(HistoryTestCase):
         self.assertTrue(all(t["time"] for t in paper["trades"]))
         self.assertEqual(paper["pnl_usd"], -4.0)                  # -10 + 5 + 1
         self.assertAlmostEqual(paper["win"], 66.7, places=1)     # 2 z 3 dodatnie
+
+    def test_today_pnl_and_return_on_deposits(self):
+        now = int(time.time())
+        self.import_rows(LEGACY_PAPER_TRADE_FIELDS,
+                         [canonical(1000, pnl_pct="-50", pnl_usd="-30"),
+                          canonical(now, pnl_pct="-10", pnl_usd="-2")])
+        self.patch_panel()
+        (self.dir / "dex_wallet.jsonl").write_text('{"usd": 1000}\n', encoding="utf-8")
+        with patch.object(app, "config_get", side_effect=lambda key, default="": default):
+            paper = app.snapshot()["paper"]
+        self.assertEqual(paper["today_pnl_usd"], -2.0)
+        self.assertEqual(paper["return_pct"], -1.6)              # -32 / (1000 + 1000)
 
     def test_archived_pnl_remains_in_panel_and_engine_cash(self):
         self.import_rows(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000, pnl_usd="-20")])

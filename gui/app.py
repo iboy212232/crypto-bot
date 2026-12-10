@@ -748,6 +748,8 @@ def snapshot(include_copy=True):
     live.sort(key=lambda trade: trade["ts"], reverse=True)
     pnls = [r["pnl_pct"] for r in paper]
     total_pnl = sum(r["pnl_usd"] for r in paper)
+    day0 = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))  # północ czasu serwera
+    today_pnl = sum(r["pnl_usd"] for r in paper if num(r["ts"]) >= day0)
     demo_start = num(config_get("DEMO_START_USD", "1000"))
     trade_usd = num(config_get("TRADE_USD", "10"))
     # Otwarte pozycje rezerwują kapitał natychmiast - pieniądze "znikają" przy wejściu,
@@ -775,7 +777,10 @@ def snapshot(include_copy=True):
         cash_usd=round(cash, 2),
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
-        return_pct=round(total_pnl / demo_start * 100, 2) if demo_start else None,
+        today_pnl_usd=round(today_pnl, 2),
+        # Zwrot od całego wpłaconego kapitału, nie tylko od salda startowego.
+        return_pct=(round(total_pnl / (demo_start + deposited) * 100, 2)
+                    if demo_start + deposited > 0 else None),
         invalid_rows=len(paper_errors),
         trades=paper,
     )
