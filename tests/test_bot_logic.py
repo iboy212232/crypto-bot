@@ -185,6 +185,61 @@ class EntryPolicyTests(unittest.TestCase):
         self.assertEqual(list(engine.pos), ["pool-1|momentum_fast"])
 
 
+class PatternHuntTests(unittest.TestCase):
+    """PATTERN buckets get extra PAPER slots over MAX_OPEN_PER_ARM and keep their place on the watch list."""
+
+    def _memory(self, keys):
+        import memory as real
+        mem = MagicMock()
+        mem.bucket.side_effect = real.bucket
+        mem.pattern_keys.return_value = keys
+        mem.check.return_value = (True, "")
+        mem.pattern.return_value = bool(keys)
+        return mem
+
+    def _enter(self, keys):
+        engine = dex_bot.Engine(persist=False)
+        engine.pos["other|momentum_fast"] = dict(pool="other", arm="momentum_fast", real=False)
+        p = pool(liq=20_000.0, age=10.0, pc_m5=5.0)
+        key = dex_bot.memory.bucket("momentum_fast", 20_000.0, 10.0, 5.0) if keys else None
+        with (
+            patch.object(engine, "_adaptive_allowed_arms", return_value={"momentum_fast"}),
+            patch("dex_bot.entry_signal", return_value=True),
+            patch.object(engine, "_risk_mult", return_value=1.0),
+            patch.object(engine, "_record_ml_decision"),
+            patch("dex_bot.memory", self._memory({key} if key else set())),
+            patch("dex_bot.ai_advisor", None),
+            patch("dex_bot.LIVE_MODE", "off"),
+            patch("dex_bot.MAX_OPEN_PER_ARM", 1),
+            patch("dex_bot.PATTERN_EXTRA_SLOTS", 1),
+            patch("dex_bot.TRADE_USD", 10.0),
+            patch("dex_bot.MAX_POSITION_USD", 20.0),
+            patch("dex_bot.MAX_ENTRY_SLIPPAGE_PCT", 10.0),
+        ):
+            engine._entries("pool-1", p)
+        return engine
+
+    def test_pattern_bucket_gets_extra_slot(self):
+        self.assertIn("pool-1|momentum_fast", self._enter(keys=True).pos)
+
+    def test_without_pattern_arm_limit_holds(self):
+        self.assertNotIn("pool-1|momentum_fast", self._enter(keys=False).pos)
+
+    def test_pattern_pool_survives_watch_limit(self):
+        engine = dex_bot.Engine(persist=False)
+        src = MagicMock()
+        src.new_pools.return_value = [pool(pool="big", mint="m-big", liq=500_000.0, age=10.0, pc_m5=5.0),
+                                      pool(pool="pat", mint="m-pat", liq=20_000.0, age=10.0, pc_m5=5.0)]
+        key = dex_bot.memory.bucket("momentum_fast", 20_000.0, 10.0, 5.0)
+        with (
+            patch("dex_bot.memory", self._memory({key})),
+            patch("dex_bot.MAX_WATCH", 1),
+            patch.object(engine, "_flush_scan_events"),
+        ):
+            engine.scan(src)
+        self.assertEqual(list(engine.watch), ["pat"])
+
+
 class HaltLifecycleTests(unittest.TestCase):
     LIMITS = dict(
         MAX_LIVE_LOSS_SOL=0.15,

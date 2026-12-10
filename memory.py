@@ -465,6 +465,21 @@ def pattern(arm, liq, age_min, pc_m5):
     return False
 
 
+def pattern_keys():
+    """Active PATTERN bucket keys in one query (for ranking many pools at once)."""
+    try:
+        con = _connect()
+    except Exception:
+        return set()
+    try:
+        rows = con.execute(
+            "SELECT lesson_key FROM memory_lessons WHERE kind='pattern' AND (ttl = 0 OR ttl >= ?)",
+            (_now(),)).fetchall()
+    finally:
+        con.close()
+    return {row["lesson_key"] for row in rows}
+
+
 def trim():
     try:
         con = _connect()

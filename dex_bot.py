@@ -154,6 +154,7 @@ MAX_AGE_H = float(os.getenv("MAX_AGE_H", "6"))      # obserwujemy tokeny do 6h �
 MIN_SELLS_M5, MIN_BUYERS_M5 = 3, 5                  # brak sprzedaży = honeypot
 MAX_WATCH = int(os.getenv("MAX_WATCH", "100"))
 MAX_OPEN_PER_ARM = int(os.getenv("MAX_OPEN_PER_ARM", "10"))
+PATTERN_EXTRA_SLOTS = int(os.getenv("PATTERN_EXTRA_SLOTS", "3"))  # PAPER: dodatkowe pozycje ponad limit ramienia dla kubełka PATTERN
 
 FEE = 0.005                 # opłata DEX + priority fee (na stronę)
 BASE_SLIP = 0.01            # bazowy poślizg 1%
@@ -1308,12 +1309,32 @@ class Engine:
             if p.get("pool") and p["pool"] not in self.watch and p["pool"] not in done:
                 self.watch[p["pool"]] = {"p": p, "safe": None}
                 events.append(self._scan_event_from_pool(p, "discovered", "UNKNOWN", None))
-        if len(self.watch) > MAX_WATCH:             # zostaw te z pozycjami i największą płynnością
+        if len(self.watch) > MAX_WATCH:             # zostaw te z pozycjami, potem kubełki PATTERN, potem największą płynność
             keep = {v["pool"] for v in self.pos.values()}
-            rest = sorted((k for k in self.watch if k not in keep), key=lambda k: -self.watch[k]["p"].get("liq", 0))
+            pkeys = self._pattern_keys()
+            rest = sorted((k for k in self.watch if k not in keep),
+                          key=lambda k: (not self._matches_pattern(self.watch[k]["p"], pkeys),
+                                         -self.watch[k]["p"].get("liq", 0)))
             for k in rest[MAX_WATCH - len(keep):]:
                 del self.watch[k]
         self._flush_scan_events(events)
+
+    @staticmethod
+    def _pattern_keys():
+        if not memory:
+            return set()
+        try:
+            return memory.pattern_keys()
+        except Exception:
+            return set()
+
+    @staticmethod
+    def _matches_pattern(p, keys, arms=None):
+        """True when pool *p* falls into an active PATTERN bucket of any (or the given) arm."""
+        if not keys or not p.get("liq"):
+            return False
+        return any(memory.bucket(arm, p.get("liq", 0), p.get("age", 0), p.get("pc_m5", 0)) in keys
+                   for arm in (arms or ARMS))
 
     def done_pools(self):
         """Return pools already rejected or finished, so scanning can skip them."""
@@ -1705,8 +1726,12 @@ class Engine:
             key = f"{pool}|{arm}"
             if key in self.pos or key in self.done:
                 continue
-            if sum(1 for k in self.pos if k.endswith("|" + arm)) >= MAX_OPEN_PER_ARM:
-                continue
+            open_n = sum(1 for k in self.pos if k.endswith("|" + arm))
+            if open_n >= MAX_OPEN_PER_ARM:
+                if (open_n >= MAX_OPEN_PER_ARM + PATTERN_EXTRA_SLOTS
+                        or (LIVE_MODE == "live" and self._is_live_arm(arm))
+                        or not self._matches_pattern(p, self._pattern_keys(), (arm,))):
+                    continue
             if not entry_signal(c, p):
                 continue
             if memory:
@@ -1878,7 +1903,9 @@ class Engine:
                 continue
             self._shadow_entry(self.pos[key], slip)
             log.info(f"[{arm}] WEJŚCIE {p['name']} @ {p['price']:.3g} "
-                     f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})")
+                     f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})"
+                     + (f" | PATTERN: dodatkowy slot {open_n + 1}/{MAX_OPEN_PER_ARM + PATTERN_EXTRA_SLOTS}"
+                        if open_n >= MAX_OPEN_PER_ARM else ""))
 
     def _shadow_entry(self, pos, slip):
         """Fire-and-forget: wycena Jupitera obok wejścia papierowego. Nigdy nie blokuje ani nie rzuca."""
