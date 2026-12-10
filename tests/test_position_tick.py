@@ -75,6 +75,7 @@ class PositionPulseTests(unittest.TestCase):
             pool="pool-1", arm="momentum_fast", name="Token", mint="mint-1", ref=1.0, entry=1.0,
             qty=10.0, peak=1.0, t0=self.engine.now(), liq0=50_000.0, real=False, usd=10.0)
         self.src = MagicMock()
+        self.src.jup_prices.return_value = {}
         self.src.quick.return_value = [pool(price=0.5)]
         self.engine._close_position = MagicMock()
 
