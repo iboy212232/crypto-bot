@@ -571,5 +571,41 @@ class ReportChampionConsistencyTests(unittest.TestCase):
         self.assertIn("champion: momentum_fast", info.call_args.args[0])
 
 
+
+
+class JupiterPriceTests(unittest.TestCase):
+    def test_position_pulse_prefers_jupiter_price_and_keeps_ds_liquidity(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.pos["pool-1|momentum_fast"] = dict(pool="pool-1", mint="mint-1", arm="momentum_fast", real=False)
+        src = MagicMock()
+        src.quick.return_value = [pool(price=1.0, liq=50_000.0)]
+        src.jup_prices.return_value = {"mint-1": 0.8}
+        engine.quick_source = src
+        engine._manage = MagicMock()
+        engine.position_pulse()
+        src.jup_prices.assert_called_once_with({"mint-1"})
+        p = engine._manage.call_args.args[1]
+        self.assertEqual((p["price"], p["liq"]), (0.8, 50_000.0))
+
+    def test_jupiter_alone_still_manages_position(self):
+        engine = dex_bot.Engine(persist=False)
+        engine.pos["pool-1|momentum_fast"] = dict(pool="pool-1", mint="mint-1", arm="momentum_fast", real=False)
+        src = MagicMock()
+        src.quick.return_value = []
+        src.jup_prices.return_value = {"mint-1": 0.8}
+        engine.quick_source = src
+        engine._manage = MagicMock()
+        engine.position_pulse()
+        self.assertEqual(engine._manage.call_args.args[1], {"pool": "pool-1", "liq": 0, "price": 0.8})
+
+    def test_jup_prices_parses_and_skips_bad_values(self):
+        src = dex_bot.LiveSource()
+        reply = {"mint-1": {"usdPrice": 0.8}, "mint-2": {"usdPrice": 0}, "mint-3": None}
+        with patch("dex_bot.get_json", return_value=reply) as gj:
+            self.assertEqual(src.jup_prices({"mint-1", "mint-2", "mint-3"}), {"mint-1": 0.8})
+            self.assertEqual(src.jup_prices({"mint-1"}), {})  # rate guard: one call per JUP_PRICE_SEC
+        self.assertEqual(gj.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

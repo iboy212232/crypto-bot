@@ -165,7 +165,9 @@ RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
 TICK_SEC = float(os.getenv("TICK_SEC", "30"))
 POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "2"))  # ceny otwartych pozycji papierowych; 0 = wył.
-QUICK_TIMEOUT = 5           # krótki: to zapytanie siedzi w pętli głównej
+JUP_PRICE_URL = os.getenv("JUP_PRICE_URL", "https://lite-api.jup.ag/price/v3").strip()  # pusty = wył.
+JUP_PRICE_SEC = float(os.getenv("JUP_PRICE_SEC", "5"))   # darmowe API: 429 przy zapytaniu co 2 s
+QUICK_TIMEOUT = 5          # krótki: to zapytanie siedzi w pętli głównej
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
 MIN_N, WINDOW = 30, 60      # champion: min. 30 transakcji, oceniamy ostatnie 60
@@ -607,6 +609,7 @@ class LiveSource:
         # szybki cykl pozycji: najwyżej ~40% darmowych limitów (DS ~300/min, GT ~30/min)
         self._ds_guard = MinInterval(0.5)
         self._gt_guard = MinInterval(5.0)
+        self._jup_guard = MinInterval(JUP_PRICE_SEC)
 
     def _gt_new_pools(self):
         j = get_json(f"{GT}/networks/solana/new_pools", {"page": 1}, self.H)
@@ -692,6 +695,19 @@ class LiveSource:
             j = get_json(f"{GT}/networks/solana/pools/multi/{','.join(missing)}", None, self.H, tries=1,
                          timeout=QUICK_TIMEOUT, silent=True, on_429=self._gt_guard.block)
             out += [parse_pool(x) for x in (j or {}).get("data", [])]
+        return out
+
+    def jup_prices(self, mints):
+        """mint -> cena USD z Jupiter Price API (cache 5 s; DexScreener ma 30 s). Pusty dict, gdy brak."""
+        if not JUP_PRICE_URL or not mints or not self._jup_guard.take():
+            return {}
+        j = get_json(JUP_PRICE_URL, {"ids": ",".join(list(mints)[:50])}, {"Accept": "application/json"},
+                     tries=1, timeout=QUICK_TIMEOUT, silent=True, on_429=self._jup_guard.block)
+        out = {}
+        for m, v in (j or {}).items():
+            px = _to_float((v or {}).get("usdPrice")) if isinstance(v, dict) else 0.0
+            if isfinite(px) and px > 0:
+                out[m] = px
         return out
 
     def multi(self, addrs):
@@ -2997,7 +3013,16 @@ class Engine:
             return
         try:
             with HEARTBEAT.timed("positions"):
-                for p in self.quick_source.quick(pools):
+                quotes = {p["pool"]: p for p in self.quick_source.quick(pools)}
+                # Jupiter: świeższa cena; płynność (do liq-collapse) zostaje z DexScreener, bez niej liq=0 = pomiń test
+                mint_of = {v["pool"]: v.get("mint") for v in self.pos.values() if not v.get("real")}
+                jup = getattr(self.quick_source, "jup_prices", lambda _m: {})(
+                    {m for m in mint_of.values() if m})
+                for pool in pools:
+                    px = jup.get(mint_of.get(pool))
+                    if px:
+                        quotes[pool] = {**(quotes.get(pool) or {"pool": pool, "liq": 0}), "price": px}
+                for p in quotes.values():
                     self._quick_at[p["pool"]] = time.monotonic()
                     for key in [k for k, v in self.pos.items() if v["pool"] == p["pool"]]:
                         self._manage(key, p)
