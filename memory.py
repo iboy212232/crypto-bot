@@ -282,7 +282,11 @@ def _apply(con, arm, key, pnl_pct, reason, now):
     kind = item.get("kind")
     ttl = item.get("ttl", 0)
     if shock:
-        kind, ttl, shock_flag = "warn", now + SHOCK_TTL, True
+        # A shock must not shorten an already-running statistical WARN.
+        ttl = max(now + SHOCK_TTL, ttl if kind == "warn" else 0)
+        if n >= MIN_SAMPLES and mean < 0 and (win < WARN_WIN or mean < WARN_MEAN):
+            ttl = max(ttl, now + WARN_TTL)
+        kind, shock_flag = "warn", True
         log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/3600:.0f} h")
     elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
         kind, ttl, shock_flag = "warn", now + WARN_TTL, False

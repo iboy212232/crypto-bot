@@ -87,6 +87,12 @@ class MemoryLessonsTest(unittest.TestCase):
         self.assertEqual((v["n"], v["wins"]), (4, 3))
         self.assertAlmostEqual(v["pnl_sum"], 19.0)
 
+    def test_shock_does_not_shorten_stat_warn(self):
+        for p in [5, -30] * 4:
+            self.m.record(*A, p, "sl", 5)
+        self.m.record(*A, -60, "rug", 5)
+        self.assertGreater(self.lesson()["ttl"] - time.time(), 59 * 86400)
+
 
 if __name__ == "__main__":
     unittest.main()
