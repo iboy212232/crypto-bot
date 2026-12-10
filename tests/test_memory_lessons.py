@@ -1,0 +1,66 @@
+"""Lesson lifecycle: the 30-min loss cooldown must not shorten or erase longer lessons."""
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+A = ("momentum_fast", 20000, 10, 5)
+
+
+class MemoryLessonsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        import memory
+        import ml.ml_base.db as dbm
+        self.m = memory
+        self.patches = [
+            patch.dict(os.environ, {"DATABASE_URL": "", "SHARED_DATABASE_URL": ""}),
+            patch.object(dbm, "DEFAULT_DB", Path(self.tmp.name) / "m.sqlite3"),
+            patch.object(memory, "LOG_FILE", os.path.join(self.tmp.name, "m.jsonl")),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+    def close(self, pnl, reason="sl"):
+        self.m.record(*A, pnl, reason, 5)
+        if pnl < 0:
+            self.m.cooldown(*A, 30)  # same order as dex_bot.py
+
+    def lesson(self):
+        return self.m.snapshot()["lessons"][self.m.bucket(*A)]
+
+    def test_stat_warn_keeps_long_ttl(self):
+        for p in (-10, -12, -8):
+            self.close(p)
+        self.assertGreater(self.lesson()["ttl"] - time.time(), 59 * 86400)
+
+    def test_shock_keeps_6h_and_flag(self):
+        self.close(-60, "rug")
+        v = self.lesson()
+        self.assertTrue(v["shock"])
+        self.assertGreater(v["ttl"] - time.time(), 5 * 3600)
+
+    def test_single_loss_keeps_pattern(self):
+        for p in (8, 9, 7):
+            self.close(p, "target")
+        self.close(-5)
+        self.assertTrue(self.m.pattern(*A))
+
+    def test_trim_keeps_stats_after_expiry(self):
+        self.close(-5)
+        with patch.object(self.m, "_now", return_value=time.time() + 3600):
+            self.m.trim()
+        v = self.lesson()
+        self.assertEqual((v["n"], v["kind"], v["ttl"]), (1, None, 0.0))
+        self.assertTrue(self.m.check(*A)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

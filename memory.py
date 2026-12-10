@@ -285,7 +285,7 @@ def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=
             ttl = item.get("ttl", 0)
             if shock:
                 kind, ttl, shock_flag = "warn", now + SHOCK_TTL, True
-                log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/86400:.0f} dni")
+                log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/3600:.0f} h")
             elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
                 kind, ttl, shock_flag = "warn", now + WARN_TTL, False
             elif n >= MIN_SAMPLES and win < WARN_WIN and mean < 0:
@@ -346,12 +346,19 @@ def cooldown(arm, liq, age_min, pc_m5, minutes=30):
                 (key, arm, 0, 0, 0.0, now, now, "warn", now + float(minutes) * 60,
                  None, None, 0, INSTANCE_ID),
             )
+        elif row["kind"] == "pattern":
+            # PATTERN is demoted by record() (PRUNE_WIN); a single loss must not erase it.
+            return
         else:
+            # Never shorten a longer WARN (60-day stat / 6h shock) nor clear its shock flag.
+            ttl = now + float(minutes) * 60
+            if row["kind"] == "warn":
+                ttl = max(ttl, float(row["ttl"] or 0))
             con.execute(
                 """UPDATE memory_lessons
-                   SET kind=?, ttl=?, updated=?, shock=0
+                   SET kind=?, ttl=?, updated=?
                    WHERE lesson_key=?""",
-                ("warn", now + float(minutes) * 60, now, key),
+                ("warn", ttl, now, key),
             )
         con.commit()
         log.info(f"pamięć: cooldown {key} na {minutes} min")
@@ -428,7 +435,9 @@ def trim():
         return
     try:
         now = _now()
-        con.execute("DELETE FROM memory_lessons WHERE ttl > 0 AND ttl < ?", (now,))
+        # Expired WARN/PATTERN: drop the label but keep n/wins/EMA so statistics can accumulate.
+        con.execute("DELETE FROM memory_lessons WHERE ttl > 0 AND ttl < ? AND n = 0", (now,))
+        con.execute("UPDATE memory_lessons SET kind=NULL, ttl=0, shock=0 WHERE ttl > 0 AND ttl < ?", (now,))
         rows = con.execute("SELECT lesson_key, updated FROM memory_lessons ORDER BY updated ASC").fetchall()
         if len(rows) > MAX_LESSONS:
             for row in rows[:len(rows) - MAX_LESSONS]:
