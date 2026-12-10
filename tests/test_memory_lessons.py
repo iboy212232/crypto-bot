@@ -48,10 +48,24 @@ class MemoryLessonsTest(unittest.TestCase):
         self.assertGreater(v["ttl"] - time.time(), 5 * 3600)
 
     def test_single_loss_keeps_pattern(self):
-        for p in (8, 9, 7):
-            self.close(p, "target")
+        for _ in range(15):
+            self.close(8, "target")
+        self.assertTrue(self.m.pattern(*A))
         self.close(-5)
         self.assertTrue(self.m.pattern(*A))
+
+    def test_recent_streak_on_losing_history_is_not_pattern(self):
+        for p in [12, -40] * 6 + [8] * 5:  # recent EMA high, whole-history mean negative
+            self.close(p, "target" if p > 0 else "sl")
+        self.assertFalse(self.m.pattern(*A))
+
+    def test_heavy_average_loss_warns_despite_win_rate(self):
+        for p in [5, -30] * 4:  # 50% wins, mean -12.5%, EMA never < WARN_WIN
+            self.m.record(*A, p, "sl", 5)  # no cooldown: test the statistical rule alone
+            self.assertGreaterEqual(self.lesson()["ema_win"], self.m.WARN_WIN)
+        v = self.lesson()
+        self.assertEqual(v["kind"], "warn")
+        self.assertGreater(v["ttl"] - time.time(), 59 * 86400)
 
     def test_trim_keeps_stats_after_expiry(self):
         self.close(-5)

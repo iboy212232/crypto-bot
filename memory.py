@@ -41,6 +41,8 @@ FAST_SAMPLES = int(os.getenv("MEMORY_FAST_SAMPLES", "3"))
 WARN_WIN = float(os.getenv("MEMORY_WARN_WIN", "0.25"))
 PATTERN_WIN = float(os.getenv("MEMORY_PATTERN_WIN", "0.65"))
 PRUNE_WIN = float(os.getenv("MEMORY_PRUNE_WIN", "0.30"))
+PATTERN_MIN_N = int(os.getenv("MEMORY_PATTERN_MIN_N", "15"))
+WARN_MEAN = float(os.getenv("MEMORY_WARN_MEAN", "-5"))
 RECOVER_WIN = float(os.getenv("MEMORY_RECOVER_WIN", "0.50"))
 EMA_ALPHA = float(os.getenv("MEMORY_EMA_ALPHA", "0.35"))
 SHOCK_PCT = float(os.getenv("MEMORY_SHOCK_PCT", "-50"))
@@ -284,14 +286,15 @@ def _apply(con, arm, key, pnl_pct, reason, now):
         log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/3600:.0f} h")
     elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
         kind, ttl, shock_flag = "warn", now + WARN_TTL, False
-    elif n >= MIN_SAMPLES and win < WARN_WIN and mean < 0:
+    elif n >= MIN_SAMPLES and mean < 0 and (win < WARN_WIN or mean < WARN_MEAN):
         kind, ttl, shock_flag = "warn", now + WARN_TTL, False
-    elif n >= FAST_SAMPLES and ew is not None and ew >= PATTERN_WIN and ep > 0:
+    elif n >= PATTERN_MIN_N and mean > 0 and ew is not None and ew >= PATTERN_WIN and ep > 0:
+        # A recent streak alone is not enough: the whole history must be profitable.
         kind, ttl = "pattern", now + PATTERN_TTL
         shock_flag = False
-    elif kind == "pattern" and n >= FAST_SAMPLES and ew is not None and ew < PRUNE_WIN:
-        con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (target,))
-        return
+    elif kind == "pattern" and ((ew is not None and ew < PRUNE_WIN) or mean <= 0):
+        # Drop the label only; keep n/wins/EMA.
+        kind, ttl, shock_flag = None, 0, False
     elif kind == "warn" and n >= FAST_SAMPLES and ew is not None and ew >= RECOVER_WIN and ep > 0:
         kind, ttl, shock_flag = None, 0, False
         log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
