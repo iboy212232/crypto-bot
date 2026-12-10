@@ -61,6 +61,18 @@ class MemoryLessonsTest(unittest.TestCase):
         self.assertEqual((v["n"], v["kind"], v["ttl"]), (1, None, 0.0))
         self.assertTrue(self.m.check(*A)[0])
 
+    def test_rebuild_replays_events_and_skips_bad_pnl(self):
+        for p in (8, -5, 9, 7, 1e9):  # 1e9 = broken price data
+            self.close(p, "target" if p > 0 else "sl")
+        con = self.m._connect()
+        con.execute("UPDATE memory_lessons SET n=99, wins=99")  # corrupted stats
+        con.commit()
+        con.close()
+        self.assertEqual(self.m.rebuild(), {"events": 5, "used": 4, "skipped": 1})
+        v = self.lesson()
+        self.assertEqual((v["n"], v["wins"]), (4, 3))
+        self.assertAlmostEqual(v["pnl_sum"], 19.0)
+
 
 if __name__ == "__main__":
     unittest.main()

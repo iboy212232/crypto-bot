@@ -211,6 +211,102 @@ def _save():
     return None
 
 
+def _sane_pnl(pnl_pct):
+    # A long position cannot lose more than 100%; >1000% in one trade has only come from bad price data.
+    return -100.0 <= float(pnl_pct) <= 1000.0
+
+
+def rebuild():
+    """Recompute all lessons from memory_events (honest stats after the old trim/cooldown bug)."""
+    con = _connect()
+    try:
+        rows = con.execute(
+            "SELECT ts, arm, bucket_key, pnl_pct, reason FROM memory_events ORDER BY ts").fetchall()
+        con.execute("DELETE FROM memory_lessons")
+        used = 0
+        for r in rows:
+            if r["pnl_pct"] is None or not _sane_pnl(r["pnl_pct"]):
+                continue
+            _apply(con, r["arm"], r["bucket_key"], float(r["pnl_pct"]), r["reason"], float(r["ts"]))
+            used += 1
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    trim()  # labels whose TTL ran out during the replay window
+    return {"events": len(rows), "used": used, "skipped": len(rows) - used}
+
+
+def _apply(con, arm, key, pnl_pct, reason, now):
+    """Fold one closed trade into its lesson (shared by record() and rebuild())."""
+    lessons = _fetch_lessons(con, arm)
+    target = key
+    if target not in lessons:
+        for k, v in lessons.items():
+            if v.get("arm") == arm and _similar(k, key) >= SIM:
+                target = k
+                break
+    row = con.execute("SELECT * FROM memory_lessons WHERE lesson_key=?", (target,)).fetchone()
+    if row is None:
+        con.execute(
+            """INSERT INTO memory_lessons
+               (lesson_key, arm, n, wins, pnl_sum, created, updated, kind, ttl,
+                ema_win, ema_pnl, shock, instance_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (target, arm, 0, 0, 0.0, now, now, None, 0.0, None, None, 0, INSTANCE_ID),
+        )
+    item = _row_to_lesson(con.execute(
+        "SELECT * FROM memory_lessons WHERE lesson_key=?", (target,)).fetchone())
+
+    item["n"] = int(item["n"]) + 1
+    item["wins"] = int(item["wins"]) + (1 if pnl_pct > 0 else 0)
+    item["pnl_sum"] = float(item["pnl_sum"]) + float(pnl_pct)
+    item["updated"] = now
+
+    w = 1.0 if pnl_pct > 0 else 0.0
+    if item.get("ema_win") is None:
+        item["ema_win"], item["ema_pnl"] = w, float(pnl_pct)
+    else:
+        item["ema_win"] = EMA_ALPHA * w + (1 - EMA_ALPHA) * item["ema_win"]
+        item["ema_pnl"] = EMA_ALPHA * float(pnl_pct) + (1 - EMA_ALPHA) * item["ema_pnl"]
+    ew, ep = item["ema_win"], item["ema_pnl"]
+
+    n, mean = item["n"], item["pnl_sum"] / max(item["n"], 1)
+    win = item["wins"] / max(item["n"], 1)
+    shock = float(pnl_pct) <= SHOCK_PCT or (reason or "").lower() in SHOCK_REASONS
+
+    kind = item.get("kind")
+    ttl = item.get("ttl", 0)
+    if shock:
+        kind, ttl, shock_flag = "warn", now + SHOCK_TTL, True
+        log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/3600:.0f} h")
+    elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
+        kind, ttl, shock_flag = "warn", now + WARN_TTL, False
+    elif n >= MIN_SAMPLES and win < WARN_WIN and mean < 0:
+        kind, ttl, shock_flag = "warn", now + WARN_TTL, False
+    elif n >= FAST_SAMPLES and ew is not None and ew >= PATTERN_WIN and ep > 0:
+        kind, ttl = "pattern", now + PATTERN_TTL
+        shock_flag = False
+    elif kind == "pattern" and n >= FAST_SAMPLES and ew is not None and ew < PRUNE_WIN:
+        con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (target,))
+        return
+    elif kind == "warn" and n >= FAST_SAMPLES and ew is not None and ew >= RECOVER_WIN and ep > 0:
+        kind, ttl, shock_flag = None, 0, False
+        log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
+    else:
+        shock_flag = item.get("shock", False)
+
+    con.execute(
+        """UPDATE memory_lessons
+           SET n=?, wins=?, pnl_sum=?, updated=?, kind=?, ttl=?, ema_win=?, ema_pnl=?, shock=?
+           WHERE lesson_key=?""",
+        (item["n"], item["wins"], item["pnl_sum"], item["updated"], kind, ttl,
+         item["ema_win"], item["ema_pnl"], 1 if shock_flag else 0, target),
+    )
+
+
 def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=None):
     global _dirty
     event_id = str(uuid.uuid4())
@@ -244,73 +340,8 @@ def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=
             # Duplicate or unavailable event: do not aggregate it twice.
             inserted = False
 
-        if inserted:
-            lessons = _fetch_lessons(con, arm)
-            target = key
-            if target not in lessons:
-                for k, v in lessons.items():
-                    if v.get("arm") == arm and _similar(k, key) >= SIM:
-                        target = k
-                        break
-            row = con.execute("SELECT * FROM memory_lessons WHERE lesson_key=?", (target,)).fetchone()
-            if row is None:
-                con.execute(
-                    """INSERT INTO memory_lessons
-                       (lesson_key, arm, n, wins, pnl_sum, created, updated, kind, ttl,
-                        ema_win, ema_pnl, shock, instance_id)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (target, arm, 0, 0, 0.0, now, now, None, 0.0, None, None, 0, INSTANCE_ID),
-                )
-            item = _row_to_lesson(con.execute(
-                "SELECT * FROM memory_lessons WHERE lesson_key=?", (target,)).fetchone())
-
-            item["n"] = int(item["n"]) + 1
-            item["wins"] = int(item["wins"]) + (1 if pnl_pct > 0 else 0)
-            item["pnl_sum"] = float(item["pnl_sum"]) + float(pnl_pct)
-            item["updated"] = now
-
-            w = 1.0 if pnl_pct > 0 else 0.0
-            if item.get("ema_win") is None:
-                item["ema_win"], item["ema_pnl"] = w, float(pnl_pct)
-            else:
-                item["ema_win"] = EMA_ALPHA * w + (1 - EMA_ALPHA) * item["ema_win"]
-                item["ema_pnl"] = EMA_ALPHA * float(pnl_pct) + (1 - EMA_ALPHA) * item["ema_pnl"]
-            ew, ep = item["ema_win"], item["ema_pnl"]
-
-            n, mean = item["n"], item["pnl_sum"] / max(item["n"], 1)
-            win = item["wins"] / max(item["n"], 1)
-            shock = float(pnl_pct) <= SHOCK_PCT or (reason or "").lower() in SHOCK_REASONS
-
-            kind = item.get("kind")
-            ttl = item.get("ttl", 0)
-            if shock:
-                kind, ttl, shock_flag = "warn", now + SHOCK_TTL, True
-                log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/3600:.0f} h")
-            elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
-                kind, ttl, shock_flag = "warn", now + WARN_TTL, False
-            elif n >= MIN_SAMPLES and win < WARN_WIN and mean < 0:
-                kind, ttl, shock_flag = "warn", now + WARN_TTL, False
-            elif n >= FAST_SAMPLES and ew is not None and ew >= PATTERN_WIN and ep > 0:
-                kind, ttl = "pattern", now + PATTERN_TTL
-                shock_flag = False
-            elif kind == "pattern" and n >= FAST_SAMPLES and ew is not None and ew < PRUNE_WIN:
-                con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (target,))
-                con.commit()
-                con.close()
-                return
-            elif kind == "warn" and n >= FAST_SAMPLES and ew is not None and ew >= RECOVER_WIN and ep > 0:
-                kind, ttl, shock_flag = None, 0, False
-                log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
-            else:
-                shock_flag = item.get("shock", False)
-
-            con.execute(
-                """UPDATE memory_lessons
-                   SET n=?, wins=?, pnl_sum=?, updated=?, kind=?, ttl=?, ema_win=?, ema_pnl=?, shock=?
-                   WHERE lesson_key=?""",
-                (item["n"], item["wins"], item["pnl_sum"], item["updated"], kind, ttl,
-                 item["ema_win"], item["ema_pnl"], 1 if shock_flag else 0, target),
-            )
+        if inserted and _sane_pnl(pnl_pct):
+            _apply(con, arm, key, float(pnl_pct), reason, now)
         con.commit()
     except Exception as e:
         log.warning(f"pamięć: nie zapisałem wyniku {name}: {e}")
