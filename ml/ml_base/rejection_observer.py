@@ -33,6 +33,13 @@ from typing import Callable, Optional
 import requests
 
 from .store import connect, DEFAULT_DB
+from .market_cache import SourceBackoff, TTLCache
+
+# E3: obserwator pyta najpierw DexScreenera (mniej 429), GeckoTerminal tylko jako uzupełnienie.
+DEXSCREENER_PAIR_URL = "https://api.dexscreener.com/latest/dex/pairs/solana/"
+GECKO_POOL_URL = "https://api.geckoterminal.com/api/v2/networks/solana/pools/"
+POOL_CACHE_TTL_SEC = 30.0
+GECKO_BACKOFF_SEC = 60.0
 
 # Horizons in minutes
 HORIZONS_MIN = (5, 15, 30, 60)
@@ -429,6 +436,29 @@ class RejectionObserver:
         self.db_path = db_path
         # fetch_json(pool_id) -> parsed GeckoTerminal JSON, injectable for tests
         self._fetch_json = fetch_json
+        self._cache = TTLCache()
+        self._backoff = SourceBackoff()
+
+    def _fetch_dexscreener(self, pool):
+        """Znormalizowany wynik DexScreenera: (price, liquidity) albo None."""
+        try:
+            response = requests.get(DEXSCREENER_PAIR_URL + str(pool),
+                                    timeout=DEFAULT_FETCH_TIMEOUT_SEC)
+            if response.status_code == 429:
+                self._backoff.penalize("dexscreener", 30.0)
+                return None
+            if response.status_code != 200:
+                return None
+            pairs = (response.json() or {}).get("pairs") or []
+            if not pairs:
+                return None
+            pair = pairs[0]
+            price = float(pair.get("priceUsd"))
+            liquidity = float((pair.get("liquidity") or {}).get("usd"))
+            return {"data": {"attributes": {"base_token_price_usd": price,
+                                            "reserve_in_usd": liquidity}}}
+        except Exception:
+            return None
 
     def _fetch_pool(self, pool):
         """Return one GeckoTerminal pool payload, or None when unavailable."""
@@ -437,14 +467,28 @@ class RejectionObserver:
                 return self._fetch_json(pool)
             except Exception:
                 return None
-        url = "https://api.geckoterminal.com/api/v2/networks/solana/pools/" + str(pool)
-        try:
-            response = requests.get(url, timeout=DEFAULT_FETCH_TIMEOUT_SEC)
-            if response.status_code != 200:
+        key = ("pool", str(pool))
+
+        def fetch():
+            if not self._backoff.blocked("dexscreener"):
+                payload = self._fetch_dexscreener(pool)
+                if payload:
+                    return payload
+            if self._backoff.blocked("geckoterminal"):
                 return None
-            return response.json()
-        except Exception:
-            return None
+            try:
+                response = requests.get(GECKO_POOL_URL + str(pool),
+                                        timeout=DEFAULT_FETCH_TIMEOUT_SEC)
+                if response.status_code == 429:
+                    self._backoff.penalize("geckoterminal", GECKO_BACKOFF_SEC)
+                    return None
+                if response.status_code != 200:
+                    return None
+                return response.json()
+            except Exception:
+                return None
+
+        return self._cache.get_or_fetch(key, POOL_CACHE_TTL_SEC, fetch)
 
     def _fetch_price(self, mint, pool):
         """(price_usd, liquidity_usd, token_found, data_available) for one token."""
@@ -498,9 +542,11 @@ class RejectionObserver:
                 "observed": stats.get("processed", 0),
                 "data_unavailable": outcomes.get(OUTCOME_DATA_UNAVAILABLE, 0),
                 "unknown": outcomes.get(OUTCOME_UNKNOWN, 0),
+                "expired": stats.get("expired", 0),
             }
         except Exception:
-            return {"due": 0, "observed": 0, "data_unavailable": 0, "unknown": 0}
+            return {"due": 0, "observed": 0, "data_unavailable": 0,
+                    "unknown": 0, "expired": 0}
 
     def status(self, period=None):
         """Return aggregate observation counts (optionally for a time window)."""

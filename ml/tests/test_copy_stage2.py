@@ -220,6 +220,7 @@ class Stage2QuoteOnlyTests(unittest.TestCase):
             FakeResponse(BAD_JSON),
         )
         adapter = adapter_with(http, clock, cache_ttl_sec=0)
+        adapter.limiter.max_wait_sec = 120.0  # test sprawdza statusy HTTP, nie limit czekania
 
         rate = adapter.quote(SOL, TOKEN, 1_000_000_000)
         self.assertEqual(rate.status, jq.STATUS_RATE_LIMITED)
@@ -278,6 +279,18 @@ class Stage2QuoteOnlyTests(unittest.TestCase):
         self.assertEqual(len(clock.sleeps), 1)
         self.assertGreaterEqual(clock.sleeps[0], 1.9)
         self.assertLessEqual(clock.sleeps[0], 2.1)
+
+    def test_rate_limiter_does_not_sleep_beyond_max_wait(self):
+        clock = Clock()
+        http = FakeHTTP(FakeResponse(order_payload()))
+        adapter = adapter_with(http, clock, cache_ttl_sec=0)
+        adapter.limiter.penalize(clock.now() + 120.0)  # np. reset po 429
+
+        q = adapter.quote(SOL, TOKEN, 1_000_000_000)
+
+        self.assertEqual(q.status, jq.STATUS_RATE_LIMITED)
+        self.assertEqual(clock.sleeps, [])  # brak długiego sleepa
+        self.assertEqual(len(http.calls), 0)
 
     def test_concurrent_same_key_is_coalesced(self):
         started = threading.Event()

@@ -1084,6 +1084,7 @@ class Engine:
             max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
         ) if CopyDecisionEngine is not None else None
         self._copy_quote_client = None
+        self._jup_adapter_lock = threading.Lock()
         self._copy_last_decisions = []
         self._copy_paper = PaperExecutionAdapter(
             detection_latency_sec=COPY_PAPER_DETECTION_LATENCY_SEC,
@@ -1923,15 +1924,23 @@ class Engine:
                      + (f" | PATTERN: dodatkowy slot {open_n + 1}/{MAX_OPEN_PER_ARM + PATTERN_EXTRA_SLOTS}"
                         if open_n >= MAX_OPEN_PER_ARM else ""))
 
+    def _jupiter_adapter(self):
+        """Jedna wspólna instancja JupiterQuoteAdapter (copy + shadow): limit keyless jest na
+        organizację, więc dwa osobne limitery podwajałyby realne tempo zapytań."""
+        if JupiterQuoteAdapter is None:
+            return None
+        with self._jup_adapter_lock:
+            if self._copy_quote_client is None:
+                self._copy_quote_client = JupiterQuoteAdapter()
+            return self._copy_quote_client
+
     def _shadow_entry(self, pos, slip):
         """Fire-and-forget: wycena Jupitera obok wejścia papierowego. Nigdy nie blokuje ani nie rzuca."""
         try:
             if not SHADOW_ENABLED or JupiterQuoteAdapter is None:
                 return
             # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
-            adapter = getattr(self, "_copy_quote_client", None) or getattr(self, "_shadow_adapter", None)
-            if adapter is None:
-                adapter = self._shadow_adapter = JupiterQuoteAdapter()
+            adapter = self._jupiter_adapter()
             threading.Thread(
                 target=shadow.record_entry_quote, name="shadow-entry", daemon=True,
                 args=(adapter, pos.get("position_id"), pos["mint"], pos.get("arm"),
@@ -3263,8 +3272,7 @@ class Engine:
             if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
                 # Stage 3: every proposal goes through the central Engine risk
                 # gate. No signing, order submission or real execution exists.
-                if self._copy_quote_client is None and JupiterQuoteAdapter is not None:
-                    self._copy_quote_client = JupiterQuoteAdapter()
+                self._jupiter_adapter()
                 try:
                     ctx = {
                         "wallet_status": "ACTIVE",
@@ -3334,15 +3342,21 @@ def _start_rejection_observer():
     observer = RejectionObserver()
 
     def loop():
+        last_stats_log = time.monotonic()
         while True:
             try:
+                if time.monotonic() - last_stats_log >= 300:
+                    last_stats_log = time.monotonic()
+                    log.info("obserwator dane: cache=%s pauzy_429=%s",
+                             observer._cache.stats, observer._backoff.stats)
                 stats = observer.run_due(limit=5)
                 if stats.get("due"):
                     log.info(
                         "obserwacja odrzuceń: należne=%s obserwowane=%s "
-                        "brak_danych=%s nieznane=%s",
+                        "brak_danych=%s nieznane=%s wygasłe=%s",
                         stats["due"], stats["observed"],
                         stats["data_unavailable"], stats["unknown"],
+                        stats.get("expired", 0),
                     )
             except Exception as e:
                 log.debug(f"rejection observer: {e}")
