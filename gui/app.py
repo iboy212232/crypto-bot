@@ -1419,6 +1419,61 @@ def _position_detail_payload(position_id=None, **kwargs):
     }
 
 
+def _stats_payload(mode="paper", day=None):
+    """Raport dzienny z historii transakcji: lista dni + szczegóły jednego dnia (czas lokalny serwera)."""
+    rows = read_live_rows() if mode == "live" else read_paper_rows()[0]
+    days, by_day = {}, {}
+    for r in rows:
+        try:
+            ts, pnl = float(r.get("ts")), float(r.get("pnl_usd") or 0)
+            pct = float(r.get("pnl_pct") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not r.get("arm"):
+            continue
+        d = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+        by_day.setdefault(d, []).append((ts, pnl, pct, r))
+    for d, t in by_day.items():
+        days[d] = {"day": d, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
+                   "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1)}
+    out = {"mode": mode, "days": [days[d] for d in sorted(days)], "detail": None}
+    day = day if day in by_day else (max(by_day) if by_day else None)
+    if not day:
+        return out
+    t = sorted(by_day[day], key=lambda x: x[0])
+    cum, curve, hours, arms, reasons = 0.0, [], [0.0] * 24, {}, {}
+    for ts, pnl, pct, r in t:
+        cum += pnl
+        curve.append({"ts": ts, "cum": round(cum, 2)})
+        hours[datetime.fromtimestamp(ts).hour] += pnl
+        a = arms.setdefault(r["arm"], {"arm": r["arm"], "trades": 0, "pnl": 0.0, "wins": 0})
+        a["trades"] += 1; a["pnl"] += pnl; a["wins"] += pct > 0
+        k = r.get("reason") or "?"
+        q = reasons.setdefault(k, {"reason": k, "trades": 0, "pnl": 0.0})
+        q["trades"] += 1; q["pnl"] += pnl
+    pnls = [x[1] for x in t]
+    holds = [float(x[3]["hold_min"]) for x in t if x[3].get("hold_min") not in (None, "")]
+    peak, dd = 0.0, 0.0
+    for c in curve:
+        peak = max(peak, c["cum"]); dd = min(dd, c["cum"] - peak)
+    wins = [p for p in pnls if p > 0]; losses = [p for p in pnls if p <= 0]
+    best = max(t, key=lambda x: x[1]); worst = min(t, key=lambda x: x[1])
+    brief = lambda x: {"name": x[3].get("name"), "arm": x[3].get("arm"), "pnl": round(x[1], 2)}
+    out["detail"] = {
+        "day": day, "trades": len(t), "pnl": round(sum(pnls), 2),
+        "win_rate": round(100 * len(wins) / len(t), 1), "wins": len(wins), "losses": len(losses),
+        "avg_win": round(sum(wins) / len(wins), 2) if wins else None,
+        "avg_loss": round(sum(losses) / len(losses), 2) if losses else None,
+        "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
+        "max_drawdown": round(dd, 2), "avg_hold_min": round(sum(holds) / len(holds), 1) if holds else None,
+        "best": brief(best), "worst": brief(worst), "curve": curve,
+        "hours": [round(h, 2) for h in hours],
+        "arms": sorted(({**a, "pnl": round(a["pnl"], 2)} for a in arms.values()), key=lambda a: -a["pnl"]),
+        "reasons": sorted(({**q, "pnl": round(q["pnl"], 2)} for q in reasons.values()), key=lambda q: -q["trades"]),
+    }
+    return out
+
+
 def _trade_history_payload(filters=None, **kwargs):
     if isinstance(filters, dict):
         kwargs = {**filters, **kwargs}
@@ -2285,6 +2340,9 @@ class Handler(BaseHTTPRequestHandler):
             pool = (qs.get("pool") or [None])[0]
             arm = (qs.get("arm") or [None])[0]
             self._json(_position_detail_payload(position_id=pid, pool=pool, arm=arm))
+        elif route == "/api/stats":
+            qs = parse_qs(urlparse(self.path).query)
+            self._json(_stats_payload((qs.get("mode") or ["paper"])[0].lower(), (qs.get("day") or [None])[0]))
         elif route in ("/api/trades", "/api/trade-history", "/api/trade_history"):
             qs = parse_qs(urlparse(self.path).query, keep_blank_values=True)
             try:
