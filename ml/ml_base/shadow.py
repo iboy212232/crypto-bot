@@ -8,6 +8,8 @@
 
 
 import logging
+import os
+from datetime import datetime, timezone
 from threading import Thread
 
 from .predict import latest_candidate, predict_candidate
@@ -64,9 +66,15 @@ def on_paper_decision(decision_id: str, features: dict, db_path=DEFAULT_DB,
     return result
 
 
+def _train_since():
+    """ML_TRAIN_SINCE=YYYY-MM-DD (UTC): ignore older rows, e.g. from before the paper-price fixes."""
+    v = (os.getenv("ML_TRAIN_SINCE") or "").strip()
+    return datetime.strptime(v, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() if v else None
+
+
 def _train_candidate(db_path, output_dir):
     try:
-        report = train(db_path, output_dir)
+        report = train(db_path, output_dir, since_ts=_train_since())
         log.info("shadow ML candidate ready: %s", report)
     except Exception:
         log.exception("shadow ML candidate training failed; trading is unaffected")
