@@ -691,6 +691,8 @@ input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 
     <section style="grid-column:1/-1"><h2>Skumulowany PnL w ciągu dnia (USD)</h2><div class="pad" id="ss_curve"></div></section>
     <section><h2>PnL wg godziny</h2><div class="pad" id="ss_hours"></div></section>
     <section><h2>PnL dzienny (kliknij słupek, aby otworzyć dzień)</h2><div class="pad" id="ss_days"></div></section>
+    <section><h2>PnL miesięczny</h2><div class="pad" id="ss_months"></div></section>
+    <section><h2>PnL tygodniowy</h2><div class="pad" id="ss_weeks"></div></section>
     <section><h2>Strategie</h2><div class="pad" id="ss_arms"></div></section>
     <section><h2>Powody wyjścia</h2><div class="pad" id="ss_reasons"></div></section>
   </div>
@@ -2222,6 +2224,12 @@ function ssRender() {
   const D = SS.data, d = D.detail;
   $('ss_day').innerHTML = D.days.map(x => `<option value="${x.day}">${x.day}</option>`).reverse().join('');
   ssBars($('ss_days'), D.days.slice(-60).map(x => ({label: x.day.slice(5), v: x.pnl, day: x.day, tip: `${x.day}: ${x.pnl} USD, ${x.trades} transakcji, win ${x.win_rate}%`})), i => ssLoad(i.day));
+  const per = (el, arr, unit) => { ssBars($(el + '_b'), arr.slice(-24).map(x => ({label: x.period.slice(unit), v: x.pnl, tip: `${x.period}: ${x.pnl} USD, ${x.trades} transakcji, win ${x.win_rate}%`})));
+    ssTable($(el + '_t'), ['Okres', 'Dni', 'Transakcje', 'Win', 'PnL'], arr.slice().reverse().map(x => [x.period, x.days, x.trades, x.win_rate + '%', ssPnl(x.pnl)])); };
+  for (const [el, arr, u] of [['ss_months', D.months, 2], ['ss_weeks', D.weeks, 5]]) {
+    if (!$(el + '_b')) $(el).innerHTML = '<div id="' + el + '_b"></div><div id="' + el + '_t" style="max-height:220px;overflow:auto;margin-top:8px"></div>';
+    per(el, arr, u);
+  }
   if (!d) { $('ss_kpi').innerHTML = '<span class="dim">Brak zamkniętych transakcji.</span>'; ['curve', 'hours', 'arms', 'reasons'].forEach(k => $('ss_' + k).innerHTML = ''); return; }
   $('ss_day').value = d.day;
   const k = (l, v) => `<div style="background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px"><div class="dim">${l}</div><div style="font-size:16px;font-weight:700">${v}</div></div>`;
