@@ -17,6 +17,7 @@ from ml.ml_base.ledger_schema import default_ledger_path
 # default: wartość bota, gdy ani panel, ani .env jej nie ustawia (musi zgadzać się z dex_bot/
 # ai_advisor; pilnuje tego test). Panel ją tylko pokazuje, nic jej nie zapisuje.
 SCHEMA = {
+    "TRADE_RETENTION_DAYS": dict(type=int, min=0, max=36500, restart=True, default="0"),
     "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True, default="0"),
     "MIN_AGE_MIN": dict(type=float, min=0.5, max=10_080, restart=True, default="10"),
     "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True, default="15000"),
@@ -79,6 +80,8 @@ def validate(key, raw):
         raise SettingsError(f"{key}: musi być liczbą") from None
     if value != value or not spec["min"] <= value <= spec["max"]:
         raise SettingsError(f"{key}: zakres {spec['min']}..{spec['max']}")
+    if spec["type"] is int and (not value.is_integer() or isinstance(raw, bool)):
+        raise SettingsError(f"{key}: wymagana liczba całkowita")
     return f"{value:g}"
 
 

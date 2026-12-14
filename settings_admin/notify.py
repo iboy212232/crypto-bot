@@ -126,10 +126,9 @@ def deliver_due(path=None, now=None):
     try:
         con.row_factory = __import__("sqlite3").Row
         rows = con.execute("SELECT * FROM notifications WHERE status IN ('queued','retrying') "
-                           "AND next_at <= ? ORDER BY id LIMIT 20", (now,)).fetchall()
+                           "AND next_at <= ? AND (? = 0 OR critical = 1) "
+                           "ORDER BY critical DESC, id LIMIT 20", (now, int(quiet))).fetchall()
         for row in rows:
-            if quiet and not row["critical"]:
-                continue                      # czeka do końca ciszy
             attempts = row["attempts"] + 1
             try:
                 resp = _post(cfg, row)

@@ -127,6 +127,7 @@ PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
 # Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
 # Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
 PAPER_NONPUMP_SIZE_MULT = max(0.0, float(os.getenv("PAPER_NONPUMP_SIZE_MULT", "1")))
+PAPER_SINGLE_PER_MINT = os.getenv("PAPER_SINGLE_PER_MINT", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_TAKE_PROFIT_PCT = float(os.getenv("PAPER_TAKE_PROFIT_PCT", "0"))
 if not 0 <= PAPER_TAKE_PROFIT_PCT < float("inf"):
     raise SystemExit("PAPER_TAKE_PROFIT_PCT musi być skończonym procentem >= 0")
@@ -538,6 +539,17 @@ def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False, 
         log.warning("GET %s: nie udalo sie pobrac JSON po %d probach%s" % (label, tries, status_note))
     return None
 
+def _liquidity_metadata(raw):
+    # Distinguish an explicit zero from an absent or malformed provider field.
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return {}
+    if isinstance(raw, bool) or not isfinite(value) or value < 0:
+        return {}
+    return {"liq_reported": True, "liq_received_at": time.time()}
+
+
 def parse_pool(it):
     """Zamienia odpowiedź GeckoTerminal na wspólny słownik puli używany przez bota."""
     a = it.get("attributes") or {}
@@ -552,6 +564,7 @@ def parse_pool(it):
     return dict(pool=a.get("address"), mint=base.split("_", 1)[-1], name=a.get("name"),
                 price=_to_float(a.get("base_token_price_usd")),
                 liq=_to_float(a.get("reserve_in_usd")), age=age,
+                **_liquidity_metadata(a.get("reserve_in_usd")),
                 pc_m5=_to_float(pc.get("m5")), pc_h1=_to_float(pc.get("h1")),
                 buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
                 buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
@@ -583,7 +596,7 @@ def parse_ds_pair(it):
         mint=base.get("address"),
         name=base.get("name") or base.get("symbol") or quote.get("symbol"),
         price=_to_float(it.get("priceUsd")),
-        liq=_to_float(liq.get("usd")),
+        liq=_to_float(liq.get("usd")), **_liquidity_metadata(liq.get("usd")),
         age=age,
         pc_m5=_to_float(pc.get("m5")),
         pc_h1=_to_float(pc.get("h1")),
@@ -1747,9 +1760,7 @@ class Engine:
                 and p["liq"] < PAPER_MIN_LIQUIDITY_USD):
             self._record_buffered_scan_event(p, "rejected", "PASS", "PAPER_MIN_LIQUIDITY")
             return
-        # Jedna pula dostaje tylko jedną turę wejść. Po otwarciu pierwszego
-        # ramienia kolejne skany jej nie dokładają; w tej samej turze może
-        # otworzyć się kilka pasujących ramion (np. oba momentum).
+        # W trybie porównawczym ramiona mogą dzielić pierwszą turę wejść.
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         allowed_arms = self._adaptive_allowed_arms() - PAPER_DISABLED_ARMS
@@ -1766,6 +1777,11 @@ class Engine:
                         or not self._matches_pattern(p, self._pattern_keys(), (arm,))):
                     continue
             if not entry_signal(c, p):
+                continue
+            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
+            if (PAPER_SINGLE_PER_MINT and not live_decision and
+                    any(not v.get("real") and v.get("mint") == p["mint"] for v in self.pos.values())):
+                self._record_buffered_scan_event(p, "rejected", "PASS", "PAPER_MINT_OPEN", arm)
                 continue
             if memory:
                 mem_ok, mem_why = memory.check(arm, p["liq"], p["age"], p["pc_m5"])
@@ -1794,6 +1810,8 @@ class Engine:
             # risk_mult: starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT
 
             alloc_mult = self._adaptive_allocation_for_arm(arm)
+            base_usd = TRADE_USD * risk_mult * alloc_mult * cohort_mult
+            ml = None
             if ML_LEARNER_SHADOW:  # shadow: tylko log; active: mnożnik rozmiaru w PAPER (20% wejść = grupa kontrolna)
                 try:
                     from ml.ml_base.strategy_learner import decide
@@ -1813,7 +1831,6 @@ class Engine:
             usd_before_limit = TRADE_USD * risk_mult * alloc_mult * cohort_mult
             # For TRADE_USD=1000, risk_mult=1.75, alloc_mult=1.0: usd_before_limit = 1750
 
-            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
             max_pos = TRADE_USD * MAX_RISK_MULT
             if not live_decision and MAX_POSITION_USD > 0:
                 max_pos = MAX_POSITION_USD
@@ -1924,6 +1941,10 @@ class Engine:
             if live_decision:
                 self._live_entry(key, p, position)
                 continue
+            if ml and ml.get("shadow_id"):
+                hypothetical = min(base_usd * ml["proposed"], max_pos, cash, max_acceptable_usd)
+                position["shadow_id"] = ml["shadow_id"]
+                position["proposed_usd"] = hypothetical if hypothetical >= MIN_ENTRY_USD else 0.0
             if LIVE_MODE == "quote" and PAPER_TAKE_PROFIT_PCT > 0:
                 position["paper_tp"] = PAPER_TAKE_PROFIT_PCT / 100
             self.pos[key] = position
@@ -2183,10 +2204,12 @@ class Engine:
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
-            if ML_LEARNER_SHADOW:
+            if ML_LEARNER_SHADOW and pos.get("shadow_id"):
                 try:
                     from ml.ml_base.strategy_learner import attach_decision
-                    attach_decision(pos["mint"], pos["arm"], pos["decision_id"])
+                    attach_decision(pos["mint"], pos["arm"], pos["decision_id"],
+                                    shadow_id=pos["shadow_id"], actual_usd=pos["usd"],
+                                    proposed_usd=pos["proposed_usd"])
                 except Exception as e:
                     log.debug(f"[ML] attach_decision skipped: {e}")
             if TOKEN_INTEL_LOG:
@@ -2266,11 +2289,15 @@ class Engine:
         price = (p or {}).get("price") or 0
         if not isfinite(price) or price <= 0:
             pos["awaiting_price"] = True
+            pos["wait_reason"] = "missing_price"
             return
-        pos.pop("awaiting_price", None)
         if price > pos["ref"] * MAX_EXIT_JUMP:   # shortcut: pomijamy tick, pozycja czeka na rozsądną cenę
+            pos["awaiting_price"] = True
+            pos["wait_reason"] = "price_jump"
             log.warning(f"[PAPER] odrzucony tick {pos['name']}: {price:.3g} > {MAX_EXIT_JUMP}x wejścia")
             return
+        pos.pop("awaiting_price", None)
+        pos.pop("wait_reason", None)
         pos["last_price"] = price
         # Własny ślad cen na wykres panelu, gdy GeckoTerminal zwraca 429.
         trail = pos.setdefault("trail", [])
@@ -2319,9 +2346,19 @@ class Engine:
                 self._save()
                 return
             price = p["price"]
-            liq = p.get("liq") or pos.get("liq0") or 1
+            observed_liq = p.get("liq") or 0
+            initial_liq = pos.get("liq0") or 0
+            if isfinite(observed_liq) and observed_liq > 0:
+                liq, liq_source = observed_liq, "exit"
+            elif observed_liq == 0 and p.get("liq_reported"):
+                liq, liq_source = 1, "reported_zero"
+            elif isfinite(initial_liq) and initial_liq > 0:
+                liq, liq_source = initial_liq, "entry"
+            else:
+                liq, liq_source = 1, "floor"
             # cap: a bad price tick must not push exit price below 0 (loss > stake)
-            slip = min(BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1), 0.99)
+            raw_slip = BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1)
+            slip = min(raw_slip, 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
             sl_price = (pos.get("ref") or 0) * (1 - ARMS[pos["arm"]]["sl"])
@@ -2373,26 +2410,29 @@ class Engine:
                     try:
                         exit_price = (p or {}).get("price")
                         exit_liq = (p or {}).get("liq")
-                        modeled_slippage_pct = None
-                        if exit_price and exit_price > 0:
-                            liq = exit_liq or pos.get("liq0") or 1
-                            modeled_slippage_pct = (
-                                BASE_SLIP + 2 * pos["qty"] * exit_price / max(liq, 1)
-                            ) * 100
                         record_exit_audit(pos["decision_id"], {
                             "exit_reason": reason,
                             "hold_min": round(held, 1),
                             "net_return_pct": pct,
                             "observed_exit_price": exit_price,
                             "observed_liquidity_usd": exit_liq,
-                            "modeled_slippage_pct": modeled_slippage_pct,
+                            "modeled_slippage_pct": slip * 100,
+                            "raw_slippage_pct": raw_slip * 100,
+                            "rug_penalty_pct": RUG_PENALTY * 100 if reason == "liq-collapse" else 0,
+                            "liquidity_source": liq_source,
+                            "liquidity_used_usd": max(liq, 1),
+                            "liquidity_age_sec": (max(0, held * 60) if liq_source == "entry" else
+                                                  max(0, self.now() - p["liq_received_at"])
+                                                  if p.get("liq_received_at") else None),
+                            "exit_delay_sec": max(0, (held - ARMS[pos["arm"]]["max_min"]) * 60),
                         })
                     except Exception as e:
                         log.warning(f"paper exit autopsy not recorded for {pos.get('name')}: {e}")
                 if ML_LEARNER_SHADOW:
                     try:
                         from ml.ml_base.strategy_learner import label_shadow
-                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"], row["pnl_pct"])
+                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"], row["pnl_pct"],
+                                     decision_id=pos["decision_id"])
                     except Exception as e:
                         log.debug(f"learner shadow label skipped: {e}")
                 try:
@@ -2439,26 +2479,29 @@ class Engine:
         except (TypeError, ValueError):
             amount_sol = 0.0
             reasons.append("INVALID_AMOUNT")
-        if amount_sol <= 0:
+        if not isfinite(amount_sol) or amount_sol <= 0:
             reasons.append("INVALID_AMOUNT")
-        # Copy sizing is SOL-denominated; central USD position cap is enforced
-        # via the same TRADE_SOL * MAX_RISK_MULT ceiling used by the Engine.
-        if amount_sol > TRADE_SOL * MAX_RISK_MULT:
-            reasons.append("MAX_ORDER_SIZE")
-        open_real = self._live_open_count()
-        if open_real >= COPY_MAX_OPEN_POSITIONS:
-            reasons.append("MAX_OPEN_COPY_POSITIONS")
-        exposure_sol = sum(
-            float(v.get("sol_in", v.get("sol_target", 0.0)) or 0.0)
-            for v in list(self.pos.values()) if v.get("real")
-        )
-        if exposure_sol + amount_sol > COPY_MAX_TOTAL_EXPOSURE_SOL:
-            reasons.append("MAX_TOTAL_COPY_EXPOSURE")
-        mint = p.get("token") or p.get("output_mint")
-        if mint and any(v.get("real") and v.get("mint") == mint
-                        for v in list(self.pos.values())):
-            if p.get("fraction") is None:  # new entry into an existing token
-                reasons.append("EXISTING_TOKEN_POSITION")
+        selling = p.get("input_mint") == p.get("token") and p.get("output_mint") == SOL_MINT
+        if not selling and (p.get("input_mint") != SOL_MINT or p.get("output_mint") != p.get("token")):
+            reasons.append("MINT_MISMATCH")
+        open_paper, exposure_sol = 0, 0.0
+        if not selling:
+            if amount_sol > TRADE_SOL * MAX_RISK_MULT:
+                reasons.append("MAX_ORDER_SIZE")
+            try:
+                positions = self._copy_paper_positions.positions(sizing_only=True)
+                open_paper = len(positions)
+                exposure_sol = sum(int(v["qty_raw"]) * float(v["avg_entry_sol"]) for v in positions)
+                if not isfinite(exposure_sol) or exposure_sol < 0:
+                    raise ValueError("invalid exposure")
+                if any(v["mint"] == p["token"] for v in positions):
+                    reasons.append("EXISTING_TOKEN_POSITION")
+            except Exception:
+                reasons.append("PAPER_EXPOSURE_UNAVAILABLE")
+            if open_paper >= COPY_MAX_OPEN_POSITIONS:
+                reasons.append("MAX_OPEN_COPY_POSITIONS")
+            if exposure_sol + amount_sol > COPY_MAX_TOTAL_EXPOSURE_SOL + 1e-12:
+                reasons.append("MAX_TOTAL_COPY_EXPOSURE")
         try:
             impact = float(p.get("price_impact_pct") or 0.0)
         except (TypeError, ValueError):
@@ -2471,25 +2514,18 @@ class Engine:
             age_ms = float("inf")
         if age_ms > COPY_MAX_QUOTE_AGE_SEC * 1000:
             reasons.append("MAX_QUOTE_AGE")
-        if p.get("input_mint") not in (SOL_MINT, p.get("token")) \
-                or p.get("output_mint") not in (SOL_MINT, p.get("token")):
-            reasons.append("MINT_MISMATCH")
-        if p.get("fraction") is None and self.executor is not None:
-            try:
-                if not self._sol_ok(amount_sol + COPY_MIN_SOL_RESERVE):
-                    reasons.append("MIN_SOL_RESERVE")
-            except Exception:
-                reasons.append("MIN_SOL_RESERVE")
         return {
             "approved": not reasons,
             "reason_codes": sorted(set(reasons)),
             "mode": mode, "scope": "copy",
             "limits": {
                 "amount_sol": amount_sol,
-                "open_real": open_real,
+                "open_paper": open_paper,
                 "max_open": COPY_MAX_OPEN_POSITIONS,
                 "exposure_sol": exposure_sol,
                 "max_exposure_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                "reserve_sol": COPY_MIN_SOL_RESERVE,
+                "initial_cash_sol": COPY_MAX_TOTAL_EXPOSURE_SOL + COPY_MIN_SOL_RESERVE,
                 "max_price_impact_pct": COPY_MAX_PRICE_IMPACT_PCT,
                 "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
             },
@@ -3296,26 +3332,21 @@ class Engine:
                         "slippage_bps": None,
                         "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
                     }
-                    # SELL sizing must be based on the actual Paper position.
-                    positions = {}
-                    if self._copy_paper_positions is not None:
-                        try:
-                            positions = {
-                                p["mint"]: p for p in
-                                self._copy_paper_positions.positions(address=addr)
-                            }
-                        except Exception:
-                            positions = {}
-                    decisions = self._copy_decider.decide_signals(
-                        signals, context=ctx, positions=positions,
-                        quote_client=self._copy_quote_client)
-                    self._copy_last_decisions = decisions
-                    # Stage 4: PAPER only. The adapter has no signer/send path.
-                    if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
-                        self._copy_last_fills = self._copy_paper.execute_decisions(
-                            decisions, context=ctx)
+                    self._process_copy_batch(addr, signals, ctx)
                 except Exception as e:
                     log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+
+    def _process_copy_batch(self, addr, signals, ctx):
+        # Apply each simulated fill before sizing or authorizing the next one.
+        self._copy_last_decisions, self._copy_last_fills = [], []
+        for signal in signals:
+            positions = {r["mint"]: r for r in
+                         self._copy_paper_positions.positions(address=addr, sizing_only=True)}
+            decisions = self._copy_decider.decide_signals(
+                [signal], context=ctx, positions=positions, quote_client=self._copy_quote_client)
+            self._copy_last_decisions.extend(decisions)
+            if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
+                self._copy_last_fills.extend(self._copy_paper.execute_decisions(decisions, context=ctx))
 
     # --- raport
     def report(self):

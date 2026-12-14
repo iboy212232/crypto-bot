@@ -29,7 +29,7 @@ from .copy_trading import (
 )
 
 
-PAPER_SCHEMA_VERSION = 1
+PAPER_SCHEMA_VERSION = 2
 PAPER_FILL_TABLE = "copy_paper_fills"
 PAPER_POSITIONS_TABLE = "copy_paper_positions"
 PAPER_LEDGER_TABLE = "copy_paper_ledger"
@@ -346,6 +346,29 @@ class PaperExecutionAdapter:
                 return PaperFill(**out)
             _begin_write(con)
             if is_buy:
+                # The decision may have waited while another writer committed.
+                limits = (d.get("risk_result") or {}).get("limits") or {}
+                if "max_open" in limits and "max_exposure_sol" in limits:
+                    if getattr(con, "backend", "") == "postgres":
+                        con.execute(f"LOCK TABLE {PAPER_POSITIONS_TABLE} IN SHARE ROW EXCLUSIVE MODE")
+                    if "initial_cash_sol" in limits:
+                        # v1 BUY cash flow did not include its explicit fee.
+                        flow = con.execute(
+                            f"SELECT COALESCE(SUM(sol_delta - CASE WHEN action='BUY' AND schema_version=1 "
+                            f"THEN fee_sol ELSE 0 END),0) AS net FROM {PAPER_LEDGER_TABLE}"
+                        ).fetchone()["net"]
+                        available = float(limits["initial_cash_sol"]) + float(flow) - float(limits["reserve_sol"])
+                        if not quote_in / LAMPORTS_PER_SOL + fee_sol <= available + 1e-12:
+                            con.rollback()
+                            return PaperFill(status="NO_FILL", reason_codes=["MIN_SOL_RESERVE"], **base)
+                    rows = con.execute(
+                        f"SELECT mint,qty_raw,avg_entry_sol FROM {PAPER_POSITIONS_TABLE} "
+                        "WHERE qty_raw != '0'").fetchall()
+                    cost = sum(int(r["qty_raw"]) * float(r["avg_entry_sol"]) for r in rows)
+                    if (len(rows) >= int(limits["max_open"]) or any(r["mint"] == mint for r in rows)
+                            or not 0 <= cost + quote_in / LAMPORTS_PER_SOL <= float(limits["max_exposure_sol"]) + 1e-12):
+                        con.rollback()
+                        return PaperFill(status="NO_FILL", reason_codes=["PAPER_LIMIT_CHANGED"], **base)
                 eff_qty = max(0, int(quote_out * (1.0 - haircut_frac)))
                 if eff_qty <= 0:
                     con.rollback()
@@ -353,12 +376,12 @@ class PaperExecutionAdapter:
                 sol_in = quote_in / LAMPORTS_PER_SOL
                 slippage_cost_sol = sol_in * haircut_frac
                 gross_pnl_sol = 0.0
-                realized = -fee_sol - slippage_cost_sol
+                realized = -fee_sol  # haircut already reduced eff_qty and raised cost per token
                 fee_usd = None
                 _upsert_position(con, d.get("address"), mint, eff_qty,
                                  sol_in / eff_qty,
                                  realized, fee_sol, POSITION_OPEN, ts)
-                sol_delta = -sol_in
+                sol_delta = -sol_in - fee_sol
             else:
                 pos = _load_position(con, d.get("address"), mint)
                 if pos is None or int(pos.get("qty_raw") or 0) <= 0:
@@ -474,7 +497,7 @@ class PaperPositionManager:
     def __init__(self, db_path=DEFAULT_DB) -> None:
         self.db_path = db_path
 
-    def positions(self, address=None, include_closed=False) -> list[dict]:
+    def positions(self, address=None, include_closed=False, *, sizing_only=False) -> list[dict]:
         con = connect(self.db_path)
         try:
             _ensure_paper_tables(con)
@@ -485,10 +508,22 @@ class PaperPositionManager:
             if not include_closed:
                 clauses.append("qty_raw != '0'")
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            columns = "mint,qty_raw,avg_entry_sol" if sizing_only else "*"
             rows = con.execute(
-                f"SELECT * FROM {PAPER_POSITIONS_TABLE}{where} "
+                f"SELECT {columns} FROM {PAPER_POSITIONS_TABLE}{where} "
                 "ORDER BY updated_at DESC", tuple(params)).fetchall()
-            return [dict(r) for r in rows]
+            if sizing_only:
+                return [dict(r) for r in rows]
+            adjustments = {(r["address"], r["mint"]): r["adjustment"] for r in con.execute(
+                f"SELECT address,mint,SUM(-fee_sol-realized_pnl_sol) AS adjustment "
+                f"FROM {PAPER_LEDGER_TABLE} WHERE schema_version=1 AND action='BUY' "
+                "GROUP BY address,mint")}
+            positions = [dict(r) for r in rows]
+            for pos in positions:
+                adj = adjustments.get((pos["address"], pos["mint"]), 0)
+                pos["legacy_adjustment_sol"] = adj
+                pos["realized_pnl_sol"] += adj
+            return positions
         finally:
             con.close()
 
@@ -524,21 +559,24 @@ class PaperPositionManager:
         con = connect(self.db_path)
         try:
             _ensure_paper_tables(con)
-            rows = con.execute(
-                f"SELECT * FROM {PAPER_LEDGER_TABLE}").fetchall()
-            realized = sum(float(r[0] or 0) for r in con.execute(
-                f"SELECT realized_pnl_sol FROM {PAPER_LEDGER_TABLE}"))
-            fees = sum(float(r[0] or 0) for r in con.execute(
-                f"SELECT fee_sol FROM {PAPER_LEDGER_TABLE}"))
+            # Legacy BUY rows expensed the haircut twice. Preserve the journal
+            # and expose the difference explicitly when reading older fills.
+            totals = con.execute(
+                f"""SELECT COUNT(*) AS n, COALESCE(SUM(realized_pnl_sol),0) AS recorded,
+                    COALESCE(SUM(fee_sol),0) AS fees,
+                    COALESCE(SUM(CASE WHEN action='BUY' AND schema_version=1
+                        THEN -fee_sol-realized_pnl_sol ELSE 0 END),0) AS adjustment
+                    FROM {PAPER_LEDGER_TABLE}""").fetchone()
             open_n = con.execute(
-                f"SELECT COUNT(*) FROM {PAPER_POSITIONS_TABLE} "
-                "WHERE qty_raw != '0'").fetchone()[0]
+                f"SELECT COUNT(*) AS n FROM {PAPER_POSITIONS_TABLE} "
+                "WHERE qty_raw != '0'").fetchone()["n"]
             return {
                 "provenance": FILL_PROVENANCE,
-                "fill_count": len(rows),
+                "fill_count": totals["n"],
+                "legacy_adjustment_sol": totals["adjustment"],
                 "open_positions": int(open_n),
-                "realized_net_pnl_sol": realized,
-                "fees_sol": fees,
+                "realized_net_pnl_sol": totals["recorded"] + totals["adjustment"],
+                "fees_sol": totals["fees"],
             }
         finally:
             con.close()

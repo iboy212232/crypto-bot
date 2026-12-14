@@ -9,8 +9,8 @@ from strategy_data import load_dataset
 
 
 def parse(b):
-    p = dict(x.split(":", 1) for x in b.split("|")[1:])
-    return p["liq"], p["age"], p["m5"]
+    p = dict(x.split(":", 1) for x in (b or "").split("|")[1:] if ":" in x)
+    return tuple(p.get(key) or "brak" for key in ("liq", "age", "m5"))
 
 
 def feats(r):
@@ -73,15 +73,15 @@ def main(d):
     train, test = rows[:cut], rows[cut:]
     sets = {
         "wszystko": lambda r: True,
-        "liq>=10k": lambda r: r["liqb"] != "<10k",
+        "liq>=10k": lambda r: r["liqb"] in ("10-30k", "30-100k", "100k+"),
         "liq>=30k": lambda r: r["liqb"] in ("30-100k", "100k+"),
-        "age>=30m(?)": lambda r: r["ageb"] != "<30m",
+        "age>=30m(?)": lambda r: r["ageb"] not in ("brak", "<30m"),
         "bez buy_flow": lambda r: r["arm"] != "buy_flow",
         "tylko dip_after_pump": lambda r: r["arm"] == "dip_after_pump",
         "mint=...pump": lambda r: r["pump"],
         "mint!=pump": lambda r: not r["pump"],
         "m5 30+": lambda r: r["m5b"] == "30+",
-        "m5 <10": lambda r: r["m5b"] not in ("10-30", "30+"),
+        "m5 <10": lambda r: r["m5b"] not in ("brak", "10-30", "30+"),
     }
     print("kubełki:", sorted({r["liqb"] for r in rows}), sorted({r["ageb"] for r in rows}), sorted({r["m5b"] for r in rows}))
     for title, data in (("CAŁOŚĆ", rows), ("TRAIN 60%", train), ("TEST 40%", test), ("1 ramię/pulę", first_arm_per_pool(rows))):
@@ -92,7 +92,8 @@ def main(d):
     import datetime
     by = defaultdict(list)
     for r in rows:
-        by[(datetime.datetime.utcfromtimestamp(r["entry_ts"]).strftime("%m-%d"), r["liqb"])].append(r)
+        day = datetime.datetime.fromtimestamp(r["entry_ts"], datetime.timezone.utc)
+        by[(day.strftime("%m-%d"), r["liqb"])].append(r)
     for k in sorted(by):
         s = stats(by[k]); print(k, s["n"], round(s["sum"]), round(s["e"], 2))
 

@@ -1078,10 +1078,10 @@ function render(s) {
   $('c_paper').textContent = '$' + nstr(cash, 2);
   $('c_paper').className = 'v ' + (cash <= 0 ? 'neg' : '');
   $('card_wallet').classList.toggle('broke', cash < 1);
-  const result = s.paper.n
-    ? `Dziś ${s.paper.today_pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.today_pnl_usd, 2)}$. ` +
-      `Wynik ${s.paper.pnl_usd >= 0 ? '+' : ''}${nstr(s.paper.pnl_usd, 2)}$ (${pct(s.paper.return_pct)}) z ${s.paper.n} transakcji, ${s.paper.win}% wygranych.`
-    : `Start ${nstr(s.paper.start_usd, 0)}$, jeszcze bez transakcji.`;
+  const total = s.paper.lifetime_pnl_usd ?? s.paper.pnl_usd;
+  const result = `Dziś ${nstr(s.paper.today_pnl_usd, 2)}$. Łącznie ${nstr(total, 2)}$ (${pct(s.paper.return_pct)}). ` +
+    (s.paper.n ? `W historii ${s.paper.n} transakcji, ${s.paper.win}% wygranych.`
+               : 'Brak transakcji w bieżącej historii.');
   const locked = s.paper.open_cost_usd ? ` W otwartych pozycjach: ${nstr(s.paper.open_cost_usd, 2)}$.` : '';
   $('c_paper_s').textContent = result + locked + (cash < 1 ? ' Bot nie otworzy nowych pozycji, dopóki nie wpłacisz pieniędzy.' : '');
   $('c_live').textContent = fmtMoney(s.live_net, 4, true);
@@ -1146,7 +1146,9 @@ function render(s) {
     <td class="num">${price(p.entry)}</td>
     <td class="num">${p.awaiting_price ? '<span class="dim">czeka na cenę</span>' : price(p.last)}</td>
     <td class="num ${cls(p.pnl_pct)}">${pct(p.pnl_pct)}</td>
-    <td class="num">${p.age_min === null ? '—' : p.age_min.toFixed(0) + ' min'}</td>
+    <td class="num">${p.age_min === null ? '—' : p.age_min.toFixed(0) + ' min'}
+      ${p.overdue_sec > 0 ? '<br><span class="neg">po terminie ' + Math.ceil(p.overdue_sec / 60) + ' min</span>' : ''}
+      ${p.wait_reason === 'price_jump' ? '<br>odrzucony skok ceny' : ''}</td>
     <td>${p.real ? '<span class="neg">LIVE</span>' : '<span class="dim">papier</span>'}</td>
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
   pcLiveUpdate(s.positions);
@@ -1455,6 +1457,9 @@ async function adminLoad() {
 
 /* ---- Ustawienia: opis pól (etykiety dla człowieka, jednostki, pomoc, ostrzeżenia) ---- */
 const ST_FIELDS = {
+  TRADE_RETENTION_DAYS: {group: 'st_trade', label: 'Retencja transakcji', unit: 'dni', step: '1',
+    help: '0 wyłącza retencję. Po restarcie starsze transakcje PAPER trafią do archiwum, a starsze wiersze CSV LIVE zostaną usunięte.',
+    warn: v => v > 0 ? 'Przed zmianą wykonaj kopię historii i pliku CSV LIVE.' : ''},
   MIN_AGE_MIN: {group: 'st_trade', label: 'Minimalny wiek tokena', unit: 'min', step: '0.5',
     help: 'Bot nie kupuje tokenów młodszych niż tyle minut. Mniej = więcej wejść i większe ryzyko rug pulla.',
     warn: v => v < 2 ? 'Bardzo młode tokeny to najczęstsze rug pulle.' : ''},

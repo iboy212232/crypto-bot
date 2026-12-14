@@ -720,11 +720,15 @@ def snapshot(include_copy=True):
     for key, p in (state.get("pos") or {}).items():
         entry, last = num(p.get("entry")) or num(p.get("ref")), num(p.get("last_price"))
         awaiting_price = bool(p.get("awaiting_price"))
+        arm = p.get("arm") or key.rsplit("|", 1)[-1]
+        max_min = None if p.get("real") else _arm_params(arm).get("max_min")
+        delay = max(0, now - num(p["t0"]) - max_min * 60) if max_min and p.get("t0") else 0
         pnl = (last / entry - 1) * 100 if entry > 0 and last > 0 and not awaiting_price else None
         positions.append(dict(
             arm=p.get("arm") or key.rsplit("|", 1)[-1],
             name=p.get("name") or "?",
             entry=entry, last=last or None, awaiting_price=awaiting_price,
+            overdue_sec=int(delay), wait_reason=p.get("wait_reason") if awaiting_price else None,
             pnl_pct=round(pnl, 2) if pnl is not None else None,
             age_min=round((now - num(p.get("t0"))) / 60, 1) if p.get("t0") else None,
             real=bool(p.get("real")),
@@ -773,13 +777,14 @@ def snapshot(include_copy=True):
         n=len(paper),
         win=round(100 * sum(1 for x in pnls if x > 0) / len(pnls), 1) if pnls else None,
         pnl_usd=round(total_pnl, 2),
+        lifetime_pnl_usd=round(balance_pnl, 2),
         equity_usd=round(cash, 2),
         cash_usd=round(cash, 2),
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         today_pnl_usd=round(today_pnl, 2),
         # Zwrot od całego wpłaconego kapitału, nie tylko od salda startowego.
-        return_pct=(round(total_pnl / (demo_start + deposited) * 100, 2)
+        return_pct=(round(balance_pnl / (demo_start + deposited) * 100, 2)
                     if demo_start + deposited > 0 else None),
         invalid_rows=len(paper_errors),
         trades=paper,

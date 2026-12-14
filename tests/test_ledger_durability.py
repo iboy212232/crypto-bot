@@ -136,8 +136,13 @@ class WriterLockTests(ProcessCase):
 
     def test_stale_writer_is_fenced_even_if_lock_is_bypassed(self):
         old = self.repo
-        lock_path(self.path).unlink()            # np. ktoś skasował plik blokady
-        new = self.writer()
+        if os.name == "nt":
+            # Windows blokuje usunięcie otwartego pliku. Zasymuluj drugi plik blokady.
+            with patch("ml.ml_base.ledger_lock.lock_path", return_value=lock_path(self.path).with_suffix(".other")):
+                new = self.writer()
+        else:
+            lock_path(self.path).unlink()
+            new = self.writer()
         with self.assertRaises(LedgerWriterLocked):
             old.open_position(position("old"))
         new.open_position(position("new"))
