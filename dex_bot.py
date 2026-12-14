@@ -3354,7 +3354,7 @@ class Engine:
                     self._copy_last_fills = self._copy_paper.execute_decisions(
                         decisions, context=ctx)
             except Exception as e:
-                log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+                log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {type(e).__name__}")
                 return False
         return True
 

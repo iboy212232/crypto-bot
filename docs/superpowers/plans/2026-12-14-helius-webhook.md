@@ -22,6 +22,7 @@
 
 ## Review Focus
 
+- Transakcji, której przetwarzanie się nie udało, Helius nie dostarczy ponownie (200 idzie przy zakolejkowaniu).
 - Ta sama transakcja dostarczona dwa razy: jedna decyzja i jedno papierowe wykonanie (test w Task 2).
 - Śmieci w treści (nie JSON, obiekt zamiast tablicy, brak `meta`): 400 lub pominięcie, wątek żyje (Task 1 i 3).
 - Śledzony portfel tylko wymieniony w cudzej transakcji: zero sygnałów (Task 1).
@@ -191,11 +192,11 @@ Do tego test HTTP w stylu `tests/test_gui_auth.py`: `/api/start` ustawia `desire
 
 1. Merge do `main`, push.
 2. Serwer: otaguj obraz `cryptobot:rollback-<sha>`, zbuduj, `docker compose up -d --no-build webui`. Bez sekretu bot dalej odpytuje. Użytkownik raz klika „Start" (zapisuje, że bot ma działać).
-3. Użytkownik: `HELIUS_WEBHOOK_SECRET` i `HELIUS_WEBHOOK_PORT=8766` w `/app/data/.env`; w `compose.yaml` usługi `webui` port `"127.0.0.1:8766:8766"`; `docker compose up -d --no-build webui`.
+3. Użytkownik: `HELIUS_WEBHOOK_SECRET` i `HELIUS_WEBHOOK_PORT=8766` w `/app/data/.env`; w `docker-compose.yml` (na serwerze `compose.yaml`, edytuje użytkownik) usługi `webui` port `"127.0.0.1:8766:8766"`; `docker compose up -d --no-build webui`.
 4. Funnel: `tailscale funnel --bg --https=8443 http://127.0.0.1:8766`. Sprawdź z zewnątrz: POST bez nagłówka → 401.
 5. Użytkownik w panelu Helius: webhook `raw`, tylko udane transakcje, URL `https://host.example.ts.net:8443/helius`, `authHeader` = sekret, adresy z listy; potem `HELIUS_WEBHOOK_ID` w `.env` i restart bota.
 6. Sprawdź w logu: tryb `webhook`, pierwsze prawdziwe zdarzenie sparsowane (format znamy tylko z dokumentacji), nazwa pola `active` w odpowiedzi API.
 7. Pomiar kosztu włączenia: zatrzymaj bota, spisz licznik kredytów, wyłącz i włącz webhook, porównaj.
 8. Po dobie: licznik kredytów wobec szacunku 170 tys./mies.
 
-Wycofanie: usuń `HELIUS_WEBHOOK_SECRET` i zrestartuj bota (wraca odpytywanie); wyłącz webhook w panelu Helius; `tailscale funnel --https=8443 off`.
+Wycofanie: usuń `HELIUS_WEBHOOK_SECRET` i odtwórz kontener `docker compose up -d --no-build --force-recreate webui` (wraca odpytywanie; restart bota nie wystarcza, bo panel przekazuje botowi własne środowisko; zmiana sekretu tak samo); wyłącz webhook w panelu Helius; `tailscale funnel --https=8443 off`.

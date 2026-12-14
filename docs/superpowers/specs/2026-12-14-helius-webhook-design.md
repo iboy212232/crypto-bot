@@ -1,6 +1,6 @@
 # Sygnały kopiowania z webhooka Helius
 
-Data: 2026-12-14. Status: czeka na akceptację.
+Data: 2026-12-14. Status: zaakceptowany i zaimplementowany, niewdrożony.
 
 ## Po co
 
@@ -63,7 +63,10 @@ tworzy drugiego sygnału (do potwierdzenia testem).
 ### Tryb pracy
 
 Z włączonym webhookiem wątek odpytywania portfeli nie startuje. Usunięcie
-`HELIUS_WEBHOOK_SECRET` i restart przywraca odpytywanie.
+`HELIUS_WEBHOOK_SECRET` i odtworzenie kontenera
+(`docker compose up -d --no-build --force-recreate webui`) przywraca odpytywanie.
+Zmiana sekretu wymaga tego samego. Restart bota nie wystarcza, bo panel przekazuje
+botowi własne środowisko.
 
 Migawki z webhooka są częściowe (tylko konta z transakcji), więc dostają
 `provider = helius_webhook`, a odpytywanie nie może ich brać jako punktu odniesienia.
@@ -98,7 +101,8 @@ Zdarzenia z czasu przestoju przepadają.
 
 1. W `/app/data/.env`: `HELIUS_WEBHOOK_SECRET`, `HELIUS_WEBHOOK_PORT=8766`, po założeniu
    webhooka także `HELIUS_WEBHOOK_ID`.
-2. W `compose.yaml` usługi `webui`: `"127.0.0.1:8766:8766"`.
+2. W `docker-compose.yml` (na serwerze `compose.yaml`, edytuje użytkownik) usługi `webui`:
+   `"127.0.0.1:8766:8766"`.
 3. `tailscale funnel --bg --https=8443 http://127.0.0.1:8766`
 4. W panelu Helius: webhook typu `raw`, tylko udane transakcje, URL
    `https://host.example.ts.net:8443/helius`, `authHeader` = sekret, 16 adresów.
@@ -111,7 +115,9 @@ Zmiana listy portfeli wymaga ręcznej edycji webhooka (100 kredytów).
   planie webhook z 95% błędów przez 24 h zostaje wyłączony; bot włącza go po starcie.
 - **Pętla awarii:** bot padający od razu po starcie będzie ponawiany co 5 min.
 - **Ponawianie:** dokumentacja Helius jest sprzeczna (3 próby albo 24 h). Nie
-  polegamy na nim, bo stare zdarzenia i tak odrzuca limit 60 s.
+  polegamy na nim, bo stare zdarzenia i tak odrzuca limit 60 s. Transakcji, której
+  przetwarzanie się nie udało, Helius nie dostarczy ponownie: 200 idzie już przy
+  zakolejkowaniu.
 - **Publiczny adres:** każdy może wysyłać na niego żądania; bez sekretu dostaje 401.
 - **Koszt rośnie z ruchem portfeli;** warto sprawdzić licznik po pierwszej dobie.
 

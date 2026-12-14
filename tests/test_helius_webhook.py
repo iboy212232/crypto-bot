@@ -51,6 +51,14 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(float(cur["holdings"][0]["ui_amount"]), 3.0)
         self.assertEqual(cur["holdings"][0]["amount"], "3")
 
+    def test_parse_failure_is_logged_by_type_only(self):
+        broken = tx([], [{"owner": W, "mint": "M",
+                          "uiTokenAmount": {"amount": "payload-in-message", "decimals": 0}}])
+        with self.assertLogs("dexbot", "WARNING") as logs:
+            self.assertEqual(hw.snapshots(broken, {W}), [])
+        self.assertIn("ValueError", logs.output[0])
+        self.assertNotIn("payload-in-message", "".join(logs.output))
+
     def test_signature(self):
         self.assertEqual(hw.signature(tx([], [])), "S1")
         for junk in ({}, {"transaction": {"signatures": []}}, "x", None):
@@ -120,6 +128,18 @@ class EngineTests(unittest.TestCase):
         t["transaction"] = {}
         self.engine.copy_webhook_tx(t)
         self.assertTrue(self.engine.copy_webhook_tx(t))
+
+    def test_decision_failure_never_logs_the_rpc_url(self):
+        del self.engine._copy_act
+        self.engine._copy_paper_positions = None
+        decider = self.engine._copy_decider = MagicMock()
+        decider.decide_signals.side_effect = OSError(HELIUS_RPC)
+        with patch.object(self.engine, "_jupiter_adapter"), \
+                patch.object(dex_bot, "COPY_DECISION_ENABLED", True), \
+                self.assertLogs("dexbot", "WARNING") as logs:
+            self.assertFalse(self.engine._copy_act(W, [MagicMock()]))
+        self.assertIn("OSError", logs.output[0])
+        self.assertNotIn(KEY, "".join(logs.output))
 
     def test_failed_decision_is_retried_on_redelivery(self):
         del self.engine._copy_act                        # prawdziwa metoda
@@ -216,7 +236,7 @@ class ReceiverTests(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 3)
 
     def test_trickling_client_is_cut_at_the_deadline(self):
-        with patch.object(hw, "DEADLINE_SEC", 0.3), \
+        with patch.object(hw, "HEADER_DEADLINE_SEC", 0.3), \
                 socket.create_connection(self.server.server_address, timeout=0.1) as sock:
             began, closed = time.monotonic(), False
             while not closed and time.monotonic() - began < 3:
@@ -228,6 +248,27 @@ class ReceiverTests(unittest.TestCase):
                 except OSError:
                     closed = True
         self.assertTrue(closed)
+
+    def slow_post(self, body):
+        """Authorised request whose body arrives byte by byte, 0.2 s apart."""
+        head = f"POST /helius HTTP/1.1\r\nAuthorization: s3cret\r\nContent-Length: {len(body)}\r\n\r\n"
+        with socket.create_connection(self.server.server_address, timeout=5) as sock:
+            sock.sendall(head.encode())
+            try:
+                for byte in body:
+                    time.sleep(0.2)
+                    sock.sendall(bytes([byte]))
+                return sock.recv(100)
+            except OSError:
+                return b""
+
+    def test_authorised_slow_body_survives_the_header_deadline(self):
+        with patch.object(hw, "HEADER_DEADLINE_SEC", 0.3):
+            self.assertIn(b" 200 ", self.slow_post(b"[   ]"))
+
+    def test_authorised_client_is_still_cut_at_the_full_deadline(self):
+        with patch.object(hw, "DEADLINE_SEC", 0.3):
+            self.assertNotIn(b" 200 ", self.slow_post(b"[      ]"))
 
     def test_connections_over_the_cap_are_closed_at_once(self):
         with patch.object(hw, "MAX_CONNECTIONS", 1):
@@ -339,7 +380,9 @@ class EnsureActiveTests(unittest.TestCase):
 
     def test_missing_active_field_changes_nothing(self):
         for body in ({}, {"active": "false"}, {"active": None}, []):
-            result, _, patched = self.run_it(reply(body))
+            with self.assertLogs("dexbot", "WARNING") as logs:
+                result, _, patched = self.run_it(reply(body))
+            self.assertIn("unknown", logs.output[0])
             self.assertEqual(result, "unknown", body)
             patched.assert_not_called()
 
@@ -354,6 +397,15 @@ class EnsureActiveTests(unittest.TestCase):
             self.assertEqual(result, "error")
             self.assertIn(expected, "".join(logs.output))
             self.assertNotIn(KEY, "".join(logs.output))
+
+    def test_non_json_200_is_an_error_without_the_key(self):
+        response = requests.Response()
+        response.status_code, response._content = 200, f"<html>{KEY}</html>".encode()
+        with self.assertLogs("dexbot", "WARNING") as logs:
+            result, _, patched = self.run_it(response)
+        self.assertEqual(result, "error")
+        patched.assert_not_called()
+        self.assertNotIn(KEY, "".join(logs.output))
 
     def test_suspicious_id_makes_no_request(self):
         for hook in ("", "../x", "a/b", "a?b=1", "a#b", "abc\n", "a%2F"):

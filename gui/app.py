@@ -1886,6 +1886,13 @@ class Bot:
 
     def _reset_backoff(self):
         self._attempts, self._retry_at, self._up_since = 0, None, None
+        self._notified = False
+
+    def claim_notification(self):
+        """True tylko dla pierwszego wznowienia w serii odstępów."""
+        with self.lock:
+            first, self._notified = not self._notified, True
+            return first
 
     def _desired_file(self):
         return os.path.join(os.path.dirname(path(STATE_FILE)), "bot_desired.json")
@@ -1931,7 +1938,7 @@ class Bot:
                 if self._up_since is None:
                     self._up_since = now
                 elif now - self._up_since >= STABLE_AFTER:
-                    self._attempts = 0
+                    self._attempts, self._notified = 0, False
                 return False
             self._up_since = None
             if external_pids():
@@ -1997,7 +2004,7 @@ BOT = Bot()
 def _supervise_loop(stop, interval=5.0):
     while not stop.wait(interval):
         try:
-            if BOT.supervise(time.monotonic()):
+            if BOT.supervise(time.monotonic()) and BOT.claim_notification():
                 from settings_admin import notify
                 notify.emit("bot_restarted", str(time.time()), "CryptoBot: bot wznowiony",
                             "Panel uruchomił bota ponownie.")
@@ -2781,7 +2788,7 @@ def main():
         srv = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as e:
         raise SystemExit(f"Nie mogę otworzyć http://{HOST}:{PORT}: {e}\n"
-                         f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8766 python gui.py")
+                         f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8767 python gui.py")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C kończy panel i bota z panelu)")
     stop_supervisor = threading.Event()

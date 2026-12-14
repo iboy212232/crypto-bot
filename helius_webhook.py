@@ -20,7 +20,9 @@ log = logging.getLogger("dexbot")
 MAX_BODY = 5 * 1024 * 1024
 QUEUE_SIZE = 1000
 MAX_CONNECTIONS = 64  # each costs a handler and a timer thread
-DEADLINE_SEC = 30.0  # whole connection; the socket timeout alone lets a byte-by-byte client stay forever
+# The socket timeout alone lets a byte-by-byte client stay forever.
+HEADER_DEADLINE_SEC = 3.0  # until authorised, so strangers cannot hold the slots
+DEADLINE_SEC = 30.0  # authorised request
 
 
 def api_key(rpc_url: str) -> str | None:
@@ -50,6 +52,7 @@ def ensure_active(webhook_id: str, key: str) -> str:
             if active is True:
                 return "active"
             if active is not False:
+                log.warning("webhook: stan unknown, brak pola active w odpowiedzi")
                 return "unknown"
             response = requests.patch(url, json={"active": True}, **options)
             if response.status_code == 200:
@@ -73,7 +76,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self._deadline = threading.Timer(DEADLINE_SEC, self._cut)
+        self._start_deadline(HEADER_DEADLINE_SEC)
+
+    def _start_deadline(self, seconds):
+        self._deadline = threading.Timer(seconds, self._cut)
         self._deadline.daemon = True
         self._deadline.start()
 
@@ -100,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
         sent = self.headers.get("Authorization", "").encode("latin-1")
         if not hmac.compare_digest(sent, self.server.secret):
             return 401
+        self._deadline.cancel()
+        self._start_deadline(DEADLINE_SEC)
         if self.path != "/helius":
             return 404
         length = self.headers.get("Content-Length")
@@ -174,6 +182,8 @@ def serve(port: int, secret: str, handle: Callable[[dict], None], host: str = "0
 
 
 def _holdings(balances: list, owner: str) -> list[dict]:
+    # Only accounts present in the transaction are seen: a partial sell from a
+    # holding spread over several accounts can look like a close.
     totals = {}  # mint -> [raw amount, ui amount, decimals]
     for row in balances:
         if row.get("owner") != owner:
@@ -206,5 +216,6 @@ def snapshots(tx: dict, watched: set[str]) -> list[tuple[dict, dict]]:
                           {**base, "holdings": after, "latest_signature": signature(tx),
                            "latest_slot": tx.get("slot"), "block_time": block_time}))
         return pairs
-    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
+    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError) as e:  # never the payload
+        log.warning(f"webhook: nie można sparsować transakcji: {type(e).__name__}")
         return []

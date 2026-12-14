@@ -158,6 +158,27 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(emit.call_args.args[0], "bot_restarted")
         self.assertEqual(notify.EVENTS["bot_restarted"], (4, False))
 
+    def test_crash_loop_notifies_once_per_backoff_series(self):
+        times = [0, 10,        # pierwszy restart serii
+                 11, 41,       # kolejny w tej samej serii
+                 50, 700,      # stabilne działanie zeruje serię
+                 701, 711]
+        stop = Mock()
+        stop.wait.side_effect = [False] * len(times) + [True]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(gui_app, "STATE_FILE", os.path.join(tmp, "dex_state.json")), \
+                patch.object(gui_app, "external_pids", return_value=[]):
+            bot = gui_app.Bot()
+            bot.start = Mock(return_value=(True, "ok"))
+            bot.running = Mock(side_effect=[False] * 4 + [True] * 2 + [False] * 2)
+            bot.set_desired(True)
+            with patch.object(gui_app, "BOT", bot), patch.object(gui_app, "time") as clock, \
+                    patch.object(notify, "emit") as emit:
+                clock.monotonic.side_effect = times
+                gui_app._supervise_loop(stop)
+        self.assertEqual(bot.start.call_count, 3)
+        self.assertEqual(emit.call_count, 2)
+
     def test_main_stops_the_supervisor_before_the_bot(self):
         threads = lambda: [t for t in threading.enumerate() if t.name == "bot-supervisor"]
         with patch.dict("os.environ", {"GUI_AUTOSTART": "1"}), \
