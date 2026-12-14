@@ -7,7 +7,8 @@ Status: do akceptacji. Gałąź: `android-port`.
 Samodzielna apka na telefon: bot w środku, start/stop z apki, praca w tle, bez serwera.
 
 - **Cele:** obecny kod bota i panelu, jeden plik APK (instalacja ręczna), dane o twardym limicie, płynne działanie na ARM.
-- **Poza zakresem v1:** Google Play, iOS, transakcje LIVE, trenowanie ML, Postgres, ntfy, copy trading.
+- **Poza zakresem v1:** Google Play, iOS, transakcje LIVE, Postgres, copy trading (później).
+- **Najpierw:** wersja testowa, żeby zobaczyć, jak to chodzi na telefonie.
 - **Porażka to:** telefon zapchany danymi, system po cichu ubija bota, druga wersja logiki bota do utrzymywania.
 
 ## Podejścia
@@ -42,7 +43,7 @@ Chaquopy opisuje drugi proces jako możliwy, ale niewspierany wprost. Dlatego to
 
 Limit całości danych: **200 MB** (ustawienie w panelu).
 
-1. **Nie zapisywać tego, czego telefon nie używa:** obserwator odrzuceń, zbieranie danych dla ML, śledzenie portfeli, ślady cen.
+1. **Nie zapisywać tego, czego telefon nie używa:** obserwator odrzuceń, śledzenie portfeli, ślady cen. Dane dla ML zostają, z limitem wierszy.
 2. **Retencja:** zamknięte transakcje 30 dni (suma PnL zostaje), zdarzenia skanera 48 h (już tak działa), logi i pliki jsonl rotowane po kilka MB.
 3. **Strażnik limitu:** co godzinę liczy rozmiar; po przekroczeniu usuwa kolejno logi, dane pomocnicze, najstarsze transakcje, potem zwalnia miejsce w SQLite (`VACUUM`). Otwartych pozycji, stanu i śladu LIVE nie rusza.
 
@@ -52,10 +53,43 @@ Baza z serwera (~6 GB) nie trafia na telefon. Apka zaczyna od pustej.
 
 Bot głównie czeka na sieć, więc na telefonie liczą się bateria i pamięć.
 
-- APK bez numpy, pandas i scikit-learn (importy ML w bocie są już leniwe).
 - Profil "telefon" w ustawieniach: rzadsze ceny otwartych pozycji (`POSITION_TICK_SEC` z 2 s na 10 s), wyłączone zadania z punktu 1.
 - Panel: odświeżanie tylko na widocznym ekranie (już jest), `WebView` wstrzymany w tle, rzadsze odświeżanie, poprawki układu na wąskim ekranie.
 - Najpierw pomiar na telefonie (procesor, RAM, bateria z godziny pracy), potem dalsze zmiany. Kodu bota nie przerabiamy "pod ARM" na zapas.
+
+## ML
+
+Zostaje, bez przepisywania. Chaquopy ma gotowe biblioteki dla `arm64`:
+
+| | Na telefonie | Dziś wymagane |
+|---|---|---|
+| Python | 3.10 | 3.12 (Docker) |
+| numpy | 1.23.3 (jest też 1.26.2) | >=1.26 |
+| pandas | 2.1.3 | >=2.1 |
+| scikit-learn | 1.3.2 | >=1.4 |
+| scipy | 1.8.1 (wymaga numpy < 1.25) | zależność sklearn |
+
+Sprawdzone na PC (Python 3.10, te wersje): testy ML 542/542. Testy bota 584 przeszły, 4 nie, i te same 4 nie przechodzą na tym PC z obecnymi bibliotekami. Czy wheele Chaquopy zainstalują się razem, pokaże pierwszy build.
+
+- Lżejsza część (`strategy_learner`) to własna regresja na numpy/pandas; sklearn jest tylko w trenowaniu modeli shadow.
+- Modele z serwera nie przejdą na telefon (inna wersja sklearn); telefon trenuje własne.
+- Trenowanie tylko przy podłączonej ładowarce.
+- Jeśli pomiar pokaże, że sklearn jest za ciężki: trenowanie zostaje na PC lub serwerze, a telefon tylko dostaje wagi. Dopiero wtedy.
+
+## Powiadomienia
+
+Zamiast ntfy systemowe powiadomienia Androida. `settings_admin/notify.py` dostaje drugi sposób wysyłki, zdarzenia i ustawienia zostają te same.
+
+## Czego trzeba do zbudowania
+
+| | Stan na tym PC |
+|---|---|
+| Android Studio z SDK (można na D:, na C: zostało 37 GB) | brak |
+| Android NDK, dla `solders` | brak |
+| Rust | jest (1.99.1), brakuje celu `aarch64-linux-android` i `maturin` |
+| Python 3.10 do budowania | do wskazania (np. z `uv`) |
+| JDK | jest 25; do Gradle bezpieczniej użyć tego z Android Studio |
+| Telefon | Android 8+, 64-bit ARM, instalacja APK z pliku lub przez USB |
 
 ## Bezpieczeństwo
 
@@ -65,9 +99,9 @@ Bot głównie czeka na sieć, więc na telefonie liczą się bateria i pamięć.
 
 ## Kolejność
 
-1. Szkielet: apka z usługą w tle i panelem, sprawdzenie drugiego procesu i wheela `solders`.
+1. Narzędzia i szkielet: apka z usługą w tle i panelem, sprawdzenie drugiego procesu, wheela `solders` i bibliotek ML. Wersja testowa na telefon.
 2. Sterowanie botem z panelu.
-3. Limit danych i profil "telefon".
+3. Limit danych, profil "telefon", powiadomienia, trenowanie ML.
 4. Układ panelu i pomiar na telefonie.
 
 ## Sprawdzenie
