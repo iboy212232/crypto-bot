@@ -107,6 +107,58 @@ Sprawdzone na PC (Python 3.10, te wersje): testy ML 542/542. Testy bota 584 prze
 - Trenowanie tylko przy podłączonej ładowarce.
 - Jeśli pomiar pokaże, że sklearn jest za ciężki: trenowanie zostaje na PC lub serwerze, a telefon tylko dostaje wagi. Dopiero wtedy.
 
+## Eksport i import danych
+
+Po co: przenieść dorobek bota z serwera na telefon (i z powrotem) oraz mieć kopię. Jeden moduł Pythona (`data_transfer.py`) obsługuje apkę i panel web. Ekrany: Eksport, Import, Model (Ustawienia → Dane i model).
+
+### Plik
+
+`cryptobot-export-RRRRMMDD-GGMM.zip`, zapis i wybór przez systemowe okno Androida (bez uprawnień do pamięci).
+
+| W paczce | Zawartość | Przy imporcie |
+|---|---|---|
+| `manifest.json` | `format: "cryptobot-export"`, `version: 1`, data, skąd, liczba wierszy i sha256 każdego pliku | sprawdzany przed wszystkim |
+| `trades.csv` | zamknięte transakcje, kolumny jak w `dex_trades.csv` | dodaje nowe po `trade_id` |
+| `pnl.csv` | wynik po dniach, do arkusza | pomijany, PnL liczy się z transakcji |
+| `memory.jsonl` | zdarzenia pamięci | dodaje nowe po `event_id`, potem `memory.rebuild()` |
+| `intel.jsonl` | wywiad: `token_intel` i migawki łańcuchowe | dodaje nowe |
+| `strategy.json` | inteligencja strategii: reżimy rynku i rekomendacje | dodaje jako historię, niczego nie włącza |
+| `ml/learner.json` | model: tabela mnożników | nowa propozycja, tryb shadow |
+| `ml/report.json` | raporty testów modeli | tylko do wglądu |
+
+### Model, który da się przenieść i działa
+
+Model to tabela mnożników z `ml/ml_base/strategy_learner.py`: dla komórki wejścia (ramię, płynność, wiek, ruch z 5 minut) mnożnik kwoty. Bot już ją czyta (`active_proposal`, `decide`), więc po imporcie działa bez trenowania i bez zależności od wersji bibliotek.
+
+```json
+{
+  "kind": "learner-mults",
+  "version": 1,
+  "cells": ["arm", "liq_b", "age_b", "m5_b"],
+  "n_train": 1208,
+  "gate": {"delta_usd": 18.4, "delta_p05": 2.1, "positive_folds": 0.8, "passed": true},
+  "mults": {
+    "[ramię]|liq:30-100k|age:30-120m|m5:0-10": 1.25,
+    "[ramię]|liq:<10k|age:<30m|m5:30+": 0.25
+  }
+}
+```
+
+- Import przyjmuje mnożniki tylko z zakresu 0,25 do 1,25 i komórki w tym formacie; reszta odrzuca cały plik.
+- Model wchodzi w shadow. Włącza go człowiek na ekranie Model, tylko w trybie papier. Istniejący `guard` wraca do shadow, gdy wyniki są gorsze od grupy kontrolnej.
+- Trenowanie na telefonie: z zaimportowanych transakcji i pamięci (`retrain`). Potrzebuje co najmniej 400 transakcji do nauki i 300 do testu, więc z pustego telefonu nic nie powstanie.
+- Lasy losowe z `train.py` (`candidate_*.joblib`, `classifier_*.joblib`) **nie są przenoszone**: joblib to pickle, więc obcy plik mógłby uruchomić dowolny kod. Nie doradzają botowi w handlu; telefon trenuje własne.
+
+### Bezpieczeństwo importu
+
+Plik z zewnątrz jest niezaufany: tylko nazwy z tabeli (bez ścieżek), limit rozmiaru po rozpakowaniu, sumy z manifestu, żadnego pickle. Eksport nie zawiera `.env`, kluczy, adresu RPC ani ustawień. Import tylko dodaje, najpierw pokazuje podgląd i nie rusza otwartych pozycji ani salda portfela.
+
+Import obowiązuje limit 200 MB i retencja: podgląd pokazuje, ile transakcji starszych niż ustawiona historia zostanie pominiętych.
+
+### Sprawdzenie
+
+Eksport, import do pustego katalogu i drugi eksport dają te same wiersze; ten sam plik dwa razy nic nie dubluje; paczka ze złą sumą, obcą nazwą lub mnożnikiem poza zakresem nie zmienia niczego.
+
 ## Powiadomienia
 
 Zamiast ntfy systemowe powiadomienia Androida. `settings_admin/notify.py` dostaje drugi sposób wysyłki, zdarzenia i ustawienia zostają te same.
@@ -134,6 +186,7 @@ Zamiast ntfy systemowe powiadomienia Androida. `settings_admin/notify.py` dostaj
 2. Ekrany: Start, Transakcje, Log, Ustawienia.
 3. Limit danych, profil "telefon", powiadomienia, trenowanie ML.
 4. Pomiar na telefonie.
+5. Eksport i import danych, ekran Model.
 
 ## Sprawdzenie
 
