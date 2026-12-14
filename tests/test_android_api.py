@@ -10,10 +10,13 @@ from ml.ml_base.trade_repository import SqliteTradeRepository, initialize_ledger
 from tests.ledger_helpers import ROOT, closed, position
 
 
-def state(data_dir):
-    """Osobny proces, jak w apce: gui.app zapamiętuje ścieżki przy imporcie."""
+def call(data_dir, expr="android_api.state(d)"):
+    """Osobny proces, jak w apce: gui.app zapamiętuje ścieżki przy imporcie. Bez sieci."""
+    code = ("import sys, android_api; d = sys.argv[1]; app = android_api._app(d); "
+            "app.fetch_ohlcv = lambda **kw: {'candles': [], 'error': 'offline'}; "
+            f"print({expr})")
     out = subprocess.run(
-        [sys.executable, "-c", "import sys, android_api; print(android_api.state(sys.argv[1]))", data_dir],
+        [sys.executable, "-c", code, data_dir],
         cwd=ROOT, env=dict(os.environ), capture_output=True, text=True, check=True, timeout=60)
     return json.loads(out.stdout.splitlines()[-1])
 
@@ -39,7 +42,7 @@ class AndroidApiTest(unittest.TestCase):
         self.dir = tmp.name
 
     def test_empty_phone(self):
-        s = state(self.dir)
+        s = call(self.dir)
         self.assertEqual((s["trades"], s["positions"], s["today_n"]), ([], [], 0))
 
     def test_position_and_trade_reach_the_screens(self):
@@ -52,10 +55,12 @@ class AndroidApiTest(unittest.TestCase):
         repo.open_position(position("p1", name="BBB", entry_ts=now - 30))
         repo.close_position(closed("p1", exit_ts=now, pnl_usd=2.1))
         repo.close()
-        s = state(self.dir)
+        s = call(self.dir)
         self.assertEqual(s["positions"][0]["name"], "AAA")
         self.assertAlmostEqual(s["positions"][0]["pnl_pct"], 10.0)
         self.assertEqual((s["trades"][0]["name"], s["today_n"], s["today_wins"]), ("BBB", 1, 1))
+        t = call(self.dir, f"android_api.trade(d, {s['trades'][0]['trade_id']!r})")
+        self.assertEqual((t["name"], t["pnl_usd"], t["points"]), ("BBB", 2.1, []))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.PowerManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -46,15 +47,15 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Bg = Color(0xFF0E1116)
-private val CardBg = Color(0xFF171C24)
-private val Line = Color(0xFF262E3A)
-private val Ink = Color(0xFFEEF2F7)
-private val Muted = Color(0xFF9AA6B6)
-private val Accent = Color(0xFF8AB4FF)
-private val AccentBg = Color(0xFF223252)
-private val Plus = Color(0xFF6FD3A8)
-private val Minus = Color(0xFFFFAB70)
+internal val Bg = Color(0xFF0E1116)
+internal val CardBg = Color(0xFF171C24)
+internal val Line = Color(0xFF262E3A)
+internal val Ink = Color(0xFFEEF2F7)
+internal val Muted = Color(0xFF9AA6B6)
+internal val Accent = Color(0xFF8AB4FF)
+internal val AccentBg = Color(0xFF223252)
+internal val Plus = Color(0xFF6FD3A8)
+internal val Minus = Color(0xFFFFAB70)
 
 private enum class Tab(val label: String, val icon: String) {
     START("Start", "M4 11l8-7 8 7v9h-5v-6H9v6H4z"),
@@ -68,6 +69,9 @@ private class Snapshot(val running: Boolean, val data: JSONObject?, val error: S
 @Composable
 fun App(activity: MainActivity) {
     var tab by rememberSaveable { mutableStateOf(Tab.START) }
+    // "pos:<id>" albo "trade:<id>"; null = zakładka
+    var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    BackHandler(detail != null) { detail = null }
     var snap by remember { mutableStateOf(Snapshot(false, null, null, emptyList())) }
     val owner = LocalLifecycleOwner.current
     // odświeżamy tylko, gdy ekran jest widoczny
@@ -99,16 +103,21 @@ fun App(activity: MainActivity) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Column(Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth()) {
-                    Header(if (tab == Tab.START) "CryptoBot" else tab.label)
+                    val d = detail
+                    if (d == null) Header(if (tab == Tab.START) "CryptoBot" else tab.label)
                     snap.error?.let { Note("Nie można odczytać danych: $it", Minus) }
-                    when (tab) {
-                        Tab.START -> StartScreen(activity, snap) { tab = Tab.TRADES }
-                        Tab.TRADES -> TradesScreen(snap.data)
+                    if (d != null) {
+                        val id = d.substringAfter(':')
+                        if (d.startsWith("pos:")) PositionScreen(activity, snap.data, id) { detail = null }
+                        else TradeScreen(activity, id) { detail = null }
+                    } else when (tab) {
+                        Tab.START -> StartScreen(activity, snap, { tab = Tab.TRADES }) { detail = "pos:$it" }
+                        Tab.TRADES -> TradesScreen(snap.data) { detail = "trade:$it" }
                         Tab.LOG -> LogScreen(activity, snap.log)
                         Tab.SETTINGS -> SettingsScreen(activity, snap.data)
                     }
                 }
-                NavBar(tab) { tab = it }
+                NavBar(tab) { tab = it; detail = null }
             }
         }
     }
@@ -151,7 +160,7 @@ private fun NavBar(current: Tab, select: (Tab) -> Unit) {
 }
 
 @Composable
-private fun Panel(onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(CardBg).border(1.dp, Line, shape)
@@ -162,7 +171,7 @@ private fun Panel(onClick: (() -> Unit)? = null, content: @Composable ColumnScop
 }
 
 @Composable
-private fun Pair2(left: String, right: String, rightColor: Color = Muted, bold: Boolean = false) {
+internal fun Pair2(left: String, right: String, rightColor: Color = Muted, bold: Boolean = false) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(left, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
         Text(right, color = rightColor, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
@@ -170,10 +179,10 @@ private fun Pair2(left: String, right: String, rightColor: Color = Muted, bold: 
 }
 
 @Composable
-private fun Note(text: String, color: Color = Muted) = Text(text, color = color, fontSize = 13.sp)
+internal fun Note(text: String, color: Color = Muted) = Text(text, color = color, fontSize = 13.sp)
 
 @Composable
-private fun Screen(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+internal fun Screen(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp), content = content,
@@ -181,7 +190,7 @@ private fun Screen(content: androidx.compose.foundation.lazy.LazyListScope.() ->
 }
 
 @Composable
-private fun Chips(options: List<String>, selected: Int, select: (Int) -> Unit) {
+internal fun Chips(options: List<String>, selected: Int, select: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEachIndexed { i, label ->
             FilterChip(selected = i == selected, onClick = { select(i) }, label = { Text(label) })
@@ -190,7 +199,7 @@ private fun Chips(options: List<String>, selected: Int, select: (Int) -> Unit) {
 }
 
 @Composable
-private fun StartScreen(activity: MainActivity, snap: Snapshot, openTrades: () -> Unit) = Screen {
+private fun StartScreen(activity: MainActivity, snap: Snapshot, openTrades: () -> Unit, openPosition: (String) -> Unit) = Screen {
     val d = snap.data
     val positions = d?.getJSONArray("positions").objects()
     item {
@@ -221,7 +230,7 @@ private fun StartScreen(activity: MainActivity, snap: Snapshot, openTrades: () -
         item { Panel(openTrades) { Pair2("Portfel demo", "%.2f $ ›".format(PL, d.getDouble("equity_usd"))) } }
         if (positions.isNotEmpty()) item { Note("Otwarte pozycje (${positions.size})") }
         items(positions) { p ->
-            Panel {
+            Panel({ openPosition(p.getString("id")) }) {
                 val pnl = if (p.isNull("pnl_pct")) null else p.getDouble("pnl_pct")
                 Pair2(p.getString("name"), pnl?.let { "%+.1f%%".format(PL, it) } ?: "brak ceny", pnl?.let(::tint) ?: Muted, true)
                 if (!p.isNull("age_min")) Note("otwarta ${ago((p.getDouble("age_min") * 60).toLong())} temu")
@@ -239,7 +248,7 @@ private fun StartScreen(activity: MainActivity, snap: Snapshot, openTrades: () -
 }
 
 @Composable
-private fun TradesScreen(d: JSONObject?) {
+private fun TradesScreen(d: JSONObject?, open: (String) -> Unit) {
     var range by rememberSaveable { mutableStateOf(0) }
     val from = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
@@ -256,7 +265,7 @@ private fun TradesScreen(d: JSONObject?) {
         }
         if (trades.isEmpty()) item { Note("Brak zamkniętych transakcji w tym okresie.") }
         items(trades) { t ->
-            Panel {
+            Panel({ open(t.getString("trade_id")) }) {
                 val usd = t.getDouble("pnl_usd")
                 Pair2(t.getString("name"), money(usd), tint(usd), true)
                 Row {
@@ -325,16 +334,16 @@ private fun SettingsScreen(activity: MainActivity, d: JSONObject?) = Screen {
     }
 }
 
-private val PL = Locale("pl", "PL")
-private fun money(v: Double) = (if (v < 0) "−" else "+") + "%.2f $".format(PL, abs(v))
-private fun tint(v: Double) = if (v < 0) Minus else Plus
-private fun ago(seconds: Long) = when {
+internal val PL = Locale("pl", "PL")
+internal fun money(v: Double) = (if (v < 0) "−" else "+") + "%.2f $".format(PL, abs(v))
+internal fun tint(v: Double) = if (v < 0) Minus else Plus
+internal fun ago(seconds: Long) = when {
     seconds < 90 -> "$seconds s"
     seconds < 5400 -> "${seconds / 60} min"
     else -> "${seconds / 3600} godz."
 }
 
-private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+internal fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
 private fun logTail(file: File, bytes: Long = 65536): List<String> {
     if (!file.exists()) return emptyList()
