@@ -47,6 +47,9 @@ DEFAULT_BASE_URL = os.getenv(
 DEFAULT_RPS = float(os.getenv("COPY_JUPITER_RPS", "0.5"))
 DEFAULT_WINDOW_SEC = 60.0
 DEFAULT_MAX_PER_WINDOW = int(os.getenv("COPY_JUPITER_MAX_PER_WINDOW", "30"))
+# Maks. czas oczekiwania na slot limitera (s). Dłuższe czekanie = odrzucenie
+# wyceny (rate_limited), żeby copy_tick mieścił się w budżecie czasu.
+DEFAULT_MAX_WAIT_SEC = float(os.getenv("COPY_JUPITER_MAX_WAIT_SEC", "5"))
 DEFAULT_CACHE_TTL_SEC = float(os.getenv("COPY_JUPITER_CACHE_TTL_SEC", "5"))
 DEFAULT_ENTRY_MAX_AGE_SEC = float(os.getenv("COPY_QUOTE_MAX_AGE_ENTRY_SEC", "10"))
 DEFAULT_EXIT_MAX_AGE_SEC = float(os.getenv("COPY_QUOTE_MAX_AGE_EXIT_SEC", "20"))
@@ -180,7 +183,9 @@ class _RateLimiter:
     """
 
     def __init__(self, rps: float, window_sec: float, max_per_window: int,
-                 now: Callable[[], float], sleep: Callable[[float], None]) -> None:
+                 now: Callable[[], float], sleep: Callable[[float], None],
+                 max_wait_sec: float = DEFAULT_MAX_WAIT_SEC) -> None:
+        self.max_wait_sec = float(max_wait_sec)
         self.rps = float(rps)
         self.window_sec = float(window_sec)
         self.max_per_window = int(max_per_window)
@@ -212,6 +217,9 @@ class _RateLimiter:
                 if wait <= 0:
                     self._calls.append(now)
                     return True, 0.0, None
+                if wait > self.max_wait_sec:
+                    # Nie śpimy (i nie trzymamy locka) dłużej niż budżet - odrzucamy.
+                    return False, wait, R_RATE_LIMITED_LOCAL
                 self._sleep(wait)
                 #_testowy sleep może nie przesuwać zegara - nie loopujemy w nieskończoność
                 if float(self._now()) <= now:

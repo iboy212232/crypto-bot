@@ -5,6 +5,7 @@ enabled automatically and no billing/quota assumptions are hard-coded.
 """
 
 import json
+import logging
 import os
 import threading
 import time
@@ -15,6 +16,9 @@ try:
     import requests
 except ImportError:  # pragma: no cover - requests is a base dependency
     requests = None
+
+
+log = logging.getLogger("dexbot.rpc")
 
 
 def redact_url(url: str) -> str:
@@ -161,8 +165,12 @@ class RpcManager:
                 latency_ms = (time.time() - started) * 1000.0
                 self._mark_success(url, latency_ms)
                 return data
-            except Exception:  # noqa: BLE001 - provider failures must be contained
+            except Exception as e:  # noqa: BLE001 - provider failures must be contained
                 self._mark_failure(url)
+                # tylko typ i status: treść wyjątku requests zawiera URL z kluczem
+                code = getattr(getattr(e, "response", None), "status_code", "")
+                log.warning("%s (%s): %s nieudane po %.1f s: %s %s", h["label"], redact_url(url),
+                            method, time.time() - started, type(e).__name__, code)
                 continue
         # All providers failed.
         return None
