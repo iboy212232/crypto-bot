@@ -1,0 +1,52 @@
+# CryptoBot na Androida: start na nowym komputerze
+
+## 1. Co zainstalować
+
+| | Uwagi |
+|---|---|
+| Git | |
+| Tailscale | Gitea stoi pod adresem Tailscale (`tailscale-ip`), bez tego klon nie przejdzie |
+| Android Studio | w SDK Manager: Android 15 (API 35), Build-Tools, Platform-Tools |
+| Python 3.10 (64-bit) | z python.org; Chaquopy szuka go przez `py -3.10` |
+
+NDK i Rust nie są potrzebne.
+
+## 2. Pobranie kodu
+
+```powershell
+git clone -b android-port http://tailscale-ip:3000/vibecoding/cryptobot.git
+```
+
+## 3. Telefon
+
+Android 8 lub nowszy, 64-bit. Ustawienia → Informacje o telefonie → 7 razy w "Numer kompilacji", potem Opcje programisty → **Debugowanie USB**. Po podpięciu kablem zaakceptuj komunikat na telefonie.
+
+## 4. Build i instalacja
+
+1. Android Studio → Open → folder `android` (nie katalog główny repo).
+2. Poczekaj na synchronizację Gradle (pierwsza pobiera Gradle, biblioteki i Pythona). Propozycję aktualizacji AGP odrzuć.
+3. Wybierz telefon na górnym pasku i naciśnij Run.
+
+`gradlew` i jego `.jar` nie są w repo. Do builda z terminala uruchom raz zadanie `wrapper` w oknie Gradle.
+
+## Stan na 14.12.2026
+
+- **Kod apki nie był jeszcze ani razu zbudowany.** Spodziewaj się błędów przy pierwszej synchronizacji i buildzie.
+- Jest: usługa bota w osobnym procesie, powiadomienie ze Stop, ekran Start ze Start/Stop i logiem.
+- Sprawdzone na PC: `android_entry.run_bot` rusza w trybie paper bez `solders`. 4 testy w `tests/` nie przechodzą na Windows także bez tych zmian.
+- Nie ma: ekranów z makiet, konfiguracji, portfela paper, limitu danych. Bot używa domyślnych ustawień i publicznego RPC.
+
+## Co sprawdzić po pierwszym uruchomieniu
+
+- W logu: linia `ML: numpy ...`, potem `Start dex_bot (QUOTE` i kolejne skany.
+- Stop z apki i z powiadomienia; po zatrzymaniu ekran pokazuje "Bot zatrzymany".
+- Noc ze zgaszonym ekranem (najpierw włącz "Praca w tle bez oszczędzania baterii").
+
+## Dokumenty
+
+- Projekt: `docs/superpowers/specs/2026-12-14-android-port-design.md`
+- Plan etapu 1: `docs/superpowers/plans/2026-12-14-android-port-m1.md` (dalej: zadanie 3, pierwszy build)
+- Makiety: `docs/design/android/`
+
+## Zasady pracy
+
