@@ -58,6 +58,8 @@ Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/st
 Kreator i konfiguracja zapisują przez istniejące `/api/setup` (ta sama walidacja co w panelu web). Kreator otwiera się, dopóki bot nie jest skonfigurowany; można go uruchomić ponownie z Ustawień.
 
 
+**Domyślny portfel demo (tryb papier).** Przy pierwszym uruchomieniu apka zakłada portfel demo (nazwa, saldo startowe, domyślnie 1000 USD) i zapisuje go jako domyślny. Transakcje papierowe idą na niego od razu, bez prawdziwego portfela i klucza; widać go na ekranach Start i Transakcje. Saldo i dopłaty liczy istniejący `paper_wallet.py` (`DEMO_START_USD`); nowe są tylko nazwa i oznaczenie "domyślny". W v1 jest jeden portfel demo.
+
 Mój portfel: historia zbiera się od dodania adresu (migawki co kilka godzin i przy odświeżeniu), liczone do limitu danych. To nowa rzecz w Pythonie, podobnie jak krzywa wartości portfela demo.
 
 Później: skaner, podgląd ML, śledzenie cudzych portfeli, pełna administracja. Cena podejścia: każda nowa funkcja panelu web wymaga osobnego ekranu w apce.
