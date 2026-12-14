@@ -4,6 +4,7 @@ import os
 import time
 
 import android_entry
+import android_wallet
 
 
 def _app(data_dir):
@@ -119,20 +120,93 @@ def check_rpc(data_dir, url):
     return json.dumps({"ok": ok, "message": f"Połączono, odpowiedź w {ms} ms" if ok else why})
 
 
+def portfolio(data_dir):
+    """Portfel demo: saldo, zawartość, operacje i krzywa wartości."""
+    app = _app(data_dir)
+    s = app.snapshot(include_copy=False)
+    paper = s["paper"]
+    positions = _positions(app, s["positions"])
+    me = android_wallet.identity(data_dir)
+    added = android_wallet.deposits(app.paper_wallet.wallet_file(app.path(app.STATE_FILE)))
+    ops, curve = android_wallet.ledger(paper["start_usd"], me["created"], paper["trades"], positions, added)
+    total = paper["cash_usd"] + android_wallet.open_value(positions)
+    app.fx.refresh()
+    rate = app.fx.get_rates()["sol_usd"]
+    held = [{"name": "USD wolne", "qty": None, "usd": paper["cash_usd"]}]
+    held += [{"name": p["name"], "qty": p["usd"] / p["entry"] if p["entry"] else None,
+              "usd": android_wallet.open_value([p]), "open": f"pos:{p['id']}"} for p in positions]
+    return json.dumps({
+        "name": app.config_get("DEMO_WALLET_NAME", "Demo"), "id": me["id"],
+        "total_usd": total, "cash_usd": paper["cash_usd"], "sol": total / rate if rate else None,
+        "holdings": held, "operations": ops[:30], "points": curve + [[s["now"], total]],
+    }, allow_nan=False)
+
+
+def deposit(data_dir, usd, note):
+    app = _app(data_dir)
+    ok, message = app.paper_wallet.add_deposit(
+        app.paper_wallet.wallet_file(app.path(app.STATE_FILE)), usd.replace(",", ".").strip(), note.strip())
+    return json.dumps({"ok": ok, "message": message})
+
+
+def watch_list(data_dir):
+    return json.dumps({"wallets": [
+        {"address": address, "name": w["name"], "usd": w["snaps"][-1][1] if w["snaps"] else None}
+        for address, w in android_wallet.watched(data_dir).items()]})
+
+
+def watch_add(data_dir, address, name):
+    app = _app(data_dir)
+    address = address.strip()
+    # klucz prywatny (87-88 znaków) i fraza seed nie przejdą; niczego z nich nie zapisujemy
+    if not app._valid_solana_address(address):
+        return json.dumps({"ok": False, "message": "To nie jest publiczny adres Solany (32-44 znaki)."})
+    android_wallet.add(data_dir, address, name)
+    return json.dumps({"ok": True, "message": ""})
+
+
+def watch_view(data_dir, address, force):
+    app = _app(data_dir)
+    if address not in android_wallet.watched(data_dir):
+        return json.dumps({"error": "nie ma takiego portfela"})
+    error = None
+    try:
+        entry = android_wallet.refresh(
+            data_dir, app.config_get("SOLANA_RPC", app.SETUP.PUBLIC_RPC), address, force == "1")
+    except Exception as e:
+        # treść wyjątku requests zawiera adres RPC z kluczem, więc jej nie pokazujemy
+        error = str(e) if str(e).startswith("RPC:") else f"Brak odpowiedzi ({type(e).__name__})"
+        entry = android_wallet.watched(data_dir)[address]
+    shown = [h for h in entry["holdings"] if (h["usd"] or 0) >= android_wallet.MIN_SHOWN_USD]
+    rest = [h for h in entry["holdings"] if h not in shown]
+    return json.dumps({
+        "name": entry["name"], "address": address, "error": error,
+        "total_usd": entry["snaps"][-1][1] if entry["snaps"] else None,
+        "holdings": shown, "rest_n": len(rest), "rest_usd": sum(h["usd"] or 0 for h in rest),
+        "points": entry["snaps"],
+    }, allow_nan=False)
+
+
+def watch_remove(data_dir, address):
+    android_wallet.remove(data_dir, address)
+    return json.dumps({"ok": True, "message": ""})
+
+
 def state(data_dir):
     app = _app(data_dir)
     s = app.snapshot(include_copy=False)
     paper = s["paper"]
     midnight = time.mktime(time.localtime(s["now"])[:3] + (0, 0, 0, 0, 0, -1))
     today = [t for t in paper["trades"] if t["ts"] >= midnight]
+    positions = _positions(app, s["positions"])
     return json.dumps({
         "now": s["now"],
         "state_age": s["state_age"],
         "today_usd": paper["today_pnl_usd"],
         "today_n": len(today),
         "today_wins": sum(t["pnl_usd"] > 0 for t in today),
-        "equity_usd": paper["equity_usd"],
-        "positions": _positions(app, s["positions"]),
+        "equity_usd": paper["cash_usd"] + android_wallet.open_value(positions),
+        "positions": positions,
         # shortcut: tylko 300 najnowszych, stronicowanie gdy historia urośnie
         "configured": bool(app.SETUP.read_env(app.ENV_FILE)),
         "wallet_name": app.config_get("DEMO_WALLET_NAME", "Demo"),

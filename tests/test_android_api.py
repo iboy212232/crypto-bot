@@ -51,6 +51,13 @@ class AndroidApiTest(unittest.TestCase):
         s = call(self.dir)
         self.assertEqual((s["trades"], s["positions"], s["today_n"]), ([], [], 0))
 
+    def test_deposit_and_watch_validation(self):
+        r = call(self.dir, "android_api.deposit(d, '12,5', 'test')")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(call(self.dir, "android_api.deposit(d, '-1', '')")["ok"])
+        self.assertFalse(call(self.dir, "android_api.watch_add(d, 'x' * 88, 'klucz')")["ok"])
+        self.assertEqual(call(self.dir, "android_api.watch_list(d)")["wallets"], [])
+
     def test_setup_saves_and_never_returns_secrets(self):
         self.assertFalse(call(self.dir, "android_api.config(d)")["configured"])
         r = call(self.dir, save({"trade_usd": "12,5", "jupiter": "tajny-klucz"}))

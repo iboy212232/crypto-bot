@@ -72,6 +72,8 @@ fun App(activity: MainActivity) {
     var tab by rememberSaveable { mutableStateOf(Tab.START) }
     // "pos:<id>" albo "trade:<id>"; null = zakładka
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    // zakładka w Transakcjach: 0 portfel, 1 historia, 2 podgląd
+    var section by rememberSaveable { mutableStateOf(1) }
     BackHandler(detail != null) { detail = null }
     var snap by remember { mutableStateOf(Snapshot(false, null, null, emptyList())) }
     // kreator sam się otwiera, dopóki bot nie jest skonfigurowany
@@ -135,10 +137,19 @@ fun App(activity: MainActivity) {
                             "config" -> ConfigScreen(activity) { detail = null }
                             "keys" -> KeysScreen(activity) { detail = null }
                             "ai" -> AiScreen(activity) { detail = null }
+                            "deposit" -> DepositScreen(activity) { detail = null }
+                            "watch" -> WatchScreen(activity, id) { detail = null }
                         }
                     } else when (tab) {
-                        Tab.START -> StartScreen(activity, snap, { tab = Tab.TRADES }) { detail = "pos:$it" }
-                        Tab.TRADES -> TradesScreen(snap.data) { detail = "trade:$it" }
+                        Tab.START -> StartScreen(activity, snap, { tab = Tab.TRADES; section = 0 }) { detail = "pos:$it" }
+                        Tab.TRADES -> Column {
+                            SectionTabs(section) { section = it }
+                            when (section) {
+                                0 -> PortfolioScreen(activity, { section = 1 }) { detail = it }
+                                1 -> TradesScreen(snap.data) { detail = "trade:$it" }
+                                else -> WatchListScreen(activity, snap.data, { section = 0 }) { detail = "watch:$it" }
+                            }
+                        }
                         Tab.LOG -> LogScreen(activity, snap.log)
                         Tab.SETTINGS -> SettingsScreen(activity, snap.data) { if (it == "tour") tour = 0 else detail = it }
                     }

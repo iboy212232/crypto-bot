@@ -32,10 +32,12 @@ private fun price(v: Double) = if (v >= 0.01) "%.4f".format(PL, v) else "%.3g".f
 
 /** Linia ceny [ts, cena]; poziome linie przerywane (poziomy) i pionowe znaczniki (wejście, wyjście). */
 @Composable
-internal fun PriceChart(points: JSONArray, levels: List<Pair<Double, Color>>, marks: List<Double>) {
+internal fun PriceChart(
+    points: JSONArray, levels: List<Pair<Double, Color>>, marks: List<Double>, time: (Double) -> String = ::clock,
+) {
     val data = (0 until points.length()).map { points.getJSONArray(it).let { p -> p.getDouble(0) to p.getDouble(1) } }
     if (data.size < 2) {
-        Note("Za mało cen, żeby narysować wykres.")
+        Note("Za mało punktów, żeby narysować wykres.")
         return
     }
     val t0 = data.first().first
@@ -57,8 +59,8 @@ internal fun PriceChart(points: JSONArray, levels: List<Pair<Double, Color>>, ma
         drawPath(line, Accent, style = Stroke(4f))
     }
     Row(Modifier.fillMaxWidth()) {
-        Box(Modifier.weight(1f)) { Note(clock(t0)) }
-        Note(clock(t1))
+        Box(Modifier.weight(1f)) { Note(time(t0)) }
+        Note(time(t1))
     }
 }
 
