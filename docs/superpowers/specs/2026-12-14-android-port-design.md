@@ -6,7 +6,7 @@ Status: do akceptacji. Gałąź: `android-port`.
 
 Samodzielna apka na telefon: bot w środku, start/stop z apki, praca w tle, bez serwera.
 
-- **Cele:** obecny kod bota i panelu, jeden plik APK (instalacja ręczna), dane o twardym limicie, płynne działanie na ARM.
+- **Cele:** obecny kod bota i API panelu, natywny interfejs, jeden plik APK (instalacja ręczna), dane o twardym limicie, płynne działanie na ARM.
 - **Poza zakresem v1:** Google Play, iOS, transakcje LIVE, Postgres, copy trading (później).
 - **Najpierw:** wersja testowa, żeby zobaczyć, jak to chodzi na telefonie.
 - **Porażka to:** telefon zapchany danymi, system po cichu ubija bota, druga wersja logiki bota do utrzymywania.
@@ -25,7 +25,7 @@ Katalog `android/` (Kotlin, mały). Kod Pythona jest brany z katalogu głównego
 
 | Część | Zadanie |
 |---|---|
-| Ekran | `WebView` na lokalny panel (`gui/app.py`, `127.0.0.1`, z tokenem) |
+| Ekrany | natywne (Kotlin, Jetpack Compose); dane i sterowanie z API `gui/app.py` na `127.0.0.1`, z tokenem |
 | Usługa bota | usługa pierwszoplanowa w **osobnym procesie** `:bot`, uruchamia `dex_bot.main()` |
 | Powiadomienie | stałe: stan bota i przycisk Stop |
 
@@ -38,6 +38,21 @@ Chaquopy opisuje drugi proces jako możliwy, ale niewspierany wprost. Dlatego to
 **`solders`:** nie ma wersji na Androida. Najpierw próba kompilacji (maturin + NDK), bo kod podpisywania zostaje bez zmian. Czy Chaquopy przyjmie taki wheel, dokumentacja nie mówi. Plan awaryjny: PyNaCl i własna obsługa transakcji, z testami porównującymi wynik z `solders`.
 
 **Cel sprzętowy:** tylko `arm64-v8a`, `minSdk` 26.
+
+## Interfejs
+
+Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/start`, ustawienia) zostają, więc logika się nie dubluje; od nowa piszemy tylko ekrany, a `gui/index.html` nie trafia do apki.
+
+| Ekran w wersji testowej | Zawartość |
+|---|---|
+| Start | stan bota, Start/Stop, otwarte pozycje, wynik, ostatni obieg pętli |
+| Transakcje | historia zamkniętych |
+| Log | ostatnie linie bota |
+| Ustawienia | tryb, najważniejsze parametry, limit danych |
+
+Później: wykresy, skaner, ML, portfele, pełna administracja. Cena podejścia: każda nowa funkcja panelu web wymaga osobnego ekranu w apce.
+
+Odrzucone: `WebView` (mało pracy, ale nie to, czego oczekujemy od apki), Flutter (trzeci język obok Kotlina i Pythona).
 
 ## Miejsce na telefonie
 
@@ -54,7 +69,7 @@ Baza z serwera (~6 GB) nie trafia na telefon. Apka zaczyna od pustej.
 Bot głównie czeka na sieć, więc na telefonie liczą się bateria i pamięć.
 
 - Profil "telefon" w ustawieniach: rzadsze ceny otwartych pozycji (`POSITION_TICK_SEC` z 2 s na 10 s), wyłączone zadania z punktu 1.
-- Panel: odświeżanie tylko na widocznym ekranie (już jest), `WebView` wstrzymany w tle, rzadsze odświeżanie, poprawki układu na wąskim ekranie.
+- Ekrany odświeżają dane tylko, gdy są widoczne.
 - Najpierw pomiar na telefonie (procesor, RAM, bateria z godziny pracy), potem dalsze zmiany. Kodu bota nie przerabiamy "pod ARM" na zapas.
 
 ## ML
@@ -99,10 +114,10 @@ Zamiast ntfy systemowe powiadomienia Androida. `settings_admin/notify.py` dostaj
 
 ## Kolejność
 
-1. Narzędzia i szkielet: apka z usługą w tle i panelem, sprawdzenie drugiego procesu, wheela `solders` i bibliotek ML. Wersja testowa na telefon.
-2. Sterowanie botem z panelu.
+1. Narzędzia i szkielet: apka z usługą w tle i ekranem Start, sprawdzenie drugiego procesu, wheela `solders` i bibliotek ML. Wersja testowa na telefon.
+2. Ekrany: Start, Transakcje, Log, Ustawienia.
 3. Limit danych, profil "telefon", powiadomienia, trenowanie ML.
-4. Układ panelu i pomiar na telefonie.
+4. Pomiar na telefonie.
 
 ## Sprawdzenie
 
