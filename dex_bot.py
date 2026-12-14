@@ -121,6 +121,8 @@ PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() i
 PAPER_ADAPTIVE_ALLOCATION = os.getenv("PAPER_ADAPTIVE_ALLOCATION", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
+# Ramiona wyłączone z nowych wejść (po przecinku), np. PAPER_DISABLED_ARMS=dip_after_pump; otwarte pozycje dochodzą do końca.
+PAPER_DISABLED_ARMS = {a.strip() for a in os.getenv("PAPER_DISABLED_ARMS", "").split(",") if a.strip()}
 PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
 # Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
 # Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
@@ -1735,7 +1737,7 @@ class Engine:
         # otworzyć się kilka pasujących ramion (np. oba momentum).
         if any(k.startswith(pool + "|") for k in self.pos):
             return
-        allowed_arms = self._adaptive_allowed_arms()
+        allowed_arms = self._adaptive_allowed_arms() - PAPER_DISABLED_ARMS
         for arm, c in ARMS.items():
             if arm not in allowed_arms:
                 continue

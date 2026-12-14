@@ -1436,7 +1436,16 @@ def _stats_payload(mode="paper", day=None):
     for d, t in by_day.items():
         days[d] = {"day": d, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
                    "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1)}
-    out = {"mode": mode, "days": [days[d] for d in sorted(days)], "detail": None}
+    out = {"mode": mode, "days": [days[d] for d in sorted(days)], "detail": None, "months": [], "weeks": []}
+    for key, fmt in (("months", "%Y-%m"), ("weeks", "%G-W%V")):
+        g = {}
+        for d, t in by_day.items():
+            k = datetime.strptime(d, "%Y-%m-%d").strftime(fmt)
+            g.setdefault(k, []).extend(t)
+        out[key] = [{"period": k, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
+                     "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1),
+                     "days": sum(1 for d in by_day if datetime.strptime(d, "%Y-%m-%d").strftime(fmt) == k)}
+                    for k, t in sorted(g.items())]
     day = day if day in by_day else (max(by_day) if by_day else None)
     if not day:
         return out
