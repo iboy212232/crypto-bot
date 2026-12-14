@@ -36,7 +36,11 @@ class DataTransferTest(unittest.TestCase):
 
     def test_bad_files_are_rejected_whole(self):
         cases = [{"ml/learner.json": model(5)}, {"ml/learner.json": model(1, "../x")},
-                 {"../evil": "x"}, {"model.joblib": "x"}]
+                 {"../evil": "x"}, {"model.joblib": "x"},
+                 {"memory.jsonl": json.dumps({"event_id": "e", "ts": "nan", "arm": "a", "pnl_pct": 1,
+                                              "bucket_key": "a|liq:<10k|age:<30m|m5:0-10"})},
+                 {"memory.jsonl": json.dumps({"event_id": "e", "ts": 1, "arm": "b", "pnl_pct": 1,
+                                              "bucket_key": "a|liq:<10k|age:<30m|m5:0-10"})}]
         for files in cases:
             pack(self.zip, files)
             self.assertIn("error", call(self.dir, f"android_api.import_preview(d, {self.zip!r})"), files)

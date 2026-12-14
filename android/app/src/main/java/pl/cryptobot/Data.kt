@@ -121,7 +121,8 @@ internal fun ImportScreen(activity: MainActivity, back: () -> Unit) {
             else {
                 preview = result
                 val found = result.getJSONObject("categories")
-                chosen = found.keys().asSequence().filter { found.getJSONObject(it).getInt("new") > 0 }.toSet()
+                // pamięć zmienia wejścia bota, więc trzeba ją zaznaczyć samemu
+                chosen = found.keys().asSequence().filter { it != "memory" && found.getJSONObject(it).getInt("new") > 0 }.toSet()
             }
             busy = false
         }
@@ -146,7 +147,7 @@ internal fun ImportScreen(activity: MainActivity, back: () -> Unit) {
                         }
                         if (found.length() == 0) Note("Plik jest pusty.")
                     }
-                    Note("Import tylko dodaje, powtórki pomija. PnL policzy się z transakcji. Saldo portfela demo się nie zmienia. Model wchodzi w trybie shadow.")
+                    Note("Import tylko dodaje, powtórki pomija. PnL policzy się z transakcji. Saldo portfela demo się nie zmienia. Model wchodzi w trybie shadow. Pamięć wpływa na to, które wejścia bot bierze, więc dodawaj ją tylko z własnego pliku.")
                 }
                 if (preview == null && message == null) Note("Wybierz plik cryptobot-export-….zip.")
                 message?.let { Note(it.first, if (it.second) Plus else Minus) }

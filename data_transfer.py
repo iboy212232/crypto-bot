@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 import time
 import zipfile
@@ -229,10 +230,11 @@ def _parse(files):
             out["trades"] = [r for r in csv.DictReader(io.StringIO(files["trades.csv"]))]
         if "memory.jsonl" in files:
             out["memory"] = _dicts(json.loads(l) for l in files["memory.jsonl"].splitlines() if l)
-            for row in out["memory"]:
-                if str(row.get("bucket_key", "")).count("|") != 3:
+            for row in out["memory"]:     # te wiersze wpływają na wejścia bota
+                key, ts, pnl = str(row.get("bucket_key")), float(row["ts"]), float(row["pnl_pct"])
+                if (not _CELL.fullmatch(key) or row.get("arm") != key.split("|")[0]
+                        or not (math.isfinite(ts) and ts > 0 and math.isfinite(pnl))):
                     raise ValueError("zły wiersz pamięci")
-                float(row["ts"]), float(row["pnl_pct"])
         if "intel.jsonl" in files:
             out["intel"] = _dicts(json.loads(l) for l in files["intel.jsonl"].splitlines() if l)
         if "strategy.json" in files:
