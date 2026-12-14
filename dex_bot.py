@@ -169,6 +169,7 @@ TICK_SEC = float(os.getenv("TICK_SEC", "30"))
 POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "2"))  # ceny otwartych pozycji papierowych; 0 = wył.
 JUP_PRICE_URL = os.getenv("JUP_PRICE_URL", "https://lite-api.jup.ag/price/v3").strip()  # pusty = wył.
 JUP_PRICE_SEC = float(os.getenv("JUP_PRICE_SEC", "5"))   # darmowe API: 429 przy zapytaniu co 2 s
+GT_MULTI_BATCHES = 3       # paczki po 10 pul na tick; dłuższa seria kończy się 429 i 30 s przerwy
 QUICK_TIMEOUT = 5          # krótki: to zapytanie siedzi w pętli głównej
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
@@ -608,6 +609,7 @@ class LiveSource:
         self._soft = {}                  # mint -> (ok, powód, do_kiedy) - RugCheck z TTL
         self._failed = {}                # mint -> (ok, powód): błąd RPC z ostatniego prefetch
         self._multi_backoff_until = 0.0
+        self._gt_offset = [0, 0]         # rotacja kolejki multi: [kandydaci, brakujące]
         self._ds_pools = set()           # adresy par DexScreener (routing w multi)  # czas, do którego pomijamy multi po błędzie API
         # szybki cykl pozycji: najwyżej ~40% darmowych limitów (DS ~300/min, GT ~30/min)
         self._ds_guard = MinInterval(0.5)
@@ -739,8 +741,15 @@ class LiveSource:
                 log.debug(f"multi: DexScreener: {e}")
 
         gt_pools = [a for a in addrs if a not in self._ds_pools]
-        wanted = ([a for a in gt_pools if a not in found]
-                  + [a for a in gt_pools if a in found and cheap_ok(found[a])])
+        groups = ([a for a in gt_pools if a in found and cheap_ok(found[a])],   # potrzebują buyers
+                  [a for a in gt_pools if a not in found])
+        wanted = []
+        if time.time() >= self._multi_backoff_until:     # w przerwie nie przesuwamy kolejki
+            for g, group in enumerate(groups):
+                start = self._gt_offset[g] % len(group) if group else 0
+                part = (group[start:] + group[:start])[:GT_MULTI_BATCHES * 10 - len(wanted)]
+                self._gt_offset[g] = start + len(part)
+                wanted += part
         got_gt = False
 
         def gt_limited(wait):

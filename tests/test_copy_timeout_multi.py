@@ -98,7 +98,7 @@ class MultiTests(unittest.TestCase):
         _, out, urls = self.run_multi([ds("a"), ds("b", liq=5_000)], [gt("a"), gt("c")],
                                       addrs=("a", "b", "c"))
         self.assertIn("dexscreener", urls[0])
-        self.assertEqual(urls[1].rsplit("/", 1)[1], "c,a")          # missing first, then candidates
+        self.assertEqual(urls[1].rsplit("/", 1)[1], "a,c")          # candidates first, then missing
         self.assertEqual(out["a"]["buyers"], 30)
         self.assertEqual(out["b"]["_source"], "dexscreener")
         self.assertEqual(out["c"]["_source"], "geckoterminal")
@@ -106,6 +106,26 @@ class MultiTests(unittest.TestCase):
     def test_dexscreener_pair_without_age_goes_to_geckoterminal(self):
         _, out, _ = self.run_multi([ds("a", created=False)], [gt("a")], addrs=("a",))
         self.assertEqual(out["a"]["_source"], "geckoterminal")
+
+    def test_at_most_three_batches_candidates_first_rest_rotates(self):
+        asked = []
+
+        def fake(url, *a, **kw):
+            if "dexscreener" in url:
+                return {"pairs": [ds("cand")] if "cand" in url else []}
+            asked.append(url.rsplit("/", 1)[1].split(","))
+            return {"data": []}
+
+        missing = [f"m{i}" for i in range(50)]
+        src = dex_bot.LiveSource()
+        with patch.object(dex_bot, "get_json", fake), patch.object(dex_bot, "MIN_LIQ", 30_000.0), \
+                patch.object(dex_bot.time, "sleep"):
+            src.multi(missing + ["cand"])
+            first, asked[:] = [a for b in asked for a in b], []
+            src.multi(missing + ["cand"])
+            second = [a for b in asked for a in b]
+        self.assertEqual(first, ["cand"] + missing[:29])
+        self.assertEqual(second, ["cand"] + missing[29:] + missing[:8])
 
     def test_429_is_logged_backs_off_and_keeps_dexscreener_data(self):
         with self.assertLogs("dexbot", "WARNING") as logs:
