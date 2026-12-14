@@ -32,7 +32,7 @@ Android 8 lub nowszy, 64-bit. Ustawienia → Informacje o telefonie → 7 razy w
 ## Stan na 14.12.2026
 
 - **Kod apki nie był jeszcze ani razu zbudowany.** Spodziewaj się błędów przy pierwszej synchronizacji i buildzie.
-- Jest: usługa bota w osobnym procesie, powiadomienie ze Stop, ekran Start ze Start/Stop i logiem.
+- Jest: usługa bota w procesie apki (osobny proces blokuje DuraSpeed na MediaTek; Stop zamyka proces i otwiera ekran na nowo), powiadomienie ze Stop, ekran Start ze Start/Stop i logiem.
 - Sprawdzone na PC: `android_entry.run_bot` rusza w trybie paper bez `solders`. 4 testy w `tests/` nie przechodzą na Windows także bez tych zmian.
 - Nie ma: ekranów z makiet, konfiguracji, portfela paper, limitu danych. Bot używa domyślnych ustawień i publicznego RPC.
 

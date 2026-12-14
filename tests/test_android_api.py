@@ -1,0 +1,62 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from ml.ml_base.trade_repository import SqliteTradeRepository, initialize_ledger
+from tests.ledger_helpers import ROOT, closed, position
+
+
+def state(data_dir):
+    """Osobny proces, jak w apce: gui.app zapamiętuje ścieżki przy imporcie."""
+    out = subprocess.run(
+        [sys.executable, "-c", "import sys, android_api; print(android_api.state(sys.argv[1]))", data_dir],
+        cwd=ROOT, env=dict(os.environ), capture_output=True, text=True, check=True, timeout=60)
+    return json.loads(out.stdout.splitlines()[-1])
+
+
+class BotLogTest(unittest.TestCase):
+    def test_log_reaches_file_when_screen_imported_the_bot_first(self):
+        code = (
+            "import sys, logging, android_entry, dex_bot\n"
+            "dex_bot.main = lambda: dex_bot.log.info('tick bota')\n"
+            "android_entry.run_bot(sys.argv[1])\n"
+        )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            subprocess.run([sys.executable, "-c", code, d], cwd=ROOT, check=True, timeout=60,
+                           env=dict(os.environ), capture_output=True)
+            with open(os.path.join(d, "bot.log"), encoding="utf-8") as fh:
+                self.assertIn("tick bota", fh.read())
+
+
+class AndroidApiTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def test_empty_phone(self):
+        s = state(self.dir)
+        self.assertEqual((s["trades"], s["positions"], s["today_n"]), ([], [], 0))
+
+    def test_position_and_trade_reach_the_screens(self):
+        now = time.time()
+        with open(os.path.join(self.dir, "dex_state.json"), "w") as fh:
+            json.dump({"pos": {"pool|arm": {"name": "AAA", "entry": 1.0, "last_price": 1.1, "t0": now - 60}}}, fh)
+        ledger = os.path.join(self.dir, "trades.sqlite3")
+        initialize_ledger(ledger)
+        repo = SqliteTradeRepository(ledger)
+        repo.open_position(position("p1", name="BBB", entry_ts=now - 30))
+        repo.close_position(closed("p1", exit_ts=now, pnl_usd=2.1))
+        repo.close()
+        s = state(self.dir)
+        self.assertEqual(s["positions"][0]["name"], "AAA")
+        self.assertAlmostEqual(s["positions"][0]["pnl_pct"], 10.0)
+        self.assertEqual((s["trades"][0]["name"], s["today_n"], s["today_wins"]), ("BBB", 1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

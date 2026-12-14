@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -16,7 +18,11 @@ import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import kotlin.concurrent.thread
 
-/** Bot w osobnym procesie (:bot): każdy start to świeży interpreter, stop to koniec procesu. */
+/**
+ * Bot jako wątek w procesie apki: osobny proces blokuje DuraSpeed (MediaTek).
+ * Wątku Pythona nie da się przerwać, więc stop kończy cały proces i otwiera ekran na nowo,
+ * dzięki czemu każdy start to świeży interpreter i świeże ustawienia.
+ */
 class BotService : Service() {
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -34,12 +40,13 @@ class BotService : Service() {
             startForeground(1, notification())
         }
         if (worker == null) {
+            running = true
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cryptobot:bot")
                 .apply { acquire() }
             worker = thread(name = "dex-bot") {
                 try {
-                    if (!Python.isStarted()) Python.start(AndroidPlatform(this))
+                    startPython(this)
                     Python.getInstance().getModule("android_entry").callAttr("run_bot", filesDir.absolutePath)
                 } catch (e: Throwable) {
                     File(filesDir, "bot.log").appendText("Bot zakończył się błędem: ${e.stackTraceToString()}\n")
@@ -53,7 +60,10 @@ class BotService : Service() {
     override fun onDestroy() {
         wakeLock?.release()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        Process.killProcess(Process.myPid())   // wątku Pythona nie da się przerwać z zewnątrz
+        if (MainActivity.visible) {
+            startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
+        }
+        Process.killProcess(Process.myPid())
     }
 
     private fun notification(): Notification {
@@ -77,5 +87,15 @@ class BotService : Service() {
 
     companion object {
         const val ACTION_STOP = "pl.cryptobot.STOP"
+
+        @Volatile
+        var running = false
+            private set
+
+        // ekran i bot startują Pythona z różnych wątków, a drugi Python.start() rzuca wyjątek
+        @Synchronized
+        fun startPython(context: Context) {
+            if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
+        }
     }
 }

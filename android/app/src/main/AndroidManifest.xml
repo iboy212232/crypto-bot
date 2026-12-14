@@ -22,7 +22,6 @@
         <service
             android:name=".BotService"
             android:exported="false"
-            android:process=":bot"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

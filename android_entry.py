@@ -2,6 +2,7 @@
 
 configure() musi zadziałać PRZED importem dex_bot: moduły czytają env przy imporcie.
 """
+import logging
 import os
 import sys
 
@@ -38,7 +39,7 @@ def _trim_log(path):
         fh.write(tail)
 
 
-def configure(data_dir):
+def configure(data_dir, trim=True):
     """Ustawia ścieżki i tryb. Zwraca ścieżkę logu."""
     from dotenv import load_dotenv
 
@@ -49,7 +50,8 @@ def configure(data_dir):
         os.environ.setdefault(name, value)
     os.environ.update(FORCED)             # load_dotenv w modułach nie nadpisuje ustawionych
     log_path = os.path.join(data_dir, "bot.log")
-    _trim_log(log_path)
+    if trim:
+        _trim_log(log_path)
     return log_path
 
 
@@ -58,6 +60,8 @@ def run_bot(data_dir):
     os.chdir(data_dir)   # ścieżki względne (domyślne w modułach) lądują w danych apki
     # Strumienie Chaquopy nie mają fileno(), a faulthandler w pętli bota go wymaga.
     sys.stdout = sys.stderr = open(log_path, "a", buffering=1, encoding="utf-8")
+    # ekran mógł zaimportować dex_bot wcześniej (ten sam proces): przepnij logi na plik
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
     try:
         import numpy, pandas, sklearn   # noqa: E401,F401 - sprawdzenie bibliotek ML na telefonie
         print(f"ML: numpy {numpy.__version__}, pandas {pandas.__version__}, sklearn {sklearn.__version__}")

@@ -8,7 +8,7 @@ plugins {
 // Kod bota jest w katalogu głównym repo; do APK idzie tylko ta lista (bez testów, danych i .env).
 val syncPython = tasks.register<Sync>("syncPython") {
     from(rootDir.parentFile) {
-        include("*.py", "gui/*.py", "gui/index.html", "ml/**/*.py", "settings_admin/*.py")
+        include("*.py", "gui/*.py", "gui/index.html", "tools/setup.py", "ml/**/*.py", "settings_admin/*.py")
         exclude("**/tests/**", "**/test_*.py", "conftest.py", "android/**")
     }
     into(layout.buildDirectory.dir("python-src"))
@@ -23,7 +23,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1"
+        versionName = "0.1.0-alpha1"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true }
@@ -37,7 +37,7 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.10"
-        extractPackages("ml")
+        extractPackages("ml", "gui", "tools")
         pip {
             install("requests")
             install("python-dotenv")
