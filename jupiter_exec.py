@@ -35,9 +35,12 @@ try:
 except ImportError:  # python-dotenv nie jest wymagany, .env można też exportować w shellu
     pass
 
-from solders.keypair import Keypair
-from solders.message import to_bytes_versioned
-from solders.transaction import VersionedTransaction
+try:
+    from solders.keypair import Keypair
+    from solders.message import to_bytes_versioned
+    from solders.transaction import VersionedTransaction
+except ImportError:  # Android: brak solders; potrzebny tylko do LIVE (podpisywanie)
+    Keypair = to_bytes_versioned = VersionedTransaction = None
 
 import live_gate
 
