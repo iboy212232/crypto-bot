@@ -3297,7 +3297,7 @@ class Engine:
         try:
             watched = set(self._copy_trader.watchlist.addresses(enabled_only=True))
         except Exception as e:
-            log.warning(f"copy_webhook: nie można pobrać watchlisty: {e}")
+            log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
             return []
         sig, out = helius_webhook.signature(tx), []
         for prev, cur in helius_webhook.snapshots(tx, watched):
@@ -3313,7 +3313,7 @@ class Engine:
                     max_snapshot_gap_sec=COPY_MAX_SNAPSHOT_GAP_SEC,
                     persist_snapshot=False)
             except Exception as e:
-                log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {e}")
+                log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {type(e).__name__}")
                 continue
             if self._copy_act(addr, signals) and sig:
                 self._copy_seen_sigs.append((sig, addr))

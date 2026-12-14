@@ -106,6 +106,15 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([s.address for s in self.engine.copy_webhook_tx(t)], [W2])
         self.assertEqual(self.engine._copy_act.call_count, 2)
 
+    def test_errors_are_logged_by_type_only(self):
+        trader = self.engine._copy_trader
+        for target, name in ((trader, "check_wallet_atomic"), (trader.watchlist, "addresses")):
+            with patch.object(target, name, side_effect=OSError("payload-in-message")), \
+                    self.assertLogs("dexbot", "WARNING") as logs:
+                self.assertEqual(self.engine.copy_webhook_tx(self.buy()), [])
+            self.assertIn("OSError", logs.output[0])
+            self.assertNotIn("payload-in-message", logs.output[0])
+
     def test_without_signature_there_is_no_deduplication(self):
         t = self.buy()
         t["transaction"] = {}
@@ -219,6 +228,29 @@ class ReceiverTests(unittest.TestCase):
                 except OSError:
                     closed = True
         self.assertTrue(closed)
+
+    def test_connections_over_the_cap_are_closed_at_once(self):
+        with patch.object(hw, "MAX_CONNECTIONS", 1):
+            self.server = self.serve(self.handle)
+        with socket.create_connection(self.server.server_address, timeout=5):   # idle, holds the slot
+            with socket.create_connection(self.server.server_address, timeout=2) as extra:
+                self.assertEqual(extra.recv(100), b"")
+        deadline = time.monotonic() + 3
+        while True:                                      # the slot is freed by the handler thread
+            try:
+                self.assertEqual(self.post(body=[]), 200)
+                break
+            except requests.ConnectionError:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+
+    def test_slot_is_released_when_the_thread_cannot_start(self):
+        with patch.object(hw, "MAX_CONNECTIONS", 1):
+            self.server = self.serve(self.handle)
+        with patch.object(hw.ThreadingHTTPServer, "process_request", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.server.process_request(MagicMock(), ("127.0.0.1", 1))
+        self.assertEqual(self.post(body=[]), 200)
 
     def test_taken_port_and_empty_secret_raise(self):
         with self.assertRaises(OSError):

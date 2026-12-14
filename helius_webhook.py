@@ -15,6 +15,7 @@ log = logging.getLogger("dexbot")
 
 MAX_BODY = 5 * 1024 * 1024
 QUEUE_SIZE = 1000
+MAX_CONNECTIONS = 64  # each costs a handler and a timer thread
 DEADLINE_SEC = 30.0  # whole connection; the socket timeout alone lets a byte-by-byte client stay forever
 
 
@@ -84,6 +85,26 @@ class Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR would let a second listener take a port that is in use.
     allow_reuse_address = os.name != "nt"
+
+    def __init__(self, *args):
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # no thread started, so nothing else will release
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def handle_error(self, request, client_address):
         pass  # a dropped client is not worth a traceback
