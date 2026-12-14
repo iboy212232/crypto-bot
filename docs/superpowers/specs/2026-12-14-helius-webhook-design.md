@@ -74,9 +74,30 @@ Migawki z webhooka są częściowe (tylko konta z transakcji), więc dostają
 - Portfel z kilkoma kontami tego samego tokena: transakcja pokazuje tylko użyte
   konta, więc częściowa sprzedaż może wyglądać jak zamknięcie pozycji.
 
+## Zabezpieczenie po zatrzymaniu
+
+Dziś panel uruchamia bota tylko na swoim starcie (`GUI_AUTOSTART=1`), a po awarii
+procesu albo przebudowie kontenera bot może zostać zatrzymany.
+
+**Wznawianie bota (panel).** Panel zapisuje w katalogu danych, czy bot ma działać:
+„Start" ustawia tak, „Stop" ustawia nie. Gdy ma działać, a proces się zakończył
+(także po restarcie kontenera), panel uruchamia go ponownie po 10 s, 30 s, 60 s,
+dalej co 5 min i wysyła powiadomienie ntfy. „Stop" z panelu jest zawsze respektowany.
+Bot, który żyje, ale się zawiesił, nie jest restartowany (zostaje obecny watchdog).
+
+**Włączanie webhooka (bot).** Gdy ustawione jest `HELIUS_WEBHOOK_ID`, bot przy
+starcie i co godzinę sprawdza webhook przez API Helius, a wyłączony włącza
+(`PATCH /v0/webhooks/{id}` z `{"active": true}`, 100 kredytów tylko wtedy).
+Klucz API bierze z już ustawionego adresu RPC; klucz nie trafia do logu.
+Błąd API to ostrzeżenie w logu, nie zatrzymanie bota. Koszt samego odczytu
+webhooka do potwierdzenia przy wdrożeniu.
+
+Zdarzenia z czasu przestoju przepadają.
+
 ## Konfiguracja po stronie użytkownika
 
-1. Sekret w `/app/data/.env` (`HELIUS_WEBHOOK_SECRET`, `HELIUS_WEBHOOK_PORT=8766`).
+1. W `/app/data/.env`: `HELIUS_WEBHOOK_SECRET`, `HELIUS_WEBHOOK_PORT=8766`, po założeniu
+   webhooka także `HELIUS_WEBHOOK_ID`.
 2. W `compose.yaml` usługi `webui`: `"127.0.0.1:8766:8766"`.
 3. `tailscale funnel --bg --https=8443 http://127.0.0.1:8766`
 4. W panelu Helius: webhook typu `raw`, tylko udane transakcje, URL
@@ -87,7 +108,8 @@ Zmiana listy portfeli wymaga ręcznej edycji webhooka (100 kredytów).
 ## Ryzyka
 
 - **Zatrzymany bot:** zdarzenia przepadają i są liczone jako kredyty. Na darmowym
-  planie webhook z 95% błędów przez 24 h zostaje wyłączony; trzeba go włączyć ręcznie.
+  planie webhook z 95% błędów przez 24 h zostaje wyłączony; bot włącza go po starcie.
+- **Pętla awarii:** bot padający od razu po starcie będzie ponawiany co 5 min.
 - **Ponawianie:** dokumentacja Helius jest sprzeczna (3 próby albo 24 h). Nie
   polegamy na nim, bo stare zdarzenia i tak odrzuca limit 60 s.
 - **Publiczny adres:** każdy może wysyłać na niego żądania; bez sekretu dostaje 401.
@@ -98,6 +120,9 @@ Zmiana listy portfeli wymaga ręcznej edycji webhooka (100 kredytów).
 - Parser: kupno, częściowa sprzedaż, zamknięcie, nieudana transakcja, obcy `owner`.
 - Odbiornik: zły sekret, zbyt duża treść, poprawne żądanie.
 - Powtórka tego samego zdarzenia nie tworzy drugiego sygnału.
+
+- Wznawianie: awaria powoduje restart, „Stop" nie, stan przeżywa restart panelu.
+- Webhook: wyłączony zostaje włączony, włączony nie jest edytowany.
 
 ## Zostawione wykonawcy
 
