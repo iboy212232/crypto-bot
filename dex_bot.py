@@ -169,7 +169,7 @@ TICK_SEC = float(os.getenv("TICK_SEC", "30"))
 POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "2"))  # ceny otwartych pozycji papierowych; 0 = wył.
 JUP_PRICE_URL = os.getenv("JUP_PRICE_URL", "https://lite-api.jup.ag/price/v3").strip()  # pusty = wył.
 JUP_PRICE_SEC = float(os.getenv("JUP_PRICE_SEC", "5"))   # darmowe API: 429 przy zapytaniu co 2 s
-GT_MULTI_BATCHES = 3       # paczki po 10 pul na tick; dłuższa seria kończy się 429 i 30 s przerwy
+GT_MULTI_BATCHES = 2       # paczki po 10 pul na tick; dłuższa seria kończy się 429 i 30 s przerwy
 QUICK_TIMEOUT = 5          # krótki: to zapytanie siedzi w pętli głównej
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
