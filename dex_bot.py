@@ -1418,7 +1418,7 @@ class Engine:
             # po świeższej cenie z szybkiego cyklu starszy snapshot nie może wyzwolić wyjścia
             if self._quick_at.get(pool, 0) < snap_at:
                 for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
-                    self._manage(key, p)
+                    self._manage_isolated(self._manage, key, p)
             if not p:
                 continue
             w["p"] = p
@@ -2281,6 +2281,14 @@ class Engine:
             log.warning(f"ML snapshot not recorded for {pos.get('name')}: {e}")
 
     # --- zarządzanie pozycją papierową
+    @staticmethod
+    def _manage_isolated(manage, key, arg):
+        """Błąd jednej pozycji nie może zostawić pozostałych bez stop-lossa; ta ponowi się później."""
+        try:
+            manage(key, arg)
+        except Exception:
+            log.exception(f"[POZYCJE] błąd obsługi {key}")
+
     def _manage(self, key, p):
         """Zarządza papierową pozycją: target, stop, trailing, czas lub płynność."""
         pos = self.pos[key]
@@ -3086,7 +3094,7 @@ class Engine:
                 for p in quotes.values():
                     self._quick_at[p["pool"]] = time.monotonic()
                     for key in [k for k, v in self.pos.items() if v["pool"] == p["pool"]]:
-                        self._manage(key, p)
+                        self._manage_isolated(self._manage, key, p)
         except Exception:
             log.exception("[POZYCJE] błąd szybkiego cyklu")
 
@@ -3103,7 +3111,7 @@ class Engine:
                 continue
             pos = self.pos.get(key)
             if pos:
-                self._manage_live(key, pos)
+                self._manage_isolated(self._manage_live, key, pos)
                 try:
                     if memory is not None:
                         memory.sync_outbox()
@@ -3489,6 +3497,30 @@ def daily_retention(eng):
     return worker
 
 
+def _run_step(due, name, now, every, step):
+    """Krok pętli głównej, gdy przyszedł jego czas. Termin przesuwa się także po błędzie."""
+    if now < due.get(name, 0.0):
+        return
+    due[name] = now + every
+    try:
+        with HEARTBEAT.timed(name):
+            step()
+    except Exception:
+        log.exception(f"Błąd w pętli ({name})")
+
+
+def _loop_pass(due, now, eng, src):
+    """Jeden obrót: błąd jednego kroku nie pomija następnych."""
+    _run_step(due, "retention", now, 86400.0, lambda: daily_retention(eng))
+    _run_step(due, "scan", now, SCAN_SEC, lambda: eng.scan(src))
+    _run_step(due, "tick", now, TICK_SEC, lambda: eng.tick(src))   # wejścia + papierowe wyjścia
+    try:
+        eng.pulse()                                     # prawdziwe wyjścia na wycenach Jupitera
+    except Exception:
+        log.exception("Błąd w pętli (pulse)")
+    _run_step(due, "report", now, REPORT_SEC, eng.report)
+
+
 def main():
     """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
@@ -3521,8 +3553,8 @@ def main():
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
-    next_retention = 0.0
+    next_adaptive = next_ml = 0.0
+    due = {}                                    # krok pętli -> kiedy następny raz
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
@@ -3532,23 +3564,7 @@ def main():
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
-            if t >= next_retention:
-                with HEARTBEAT.timed("retention"):
-                    daily_retention(eng)
-                next_retention = t + 86400.0
-            if t >= next_scan:
-                with HEARTBEAT.timed("scan"):
-                    eng.scan(src)
-                next_scan = t + SCAN_SEC
-            if t >= next_tick:                  # wejścia + papierowe wyjścia
-                with HEARTBEAT.timed("tick"):
-                    eng.tick(src)
-                next_tick = t + TICK_SEC
-            eng.pulse()                         # prawdziwe wyjścia na wycenach Jupitera
-            if t >= next_report:
-                with HEARTBEAT.timed("report"):
-                    eng.report()
-                next_report = t + REPORT_SEC
+            _loop_pass(due, t, eng, src)
             if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
                 HEARTBEAT.beat()
                 try:

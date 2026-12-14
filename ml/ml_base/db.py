@@ -421,7 +421,12 @@ def connect(db_path=None, *, force_sqlite=False):
         return conn
     if psycopg2 is None:
         raise RuntimeError("DATABASE_URL is set but psycopg2 is not installed")
-    raw = psycopg2.connect(database_url())
+    url = database_url()
+    raw = psycopg2.connect(url, connect_timeout=5)     # pętla bota nie może wisieć na bazie
     conn = DBConnection(raw, "postgres")
-    init_schema(conn)
+    # Raz na proces: CREATE INDEX blokuje tabele, także gdy indeks już istnieje.
+    # shortcut: baza wyczyszczona w trakcie działania dostanie schemat dopiero po restarcie
+    if url not in _SCHEMA_READY:
+        init_schema(conn)
+        _SCHEMA_READY.add(url)
     return conn
