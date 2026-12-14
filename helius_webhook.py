@@ -1,6 +1,21 @@
 """Copy-trading signals from a Helius `raw` webhook."""
 
+import hmac
+import json
+import logging
+import os
+import queue
+import socket
+import threading
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable
+
+log = logging.getLogger("dexbot")
+
+MAX_BODY = 5 * 1024 * 1024
+QUEUE_SIZE = 1000
+DEADLINE_SEC = 30.0  # whole connection; the socket timeout alone lets a byte-by-byte client stay forever
 
 
 def signature(tx: dict) -> str | None:
@@ -8,6 +23,91 @@ def signature(tx: dict) -> str | None:
         return tx["transaction"]["signatures"][0] or None
     except (KeyError, IndexError, TypeError):
         return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # per socket read
+
+    def setup(self):
+        super().setup()
+        self._deadline = threading.Timer(DEADLINE_SEC, self._cut)
+        self._deadline.daemon = True
+        self._deadline.start()
+
+    def finish(self):
+        self._deadline.cancel()
+        super().finish()
+
+    def _cut(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # already closed
+
+    def log_message(self, *args):
+        pass  # request lines and headers stay out of the log
+
+    def do_POST(self):
+        self.send_response_only(self._accept())
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _accept(self) -> int:
+        # Auth first: nothing of the body is read for a stranger.
+        sent = self.headers.get("Authorization", "").encode("latin-1")
+        if not hmac.compare_digest(sent, self.server.secret):
+            return 401
+        if self.path != "/helius":
+            return 404
+        length = self.headers.get("Content-Length")
+        if length is None:
+            return 411
+        if not length.isdecimal() or len(length) > 12:
+            return 400
+        if int(length) > MAX_BODY:
+            return 413
+        try:
+            items = json.loads(self.rfile.read(int(length)))
+        except (ValueError, RecursionError):
+            return 400
+        if not isinstance(items, list):
+            return 400
+        for n, item in enumerate(items):
+            try:
+                self.server.events.put_nowait(item)
+            except queue.Full:
+                log.warning(f"webhook: kolejka pełna, pominięte transakcje: {len(items) - n}")
+                break
+        return 200
+
+
+class _Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR would let a second listener take a port that is in use.
+    allow_reuse_address = os.name != "nt"
+
+    def handle_error(self, request, client_address):
+        pass  # a dropped client is not worth a traceback
+
+
+def serve(port: int, secret: str, handle: Callable[[dict], None], host: str = "0.0.0.0") -> ThreadingHTTPServer:
+    """Receive webhook posts; `handle` gets the transactions one by one on a single thread."""
+    if not secret:
+        raise ValueError("empty webhook secret")
+    server = _Server((host, port), Handler)
+    server.secret = secret.encode()
+    server.events = events = queue.Queue(maxsize=QUEUE_SIZE)
+
+    def consume():
+        while True:
+            item = events.get()
+            try:
+                handle(item)
+            except Exception as e:  # type only: the message may carry payload
+                log.error(f"webhook: błąd obsługi transakcji: {type(e).__name__}")
+
+    threading.Thread(target=consume, daemon=True, name="webhook-consumer").start()
+    threading.Thread(target=server.serve_forever, daemon=True, name="webhook-http").start()
+    return server
 
 
 def _holdings(balances: list, owner: str) -> list[dict]:

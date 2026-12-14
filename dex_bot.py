@@ -3442,6 +3442,26 @@ def _start_copy_thread(eng, interval=COPY_TICK_SEC):
     return thread
 
 
+def _start_copy_source(eng) -> str:
+    """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
+    secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
+    if secret:
+        def handle(tx):
+            COPY_HEARTBEAT.thread_id = threading.get_ident()
+            with COPY_HEARTBEAT.timed("copy"):
+                eng.copy_webhook_tx(tx)
+        try:
+            port = int(os.getenv("HELIUS_WEBHOOK_PORT", ""))
+            if not 0 < port < 65536:
+                raise ValueError("port poza zakresem 1-65535")
+            helius_webhook.serve(port, secret, handle)
+            return "webhook"
+        except (ValueError, OSError) as e:
+            log.error(f"webhook: nie uruchomiono (HELIUS_WEBHOOK_PORT): {e}; zostaje odpytywanie")
+    _start_copy_thread(eng)
+    return "polling"
+
+
 def _log_live_readiness(executor):
     """Gotowość do NOWYCH wejść. Nie przerywa startu: istniejące pozycje muszą być
     obsługiwane także przy niskim saldzie (wejścia blokuje ``Engine._sol_ok``)."""
@@ -3536,7 +3556,7 @@ def main():
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    _start_copy_thread(eng)                     # sygnały kopiowania z obserwowanych portfeli
+    log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)

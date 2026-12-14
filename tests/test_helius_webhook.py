@@ -1,10 +1,14 @@
 """Helius raw webhook: parser of transactions into before/after wallet snapshots."""
 
 import os
+import socket
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+
+import requests
 
 import dex_bot
 import helius_webhook as hw
@@ -124,6 +128,146 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(decider.decide_signals.call_count, 2)
         first, retry = (c.args[0] for c in decider.decide_signals.call_args_list)
         self.assertEqual([s.event_id for s in retry], [s.event_id for s in first])
+
+
+class ReceiverTests(unittest.TestCase):
+    def setUp(self):
+        self.seen, self.got = [], threading.Event()
+        self.server = self.serve(self.handle)
+        self.http = requests.Session()
+        self.http.trust_env = False                      # no proxy for loopback
+        self.addCleanup(self.http.close)
+
+    def serve(self, handle):
+        server = hw.serve(0, "s3cret", handle, host="127.0.0.1")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def handle(self, item):
+        if item == {"n": 1}:
+            raise RuntimeError("payload-in-message")
+        self.seen.append(item)
+        self.got.set()
+
+    def post(self, path="/helius", body=None, auth="s3cret", data=None):
+        url = f"http://127.0.0.1:{self.server.server_address[1]}{path}"
+        headers = {} if auth is None else {"Authorization": auth}
+        return self.http.post(url, json=body, data=data, headers=headers, timeout=5).status_code
+
+    def raw(self, *headers, auth="s3cret", body=b""):
+        """Status for a hand-written request; None when the server just closes."""
+        lines = ["POST /helius HTTP/1.1", "Host: x", *headers]
+        if auth is not None:
+            lines.append(f"Authorization: {auth}")
+        with socket.create_connection(self.server.server_address, timeout=5) as sock:
+            sock.sendall("\r\n".join(lines + ["", ""]).encode("latin-1") + body)
+            reply = sock.recv(100)
+        return int(reply.split()[1]) if reply else None
+
+    def test_auth_and_limits(self):
+        self.assertEqual(self.post(body=[{}], auth=None), 401)
+        self.assertEqual(self.post(body=[{}], auth="nope"), 401)
+        self.assertEqual(self.post(body=[{}], auth="z\u017c".encode()), 401)   # non-ASCII, not a crash
+        self.assertEqual(self.post("/other", body=[{}]), 404)
+        self.assertEqual(self.post(data=b"not json"), 400)
+        self.assertEqual(self.post(data=b"{}"), 400)                        # not an array
+        self.assertEqual(self.post(data=b"[" * 100000), 400)                # too deep to parse
+        self.assertEqual(self.raw(f"Content-Length: {6 * 1024 * 1024}"), 413)
+        self.assertEqual(self.raw(), 411)
+        for bad in ("-1", "abc", "+5", "9" * 5000):
+            self.assertEqual(self.raw(f"Content-Length: {bad}"), 400, bad[:10])
+        self.assertEqual(self.raw("Content-Length: 1000", auth="nope"), 401)  # body never awaited
+        self.assertEqual(self.seen, [])
+
+    def test_events_reach_handler_and_errors_do_not_kill_consumer(self):
+        with self.assertLogs("dexbot", "ERROR") as logs:
+            self.assertEqual(self.post(body=[{"n": 1}, {"n": 2}]), 200)
+            self.assertTrue(self.got.wait(2))
+        self.assertEqual(self.seen, [{"n": 2}])
+        self.assertIn("RuntimeError", logs.output[0])
+        self.assertNotIn("payload-in-message", "".join(logs.output))
+
+    def test_full_queue_warns_and_still_answers(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        with patch.object(hw, "QUEUE_SIZE", 1):
+            self.server = self.serve(lambda item: (entered.set(), release.wait(5)))
+        self.assertEqual(self.post(body=[{}]), 200)
+        self.assertTrue(entered.wait(2))
+        with self.assertLogs("dexbot", "WARNING"):
+            self.assertEqual(self.post(body=[{}, {}, {}]), 200)
+
+    def test_silent_client_is_dropped(self):
+        with patch.object(hw.Handler, "timeout", 0.2):
+            self.assertIn(self.raw("Content-Length: 10"), (400, None))   # body never sent
+            began = time.monotonic()
+            with socket.create_connection(self.server.server_address, timeout=5) as sock:
+                self.assertEqual(sock.recv(100), b"")
+            self.assertLess(time.monotonic() - began, 3)
+
+    def test_trickling_client_is_cut_at_the_deadline(self):
+        with patch.object(hw, "DEADLINE_SEC", 0.3), \
+                socket.create_connection(self.server.server_address, timeout=0.1) as sock:
+            began, closed = time.monotonic(), False
+            while not closed and time.monotonic() - began < 3:
+                try:
+                    sock.sendall(b"P")                   # always inside the socket timeout
+                    closed = sock.recv(100) == b""
+                except TimeoutError:
+                    pass
+                except OSError:
+                    closed = True
+        self.assertTrue(closed)
+
+    def test_taken_port_and_empty_secret_raise(self):
+        with self.assertRaises(OSError):
+            hw.serve(self.server.server_address[1], "s", print, host="127.0.0.1")
+        with self.assertRaises(ValueError):
+            hw.serve(0, "", print, host="127.0.0.1")
+
+
+class SourceSelectionTests(unittest.TestCase):
+    def start(self, env, serve_error=None):
+        eng = MagicMock()
+        with patch.dict(os.environ, env), \
+                patch.object(hw, "serve", side_effect=serve_error) as serve, \
+                patch.object(dex_bot, "_start_copy_thread") as poll:
+            for key in ("HELIUS_WEBHOOK_SECRET", "HELIUS_WEBHOOK_PORT"):
+                if key not in env:
+                    os.environ.pop(key, None)
+            return dex_bot._start_copy_source(eng), serve, poll, eng
+
+    def test_no_secret_polls(self):
+        for env in ({}, {"HELIUS_WEBHOOK_PORT": "8766"}, {"HELIUS_WEBHOOK_SECRET": " "}):
+            source, serve, poll, eng = self.start(env)
+            self.assertEqual(source, "polling")
+            poll.assert_called_once_with(eng)
+            serve.assert_not_called()
+
+    def test_secret_and_port_use_webhook_without_polling(self):
+        source, serve, poll, eng = self.start(
+            {"HELIUS_WEBHOOK_SECRET": "s3cret", "HELIUS_WEBHOOK_PORT": "8766"})
+        self.assertEqual(source, "webhook")
+        poll.assert_not_called()
+        port, secret, handle = serve.call_args.args
+        self.assertEqual((port, secret), (8766, "s3cret"))
+        stage = []
+        eng.copy_webhook_tx.side_effect = lambda item: stage.append(
+            (item, dex_bot.COPY_HEARTBEAT.stage, dex_bot.COPY_HEARTBEAT.thread_id))
+        handle({"n": 1})
+        self.assertEqual(stage, [({"n": 1}, "copy", threading.get_ident())])
+
+    def test_bad_port_or_taken_port_logs_error_and_polls(self):
+        cases = [({"HELIUS_WEBHOOK_PORT": p} if p is not None else {}, None)
+                 for p in (None, "", "abc", "0", "70000")]
+        cases.append(({"HELIUS_WEBHOOK_PORT": "8766"}, OSError("address in use")))
+        for env, error in cases:
+            with self.subTest(env=env), self.assertLogs("dexbot", "ERROR") as logs:
+                source, _, poll, eng = self.start({"HELIUS_WEBHOOK_SECRET": "s3cret", **env}, error)
+                self.assertEqual(source, "polling")
+                poll.assert_called_once_with(eng)
+            self.assertNotIn("s3cret", "".join(logs.output))
 
 
 if __name__ == "__main__":
