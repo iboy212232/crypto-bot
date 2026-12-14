@@ -70,6 +70,8 @@ Później: skaner, podgląd ML, śledzenie cudzych portfeli, pełna administracj
 
 Odrzucone: `WebView` (mało pracy, ale nie to, czego oczekujemy od apki), Flutter (trzeci język obok Kotlina i Pythona).
 
+**Samouczek.** Po kreatorze 5 krótkich kroków (Start, Transakcje, Log, Ustawienia, Dane i model): ekran przyciemniony, dolne menu widoczne, przyciski "Pomiń" i "Dalej". Pokazuje się raz; można go powtórzyć z Ustawień.
+
 ## Miejsce na telefonie
 
 Limit całości danych: **200 MB** (ustawienie w panelu).
