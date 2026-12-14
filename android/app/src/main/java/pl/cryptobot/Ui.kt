@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -100,6 +101,18 @@ fun App(activity: MainActivity) {
             }
         }
     }
+    // samouczek: raz po skonfigurowaniu, potem tylko na życzenie z Ustawień
+    var tour by rememberSaveable {
+        mutableStateOf(if (MainActivity.prefs(activity).getBoolean("tour_done", false)) -1 else 0)
+    }
+    val touring = tour >= 0 && detail == null && snap.data?.optBoolean("configured") == true
+    if (touring) tab = TOUR[tour].first
+    fun endTour() {
+        MainActivity.prefs(activity).edit().putBoolean("tour_done", true).apply()
+        tour = -1
+        tab = Tab.START
+    }
+    BackHandler(touring) { endTour() }
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Accent, onPrimary = Bg, background = Bg, onBackground = Ink,
@@ -108,7 +121,8 @@ fun App(activity: MainActivity) {
     ) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Column(Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth()) {
+                Box(Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth()) {
+                Column(Modifier.fillMaxSize()) {
                     val d = detail
                     if (d == null) Header(if (tab == Tab.START) "CryptoBot" else tab.label)
                     snap.error?.let { Note("Nie można odczytać danych: $it", Minus) }
@@ -126,10 +140,37 @@ fun App(activity: MainActivity) {
                         Tab.START -> StartScreen(activity, snap, { tab = Tab.TRADES }) { detail = "pos:$it" }
                         Tab.TRADES -> TradesScreen(snap.data) { detail = "trade:$it" }
                         Tab.LOG -> LogScreen(activity, snap.log)
-                        Tab.SETTINGS -> SettingsScreen(activity, snap.data) { detail = it }
+                        Tab.SETTINGS -> SettingsScreen(activity, snap.data) { if (it == "tour") tour = 0 else detail = it }
                     }
                 }
+                if (touring) TourCard(tour, ::endTour) { if (tour < TOUR.lastIndex) tour++ else endTour() }
+                }
                 if (detail != "setup") NavBar(tab) { tab = it; detail = null }
+            }
+        }
+    }
+}
+
+private val TOUR = listOf(
+    Triple(Tab.START, "Start", "Tu widać, czy bot działa, dzisiejszy wynik i otwarte pozycje. Przyciskiem na dole go zatrzymasz. Zatrzymany bot nie pilnuje pozycji."),
+    Triple(Tab.TRADES, "Transakcje", "Historia zamkniętych transakcji, portfel demo i podgląd prawdziwych adresów. Dotknij transakcji, żeby zobaczyć wykres."),
+    Triple(Tab.LOG, "Log", "Co bot robi w tej chwili. Gdy coś nie działa, przefiltruj błędy albo udostępnij log."),
+    Triple(Tab.SETTINGS, "Ustawienia", "Kwoty, filtry, klucze i doradca AI. Po zmianie konfiguracji bot się restartuje."),
+    Triple(Tab.SETTINGS, "Dane i model", "W Ustawieniach wyeksportujesz dane do pliku lub je wczytasz. Model ML na początku tylko obserwuje, włączasz go ręcznie."),
+)
+
+@Composable
+private fun BoxScope.TourCard(step: Int, skip: () -> Unit, next: () -> Unit) {
+    // przyciemnienie łapie dotknięcia, żeby nie klikać w ekran pod spodem
+    Box(Modifier.matchParentSize().background(Color(0xB3000000)).clickable(remember { MutableInteractionSource() }, null) {})
+    Column(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
+        Panel {
+            Note("Krok ${step + 1} z ${TOUR.size}")
+            Text(TOUR[step].second, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(TOUR[step].third, modifier = Modifier.padding(vertical = 8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = skip) { Text("Pomiń") }
+                Button(onClick = next) { Text(if (step == TOUR.lastIndex) "Gotowe" else "Dalej") }
             }
         }
     }
@@ -329,6 +370,7 @@ private fun SettingsScreen(activity: MainActivity, d: JSONObject?, open: (String
     item { Panel({ open("keys") }) { Pair2("Klucze API", "›") } }
     item { Panel({ open("ai") }) { Pair2("Doradca AI", "›") } }
     item { Panel({ open("setup") }) { Pair2("Kreator od początku", "4 kroki ›") } }
+    item { Panel({ open("tour") }) { Pair2("Samouczek", "5 kroków ›") } }
     item { Note("Telefon") }
     item {
         val allowed = activity.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(activity.packageName)
