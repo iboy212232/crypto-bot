@@ -46,7 +46,10 @@ Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/st
 | Ekran w wersji testowej | Zawartość |
 |---|---|
 | Start | stan bota, Start/Stop, otwarte pozycje, wynik, ostatni obieg pętli |
-| Transakcje | historia zamkniętych |
+| Transakcje: Historia | lista z filtrem, szczegóły transakcji z wykresem |
+| Transakcje: Portfel | demo: wartość w czasie, wynik dzienny, dopłata |
+| Transakcje: Mój portfel | saldo i wykres po adresie publicznym, tylko odczyt, bez klucza |
+| Otwarta pozycja | wynik, wykres od wejścia, progi |
 | Log | ostatnie linie bota |
 | Ustawienia | tryb, najważniejsze parametry, limit danych |
 | Pierwsze uruchomienie | kreator: tryb i RPC, kwoty, filtry, zgody na pracę w tle |
@@ -55,7 +58,9 @@ Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/st
 Kreator i konfiguracja zapisują przez istniejące `/api/setup` (ta sama walidacja co w panelu web). Kreator otwiera się, dopóki bot nie jest skonfigurowany; można go uruchomić ponownie z Ustawień.
 
 
-Później: wykresy, skaner, ML, portfele, pełna administracja. Cena podejścia: każda nowa funkcja panelu web wymaga osobnego ekranu w apce.
+Mój portfel: historia zbiera się od dodania adresu (migawki co kilka godzin i przy odświeżeniu), liczone do limitu danych. To nowa rzecz w Pythonie, podobnie jak krzywa wartości portfela demo.
+
+Później: skaner, podgląd ML, śledzenie cudzych portfeli, pełna administracja. Cena podejścia: każda nowa funkcja panelu web wymaga osobnego ekranu w apce.
 
 Odrzucone: `WebView` (mało pracy, ale nie to, czego oczekujemy od apki), Flutter (trzeci język obok Kotlina i Pythona).
 
@@ -63,7 +68,7 @@ Odrzucone: `WebView` (mało pracy, ale nie to, czego oczekujemy od apki), Flutte
 
 Limit całości danych: **200 MB** (ustawienie w panelu).
 
-1. **Nie zapisywać tego, czego telefon nie używa:** obserwator odrzuceń, śledzenie portfeli, ślady cen. Dane dla ML zostają, z limitem wierszy.
+1. **Nie zapisywać tego, czego telefon nie używa:** obserwator odrzuceń, śledzenie cudzych portfeli. Ślady cen tylko dla zamkniętych transakcji (wykres w szczegółach), w ramach retencji. Dane dla ML zostają, z limitem wierszy.
 2. **Retencja:** zamknięte transakcje 30 dni (suma PnL zostaje), zdarzenia skanera 48 h (już tak działa), logi i pliki jsonl rotowane po kilka MB.
 3. **Strażnik limitu:** co godzinę liczy rozmiar; po przekroczeniu usuwa kolejno logi, dane pomocnicze, najstarsze transakcje, potem zwalnia miejsce w SQLite (`VACUUM`). Otwartych pozycji, stanu i śladu LIVE nie rusza.
 
