@@ -1881,6 +1881,7 @@ class Bot:
         self.proc = None
         self.logs = deque(maxlen=500)
         self.lock = threading.RLock()      # restart i nadzorca wołają start/stop pod blokadą
+        self._desired = None               # wartość z tej sesji, ważniejsza niż plik
         self._reset_backoff()
 
     def _reset_backoff(self):
@@ -1891,15 +1892,22 @@ class Bot:
 
     def desired(self):
         """Czy bot ma działać. Brak albo uszkodzony plik = nie."""
+        if self._desired is not None:      # nieudany zapis nie może zgubić "Stop"
+            return self._desired
         try:
             with open(self._desired_file(), encoding="utf-8") as fh:
                 return json.load(fh)["desired"] is True
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
+    def autostart_allowed(self):
+        """GUI_AUTOSTART startuje tylko przy pierwszym uruchomieniu albo gdy nie było "Stop"."""
+        return self.desired() or not os.path.exists(self._desired_file())
+
     def set_desired(self, value):
         with self.lock:
             self._reset_backoff()
+            self._desired = bool(value)
             target = self._desired_file()
             try:
                 with open(target + ".tmp", "w", encoding="utf-8") as fh:
@@ -1910,8 +1918,8 @@ class Bot:
 
     def restart(self):
         with self.lock:
-            self.stop()
-            return self.start()
+            ok, msg = self.stop()
+            return self.start() if ok else (ok, msg)
 
     def supervise(self, now):
         """Jedno sprawdzenie nadzorcy; True, gdy wystartował bota."""
@@ -2185,6 +2193,8 @@ def save_setup(data):
         msg += " · bot: " + bot_msg
     elif external_pids():
         msg += " · bot działa poza panelem, zrestartuj go ręcznie"
+    elif BOT.desired():
+        msg += " · bot nie działa, panel uruchomi go sam"
     else:
         msg += " · bot zatrzymany, kliknij Start"
 
@@ -2529,13 +2539,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                if payload.get("apply") and (BOT.running() or external_pids()):
-                    raise RuntimeError("zatrzymaj bota przed resetem ML")
-                from settings_admin import maintenance
-                scope = {"ml-events": "events", "ml-evaluations": "evaluations",
-                         "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
-                out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
-                                                  confirm=str(payload.get("confirm") or ""), scope=scope)
+                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
+                    if payload.get("apply") and (BOT.running() or external_pids()):
+                        raise RuntimeError("zatrzymaj bota przed resetem ML")
+                    from settings_admin import maintenance
+                    scope = {"ml-events": "events", "ml-evaluations": "evaluations",
+                             "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
+                    out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
+                                                      confirm=str(payload.get("confirm") or ""), scope=scope)
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2546,11 +2557,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                if payload.get("apply") and (BOT.running() or external_pids()):
-                    raise RuntimeError("zatrzymaj bota przed resetem PAPER")
-                from settings_admin import maintenance
-                out = maintenance.reset_paper(apply=bool(payload.get("apply")),
-                                              confirm=str(payload.get("confirm") or ""))
+                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
+                    if payload.get("apply") and (BOT.running() or external_pids()):
+                        raise RuntimeError("zatrzymaj bota przed resetem PAPER")
+                    from settings_admin import maintenance
+                    out = maintenance.reset_paper(apply=bool(payload.get("apply")),
+                                                  confirm=str(payload.get("confirm") or ""))
             except Exception as e:                      # w tym odmowa blokady zapisu ledgera
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2598,11 +2610,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_promote_stage())
             return
         if self.path == "/api/start":
-            BOT.set_desired(True)
-            ok, msg = BOT.start()
+            with BOT.lock:
+                BOT.set_desired(True)
+                ok, msg = BOT.start()
         elif self.path == "/api/stop":
-            BOT.set_desired(False)          # przed stop(), żeby nadzorca go nie wznowił
-            ok, msg = BOT.stop()
+            with BOT.lock:
+                BOT.set_desired(False)
+                ok, msg = BOT.stop()
         elif self.path == "/api/setup":
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -2774,7 +2788,7 @@ def main():
     supervisor = threading.Thread(target=_supervise_loop, args=(stop_supervisor,),
                                   name="bot-supervisor", daemon=True)
     try:
-        if os.getenv("GUI_AUTOSTART", "").strip() == "1":
+        if os.getenv("GUI_AUTOSTART", "").strip() == "1" and BOT.autostart_allowed():
             BOT.set_desired(True)
             ok, message = BOT.start()
             if not ok:
