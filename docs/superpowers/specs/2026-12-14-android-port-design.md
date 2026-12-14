@@ -47,8 +47,8 @@ Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/st
 |---|---|
 | Start | stan bota, Start/Stop, otwarte pozycje, wynik, ostatni obieg pętli |
 | Transakcje: Historia | lista z filtrem, szczegóły transakcji z wykresem |
-| Transakcje: Portfel | demo: wartość w czasie, wynik dzienny, dopłata |
-| Transakcje: Mój portfel | saldo i wykres po adresie publicznym, tylko odczyt, bez klucza |
+| Transakcje: Portfel | portfel domyślny: saldo, zawartość, operacje, wykres, dopłata |
+| Transakcje: Podgląd | saldo i wykres po adresie publicznym, tylko odczyt, bez klucza |
 | Otwarta pozycja | wynik, wykres od wejścia, progi |
 | Log | ostatnie linie bota |
 | Ustawienia | tryb, najważniejsze parametry, limit danych |
@@ -58,9 +58,13 @@ Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/st
 Kreator i konfiguracja zapisują przez istniejące `/api/setup` (ta sama walidacja co w panelu web). Kreator otwiera się, dopóki bot nie jest skonfigurowany; można go uruchomić ponownie z Ustawień.
 
 
-**Domyślny portfel demo (tryb papier).** Przy pierwszym uruchomieniu apka zakłada portfel demo (nazwa, saldo startowe, domyślnie 1000 USD) i zapisuje go jako domyślny. Transakcje papierowe idą na niego od razu, bez prawdziwego portfela i klucza; widać go na ekranach Start i Transakcje. Saldo i dopłaty liczy istniejący `paper_wallet.py` (`DEMO_START_USD`); nowe są tylko nazwa i oznaczenie "domyślny". W v1 jest jeden portfel demo.
+**Portfel paper jak prawdziwy (tryb papier).** Po wybraniu trybu papier w kreatorze apka sama tworzy portfel i przypisuje go jako domyślny. Wygląda i działa jak portfel w trybie LIVE: nazwa, identyfikator, saldo w SOL z przeliczeniem na USD, posiadane tokeny (otwarte pozycje) i historia operacji (wpłata startowa, dopłaty, kupno, sprzedaż). Transakcje są przypisane do portfela przez tryb: papier do portfela paper, LIVE (później) do prawdziwego, na tych samych ekranach.
 
-Mój portfel: historia zbiera się od dodania adresu (migawki co kilka godzin i przy odświeżeniu), liczone do limitu danych. To nowa rzecz w Pythonie, podobnie jak krzywa wartości portfela demo.
+- Identyfikator ma postać `PAPER-xxxx`. Nie jest adresem Solany i nie ma przycisku "Odbierz", żeby nikt nie wysłał na niego prawdziwych środków.
+- Saldo liczy istniejący `paper_wallet.py` w USD; SOL to przeliczenie po bieżącym kursie.
+- Zakładka "Portfel" to portfel domyślny, "Historia" to zamknięte transakcje, "Podgląd" to prawdziwe adresy tylko do odczytu.
+
+Podgląd: historia zbiera się od dodania adresu (migawki co kilka godzin i przy odświeżeniu), liczone do limitu danych. To nowa rzecz w Pythonie, podobnie jak krzywa wartości portfela demo.
 
 Później: skaner, podgląd ML, śledzenie cudzych portfeli, pełna administracja. Cena podejścia: każda nowa funkcja panelu web wymaga osobnego ekranu w apce.
 
