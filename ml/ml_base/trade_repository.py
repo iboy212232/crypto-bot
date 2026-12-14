@@ -1259,13 +1259,16 @@ class SqliteTradeRepository:
     # -- historia PAPER: import z CSV, odczyt w kształcie CSV, retencja
 
     def import_legacy_paper(self, rows, ordinals, source_path, source_sha256,
-                            rows_rejected=0) -> dict:
+                            rows_rejected=0, source="import") -> dict:
         """Importuje zwalidowane historyczne wiersze PAPER jako zamknięte transakcje.
 
         ``rows``/``ordinals`` pochodzą z ``paper_trades.load_paper_trades``. Wiersz
         o numerze źródłowym (``legacy_ordinal``), który już jest w ledgerze, jest
         pomijany: ponowny import nie dubluje historii. Import nie emituje zdarzeń
         outbox (nie jest to nowa transakcja bota ani dane treningowe).
+
+        ``source="transfer"`` to import pliku z innego urządzenia: powtórki po ``trade_id``,
+        a wynik nie zmienia salda.
         """
         batch_id = str(uuid.uuid4())
         now = self._now()
@@ -1276,9 +1279,16 @@ class SqliteTradeRepository:
                 "rows_in,rows_imported,rows_already_present,rows_rejected,status,started_at) "
                 "VALUES (?,?,?,?,?,0,0,0,'running',?)",
                 (batch_id, "paper_csv", source_path, source_sha256, len(rows) + rows_rejected, now))
-            for row, ordinal in zip(rows, ordinals):
-                if con.execute("SELECT 1 FROM trades WHERE mode='PAPER' AND legacy_ordinal=?",
-                               (ordinal,)).fetchone():
+            transfer = source == "transfer"
+            for row, ordinal in zip(rows, ordinals or [None] * len(rows)):
+                if transfer and not (row.get("trade_id") and row.get("arm") and row.get("mint")):
+                    rejected += 1
+                    continue
+                if con.execute(
+                        "SELECT 1 FROM trades WHERE trade_id=? UNION SELECT 1 FROM position_journal "
+                        "WHERE trade_id=?" if transfer else
+                        "SELECT 1 FROM trades WHERE mode='PAPER' AND legacy_ordinal=?",
+                        (row["trade_id"],) * 2 if transfer else (ordinal,)).fetchone():
                     present += 1
                     continue
                 exit_ts = _legacy_number(row.get("ts"))
@@ -1289,7 +1299,8 @@ class SqliteTradeRepository:
                 hold = _legacy_number(row.get("hold_min"))
                 opened = entry_ts if entry_ts and entry_ts > 0 else (
                     exit_ts - hold * 60 if hold and exit_ts - hold * 60 > 0 else exit_ts)
-                position_id, trade_id = str(uuid.uuid4()), str(uuid.uuid4())
+                position_id = str(uuid.uuid4())
+                trade_id = row["trade_id"] if transfer else str(uuid.uuid4())
                 pool = row.get("pool") or None
                 name = row.get("name") or None
                 entry_price = _legacy_number(row.get("entry_price"))
@@ -1314,11 +1325,11 @@ class SqliteTradeRepository:
                     "decision_id,link_confidence,entry_ts,exit_ts,entry_price,exit_price,qty,"
                     "size_usd,pnl_usd,pnl_pct,reason,hold_min,source,import_batch_id,"
                     "legacy_ordinal,schema_version,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,NULL,'none',?,?,?,?,?,?,?,?,?,?,'import',?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,NULL,'none',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (trade_id, seq, position_id, "PAPER", row["arm"], pool, row["mint"], name,
                      entry_ts if entry_ts and entry_ts > 0 else None, exit_ts, entry_price,
                      exit_price, qty, usd, pnl_usd, pnl_pct, row["reason"], hold,
-                     batch_id, ordinal, SCHEMA_VERSION, now))
+                     source, batch_id, ordinal, SCHEMA_VERSION, now))
                 imported += 1
             con.execute(
                 "UPDATE import_batches SET rows_imported=?, rows_already_present=?, "
@@ -1341,13 +1352,17 @@ class SqliteTradeRepository:
                      reason=t.reason, hold_min=t.hold_min, source=t.source, params=t.params)
                 for t in items]
 
+    def known_trade_ids(self) -> set:
+        with self._read() as con:
+            return {r[0] for r in con.execute("SELECT trade_id FROM trades")}
+
     def paper_realized_pnl(self) -> float:
         """PAPER buying power includes trades moved to the retention archive."""
         with self._read() as con:
             row = con.execute(
                 "SELECT COALESCE(SUM(pnl_usd), 0) + COALESCE(("
                 "SELECT value FROM ledger_meta WHERE key='archived_paper_pnl_usd'), 0) "
-                "FROM trades WHERE mode='PAPER' AND pnl_pct IS NOT NULL"
+                "FROM trades WHERE mode='PAPER' AND pnl_pct IS NOT NULL AND source != 'transfer'"
             ).fetchone()
         return float(row[0])
 
@@ -1360,7 +1375,7 @@ class SqliteTradeRepository:
         """
         report = dict(cutoff_ts=cutoff_ts, selected=0, applied=False, archive=None, deleted=0)
         with self._write() as con:
-            found = con.execute("SELECT trade_id, position_id, pnl_usd, pnl_pct FROM trades "
+            found = con.execute("SELECT trade_id, position_id, pnl_usd, pnl_pct, source FROM trades "
                                 "WHERE mode='PAPER' AND exit_ts < ? ORDER BY seq",
                                 (cutoff_ts,)).fetchall()
             # Zdarzenia outbox trafiają do archiwum razem z transakcją. Niedostarczone
@@ -1382,8 +1397,8 @@ class SqliteTradeRepository:
                                      events)
             report["archive"] = archive
             if not reset_pnl:
-                archived_pnl = sum(pnl for _, _, pnl, pct in found
-                                   if pnl is not None and pct is not None)
+                archived_pnl = sum(pnl for _, _, pnl, pct, source in found
+                                   if pnl is not None and pct is not None and source != "transfer")
                 con.execute(
                     "INSERT INTO ledger_meta(key,value) VALUES ('archived_paper_pnl_usd',?) "
                     "ON CONFLICT(key) DO UPDATE SET value = value + excluded.value",

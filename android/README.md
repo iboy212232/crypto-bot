@@ -31,10 +31,12 @@ Android 8 lub nowszy, 64-bit. Ustawienia → Informacje o telefonie → 7 razy w
 
 ## Stan na 14.12.2026
 
-- **Kod apki nie był jeszcze ani razu zbudowany.** Spodziewaj się błędów przy pierwszej synchronizacji i buildzie.
-- Jest: usługa bota w procesie apki (osobny proces blokuje DuraSpeed na MediaTek; Stop zamyka proces i otwiera ekran na nowo), powiadomienie ze Stop, ekran Start ze Start/Stop i logiem.
-- Sprawdzone na PC: `android_entry.run_bot` rusza w trybie paper bez `solders`. 4 testy w `tests/` nie przechodzą na Windows także bez tych zmian.
-- Nie ma: ekranów z makiet, konfiguracji, portfela paper, limitu danych. Bot używa domyślnych ustawień i publicznego RPC.
+- Buduje się i działa na KM1070 (Android 10, arm64). Tylko tryb papier.
+- Są ekrany z makiet: Start, transakcje i wykresy, portfel demo i podgląd adresów, kreator, konfiguracja, klucze, doradca AI, samouczek, eksport, import, model ML.
+- Bot działa w procesie apki (osobny proces blokuje DuraSpeed na MediaTek; Stop zamyka proces i otwiera ekran na nowo).
+- Eksport i import robi `data_transfer.py` (zip z sumami, bez `.env` i kluczy). Panel webowy jeszcze go nie używa.
+- Nie ma: limitu danych 200 MB i retencji 30 dni, powiadomień o zdarzeniach, przełącznika "trenuj ML tylko przy ładowaniu".
+- Nie sprawdzone: noc ze zgaszonym ekranem, inne urządzenia.
 
 ## Co sprawdzić po pierwszym uruchomieniu
 

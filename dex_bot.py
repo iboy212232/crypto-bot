@@ -1175,10 +1175,12 @@ class Engine:
                 self._check_live_ledger_state(journal)
                 self._restore_paper_positions(journal)
                 rows = self.ledger.history_rows("PAPER")
-                usable = [r for r in rows if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
+                # przeniesione z innego urządzenia są tylko do wglądu i treningu, nie sterują silnikiem
+                own = [r for r in rows if r["source"] != "transfer"]
+                usable = [r for r in own if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
                 self.trades.extend(usable)
-                if len(usable) != len(rows):
-                    log.warning(f"historia PAPER: pominięto {len(rows) - len(usable)} "
+                if len(usable) != len(own):
+                    log.warning(f"historia PAPER: pominięto {len(own) - len(usable)} "
                                 "transakcji bez wyniku")
             except LedgerError as e:
                 log.error(f"historia PAPER nie została wczytana z ledgera: {e}")

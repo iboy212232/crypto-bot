@@ -65,7 +65,7 @@ private fun Field(form: Form, key: String, label: String, number: Boolean = fals
 }
 
 @Composable
-private fun Toggle(label: String, note: String, checked: Boolean, change: (Boolean) -> Unit) {
+internal fun Toggle(label: String, note: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label)

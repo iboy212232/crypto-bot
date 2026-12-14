@@ -137,6 +137,9 @@ fun App(activity: MainActivity) {
                             "config" -> ConfigScreen(activity) { detail = null }
                             "keys" -> KeysScreen(activity) { detail = null }
                             "ai" -> AiScreen(activity) { detail = null }
+                            "export" -> ExportScreen(activity) { detail = null }
+                            "import" -> ImportScreen(activity) { detail = null }
+                            "model" -> ModelScreen(activity, { detail = null }) { detail = it }
                             "deposit" -> DepositScreen(activity) { detail = null }
                             "watch" -> WatchScreen(activity, id) { detail = null }
                         }
@@ -382,6 +385,10 @@ private fun SettingsScreen(activity: MainActivity, d: JSONObject?, open: (String
     item { Panel({ open("ai") }) { Pair2("Doradca AI", "›") } }
     item { Panel({ open("setup") }) { Pair2("Kreator od początku", "4 kroki ›") } }
     item { Panel({ open("tour") }) { Pair2("Samouczek", "5 kroków ›") } }
+    item { Note("Dane i model") }
+    item { Panel({ open("export") }) { Pair2("Eksport danych", "›") } }
+    item { Panel({ open("import") }) { Pair2("Import danych", "›") } }
+    item { Panel({ open("model") }) { Pair2("Model ML", "›") } }
     item { Note("Telefon") }
     item {
         val allowed = activity.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(activity.packageName)

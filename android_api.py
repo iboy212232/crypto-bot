@@ -1,6 +1,7 @@
 """Dane dla ekranów apki: ten sam snapshot() co panel web, bez serwera HTTP."""
 import json
 import os
+import sqlite3
 import time
 
 import android_entry
@@ -128,7 +129,8 @@ def portfolio(data_dir):
     positions = _positions(app, s["positions"])
     me = android_wallet.identity(data_dir)
     added = android_wallet.deposits(app.paper_wallet.wallet_file(app.path(app.STATE_FILE)))
-    ops, curve = android_wallet.ledger(paper["start_usd"], me["created"], paper["trades"], positions, added)
+    own = [t for t in paper["trades"] if t.get("source") != "transfer"]   # import nie zmienia salda
+    ops, curve = android_wallet.ledger(paper["start_usd"], me["created"], own, positions, added)
     total = paper["cash_usd"] + android_wallet.open_value(positions)
     app.fx.refresh()
     rate = app.fx.get_rates()["sol_usd"]
@@ -190,6 +192,79 @@ def watch_view(data_dir, address, force):
 def watch_remove(data_dir, address):
     android_wallet.remove(data_dir, address)
     return json.dumps({"ok": True, "message": ""})
+
+
+def export_data(data_dir, dest, categories):
+    _app(data_dir)
+    import data_transfer
+    manifest = data_transfer.export(dest, json.loads(categories))
+    return json.dumps({"ok": True, "rows": {n: f["rows"] for n, f in manifest["files"].items()},
+                       "bytes": os.path.getsize(dest)})
+
+
+def import_preview(data_dir, path):
+    _app(data_dir)
+    import data_transfer
+    try:
+        return json.dumps(data_transfer.preview(path), allow_nan=False)
+    except ValueError as e:
+        return json.dumps({"error": str(e)})
+
+
+def import_apply(data_dir, path, categories):
+    app = _app(data_dir)
+    import data_transfer
+    try:
+        added = data_transfer.apply(path, json.loads(categories))
+    except ValueError as e:
+        return json.dumps({"ok": False, "message": str(e)})
+    if added.get("model"):                  # obcy model nigdy nie wchodzi od razu do działania
+        _set_ml_mode(app, "shadow")
+    return json.dumps({"ok": True, "added": added})
+
+
+def _set_ml_mode(app, mode):
+    if not os.path.exists(app.ENV_FILE):
+        open(app.ENV_FILE, "a").close()
+    app.SETUP.write_env({"ML_LEARNER_MODE": mode})
+    os.environ["ML_LEARNER_MODE"] = mode
+
+
+def model(data_dir):
+    app = _app(data_dir)
+    from ml.ml_base import strategy_learner as learner
+    prop = learner.active_proposal(learner.DEFAULT_DB)
+    out = {"mode": app.config_get("ML_LEARNER_MODE", "off"), "proposal": None}
+    if prop:
+        gate, mults = json.loads(prop["gate_json"]), json.loads(prop["mults_json"])
+        out["proposal"] = {
+            "ts": prop["ts"], "n_train": prop["n_train"], "cells": len(mults),
+            "imported": bool(gate.get("imported")), "delta_usd": gate.get("delta_usd"),
+            "delta_p05": gate.get("delta_p05"), "positive_folds": gate.get("positive_folds"),
+            "top": sorted(mults.items(), key=lambda kv: -abs(kv[1] - 1))[:8],
+        }
+    return json.dumps(out)
+
+
+def model_mode(data_dir, mode):
+    if mode not in ("off", "shadow", "active"):
+        return json.dumps({"ok": False, "message": "nieznany tryb"})
+    _set_ml_mode(_app(data_dir), mode)
+    return json.dumps({"ok": True, "message": ""})
+
+
+def model_train(data_dir):
+    _app(data_dir)
+    from ml.ml_base import strategy_learner as learner
+    try:
+        result = learner.retrain()
+    except (FileNotFoundError, KeyError, ValueError, sqlite3.OperationalError):
+        return json.dumps({"ok": False, "message":
+                           f"Za mało danych. Potrzeba ok. {learner.MIN_TRAIN + learner.MIN_OOS} zamkniętych transakcji."})
+    status = {"PROPOSED": "Jest nowa propozycja mnożników.",
+              "NO_EDGE": "Model nie znalazł przewagi poza próbą. Nic się nie zmienia.",
+              "INSUFFICIENT_DATA": f"Za mało danych. Potrzeba ok. {learner.MIN_TRAIN + learner.MIN_OOS} transakcji."}
+    return json.dumps({"ok": True, "message": status.get(result["status"], result["status"])})
 
 
 def state(data_dir):
