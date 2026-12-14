@@ -5,11 +5,15 @@ import json
 import logging
 import os
 import queue
+import re
 import socket
 import threading
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
+from urllib.parse import parse_qs, urlsplit
+
+import requests
 
 log = logging.getLogger("dexbot")
 
@@ -17,6 +21,44 @@ MAX_BODY = 5 * 1024 * 1024
 QUEUE_SIZE = 1000
 MAX_CONNECTIONS = 64  # each costs a handler and a timer thread
 DEADLINE_SEC = 30.0  # whole connection; the socket timeout alone lets a byte-by-byte client stay forever
+
+
+def api_key(rpc_url: str) -> str | None:
+    """The `api-key` of a Helius RPC URL; None for any other host."""
+    try:
+        url = urlsplit(rpc_url)
+        if not (url.hostname or "").endswith(".helius-rpc.com"):
+            return None
+    except ValueError:
+        return None
+    return parse_qs(url.query).get("api-key", [None])[0]
+
+
+def ensure_active(webhook_id: str, key: str) -> str:
+    """Re-enable the webhook if Helius disabled it: "active", "enabled", "unknown" or "error"."""
+    if not re.fullmatch(r"[A-Za-z0-9-]+", webhook_id):  # it becomes part of the URL path
+        log.warning("webhook: niepoprawny HELIUS_WEBHOOK_ID")
+        return "error"
+    url = f"https://mainnet.helius-rpc.com/v0/webhooks/{webhook_id}"
+    # No redirects: the key travels in the query string.
+    options = {"params": {"api-key": key}, "timeout": 10, "allow_redirects": False}
+    try:
+        response = requests.get(url, **options)
+        if response.status_code == 200:
+            body = response.json()
+            active = body.get("active") if isinstance(body, dict) else None
+            if active is True:
+                return "active"
+            if active is not False:
+                return "unknown"
+            response = requests.patch(url, json={"active": True}, **options)
+            if response.status_code == 200:
+                log.info("webhook: włączony ponownie")
+                return "enabled"
+        log.warning(f"webhook: sprawdzenie nieudane, HTTP {response.status_code}")
+    except (requests.RequestException, ValueError) as e:  # type only: the message carries the URL and key
+        log.warning(f"webhook: sprawdzenie nieudane: {type(e).__name__}")
+    return "error"
 
 
 def signature(tx: dict) -> str | None:

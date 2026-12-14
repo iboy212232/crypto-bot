@@ -265,7 +265,7 @@ class SourceSelectionTests(unittest.TestCase):
         with patch.dict(os.environ, env), \
                 patch.object(hw, "serve", side_effect=serve_error) as serve, \
                 patch.object(dex_bot, "_start_copy_thread") as poll:
-            for key in ("HELIUS_WEBHOOK_SECRET", "HELIUS_WEBHOOK_PORT"):
+            for key in ("HELIUS_WEBHOOK_SECRET", "HELIUS_WEBHOOK_PORT", "HELIUS_WEBHOOK_ID"):
                 if key not in env:
                     os.environ.pop(key, None)
             return dex_bot._start_copy_source(eng), serve, poll, eng
@@ -300,6 +300,105 @@ class SourceSelectionTests(unittest.TestCase):
                 self.assertEqual(source, "polling")
                 poll.assert_called_once_with(eng)
             self.assertNotIn("s3cret", "".join(logs.output))
+
+
+KEY = "k3y-secret"
+HOOK = "0f1e2d3c-aaaa-bbbb-cccc-123456789abc"
+HELIUS_RPC = f"https://mainnet.helius-rpc.com/?api-key={KEY}"
+
+
+def reply(body=None, status=200):
+    return MagicMock(status_code=status, json=MagicMock(return_value=body))
+
+
+class EnsureActiveTests(unittest.TestCase):
+    def run_it(self, get, patched=None, hook=HOOK):
+        with patch.object(hw.requests, "get", side_effect=[get]) as g, \
+                patch.object(hw.requests, "patch", side_effect=[patched or reply()]) as p:
+            return hw.ensure_active(hook, KEY), g, p
+
+    def test_api_key_only_from_helius_rpc_host(self):
+        self.assertEqual(hw.api_key(HELIUS_RPC), KEY)
+        for url in ("", "https://api.mainnet-beta.solana.com", "https://mainnet.helius-rpc.com/",
+                    f"https://helius-rpc.com.evil.io/?api-key={KEY}",
+                    f"https://evil-helius-rpc.com/?api-key={KEY}", "http://["):
+            self.assertIsNone(hw.api_key(url), url)
+
+    def test_active_webhook_is_left_alone(self):
+        result, get, patched = self.run_it(reply({"active": True}))
+        self.assertEqual(result, "active")
+        patched.assert_not_called()
+        self.assertEqual(get.call_args.args, (f"https://mainnet.helius-rpc.com/v0/webhooks/{HOOK}",))
+        self.assertEqual(get.call_args.kwargs,
+                         {"params": {"api-key": KEY}, "timeout": 10, "allow_redirects": False})
+
+    def test_disabled_webhook_is_enabled_once(self):
+        result, get, patched = self.run_it(reply({"active": False}))
+        self.assertEqual(result, "enabled")
+        patched.assert_called_once_with(get.call_args.args[0], json={"active": True}, **get.call_args.kwargs)
+
+    def test_missing_active_field_changes_nothing(self):
+        for body in ({}, {"active": "false"}, {"active": None}, []):
+            result, _, patched = self.run_it(reply(body))
+            self.assertEqual(result, "unknown", body)
+            patched.assert_not_called()
+
+    def test_failures_are_errors_and_never_log_the_key(self):
+        boom = requests.ConnectionError(f"url: /v0/webhooks/{HOOK}?api-key={KEY}")
+        cases = [(boom, None, "ConnectionError"), (reply({"active": False}), boom, "ConnectionError"),
+                 (reply(status=401), None, "401"), (reply(status=302), None, "302"),
+                 (reply({"active": False}), reply(status=500), "500")]
+        for get, patched, expected in cases:
+            with self.assertLogs("dexbot", "WARNING") as logs:
+                result = self.run_it(get, patched)[0]
+            self.assertEqual(result, "error")
+            self.assertIn(expected, "".join(logs.output))
+            self.assertNotIn(KEY, "".join(logs.output))
+
+    def test_suspicious_id_makes_no_request(self):
+        for hook in ("", "../x", "a/b", "a?b=1", "a#b", "abc\n", "a%2F"):
+            with self.assertLogs("dexbot", "WARNING") as logs:
+                result, get, patched = self.run_it(reply({"active": True}), hook=hook)
+            self.assertEqual(result, "error", hook)
+            get.assert_not_called()
+            patched.assert_not_called()
+            self.assertNotIn(KEY, "".join(logs.output))
+
+
+class Stop(BaseException):
+    pass
+
+
+class WebhookWatchTests(unittest.TestCase):
+    def start(self, env, rpc=HELIUS_RPC):
+        with patch.dict(os.environ, {"HELIUS_WEBHOOK_SECRET": "s", "HELIUS_WEBHOOK_PORT": "8766", **env}), \
+                patch.object(hw, "serve"), patch.object(dex_bot, "RPC", rpc), \
+                patch.object(dex_bot.threading, "Thread") as thread:
+            if "HELIUS_WEBHOOK_ID" not in env:
+                os.environ.pop("HELIUS_WEBHOOK_ID", None)
+            self.assertEqual(dex_bot._start_copy_source(MagicMock()), "webhook")
+        return thread
+
+    def test_id_starts_daemon_thread(self):
+        thread = self.start({"HELIUS_WEBHOOK_ID": f" {HOOK} "})
+        self.assertTrue(thread.call_args.kwargs["daemon"])
+        self.assertEqual(thread.call_args.kwargs["args"], (HOOK, KEY))
+        self.assertIs(thread.call_args.kwargs["target"], dex_bot._watch_webhook)
+        thread.return_value.start.assert_called_once()
+
+    def test_no_id_or_no_key_starts_nothing(self):
+        self.start({}).assert_not_called()
+        with self.assertLogs("dexbot", "WARNING"):
+            self.start({"HELIUS_WEBHOOK_ID": HOOK}, "https://api.mainnet-beta.solana.com").assert_not_called()
+
+    def test_loop_checks_hourly_and_survives_errors(self):
+        with patch.object(hw, "ensure_active", side_effect=[RuntimeError(KEY), "active"]) as ensure, \
+                patch.object(dex_bot.time, "sleep", side_effect=[None, Stop]) as sleep, \
+                self.assertLogs("dexbot", "ERROR") as logs, self.assertRaises(Stop):
+            dex_bot._watch_webhook(HOOK, KEY)
+        self.assertEqual(ensure.call_count, 2)
+        sleep.assert_called_with(3600)
+        self.assertNotIn(KEY, "".join(logs.output))
 
 
 if __name__ == "__main__":

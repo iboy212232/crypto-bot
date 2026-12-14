@@ -3442,6 +3442,16 @@ def _start_copy_thread(eng, interval=COPY_TICK_SEC):
     return thread
 
 
+def _watch_webhook(webhook_id: str, key: str):
+    """Helius wyłącza webhook po serii błędów dostarczenia: sprawdzaj go co godzinę."""
+    while True:
+        try:
+            helius_webhook.ensure_active(webhook_id, key)
+        except Exception as e:  # tylko typ: treść może zawierać URL z kluczem
+            log.error(f"webhook: błąd sprawdzania: {type(e).__name__}")
+        time.sleep(3600)
+
+
 def _start_copy_source(eng) -> str:
     """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
     secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
@@ -3455,9 +3465,18 @@ def _start_copy_source(eng) -> str:
             if not 0 < port < 65536:
                 raise ValueError("port poza zakresem 1-65535")
             helius_webhook.serve(port, secret, handle)
-            return "webhook"
         except (ValueError, OSError) as e:
             log.error(f"webhook: nie uruchomiono (HELIUS_WEBHOOK_PORT): {e}; zostaje odpytywanie")
+        else:
+            webhook_id = os.getenv("HELIUS_WEBHOOK_ID", "").strip()
+            if webhook_id:
+                key = helius_webhook.api_key(RPC)
+                if key:
+                    threading.Thread(target=_watch_webhook, args=(webhook_id, key),
+                                     daemon=True, name="webhook-watch").start()
+                else:
+                    log.warning("webhook: brak klucza Helius w SOLANA_RPC; bez ponownego włączania")
+            return "webhook"
     _start_copy_thread(eng)
     return "polling"
 
