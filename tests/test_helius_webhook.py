@@ -108,6 +108,23 @@ class EngineTests(unittest.TestCase):
         self.engine.copy_webhook_tx(t)
         self.assertTrue(self.engine.copy_webhook_tx(t))
 
+    def test_failed_decision_is_retried_on_redelivery(self):
+        del self.engine._copy_act                        # prawdziwa metoda
+        self.engine._copy_paper_positions = None         # domyślna baza projektu
+        self.engine._copy_paper = None
+        decider = self.engine._copy_decider = MagicMock()
+        decider.decide_signals.side_effect = [OSError("database is locked"), []]
+        t = self.buy()
+        with patch.object(self.engine, "_jupiter_adapter"), \
+                patch.object(dex_bot, "COPY_DECISION_ENABLED", True):
+            with self.assertLogs("dexbot", "WARNING"):
+                self.engine.copy_webhook_tx(t)
+            self.engine.copy_webhook_tx(t)
+            self.assertEqual(self.engine.copy_webhook_tx(t), [])
+        self.assertEqual(decider.decide_signals.call_count, 2)
+        first, retry = (c.args[0] for c in decider.decide_signals.call_args_list)
+        self.assertEqual([s.event_id for s in retry], [s.event_id for s in first])
+
 
 if __name__ == "__main__":
     unittest.main()

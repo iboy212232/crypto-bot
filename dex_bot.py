@@ -3315,14 +3315,13 @@ class Engine:
             except Exception as e:
                 log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {e}")
                 continue
-            self._copy_act(addr, signals)
-            if sig:
+            if self._copy_act(addr, signals) and sig:
                 self._copy_seen_sigs.append((sig, addr))
             out += signals
         return out
 
     def _copy_act(self, addr, signals):
-        """Decyzje i papierowe wykonanie dla sygnałów jednego portfela."""
+        """Decyzje i papierowe wykonanie dla sygnałów jednego portfela; False po błędzie."""
         if signals:
             log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
         if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
@@ -3355,7 +3354,9 @@ class Engine:
                     self._copy_last_fills = self._copy_paper.execute_decisions(
                         decisions, context=ctx)
             except Exception as e:
-                log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+                log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+                return False
+        return True
 
     # --- raport
     def report(self):
