@@ -385,6 +385,16 @@ class PanelTests(HistoryTestCase):
         self.assertEqual(paper["today_pnl_usd"], -2.0)
         self.assertEqual(paper["return_pct"], -1.6)              # -32 / (1000 + 1000)
 
+    def test_overdue_paper_after_restart_without_fresh_price(self):
+        self.patch_panel()
+        pos = dict(t0=time.time() - 1200, arm="momentum_fast", awaiting_price=True,
+                   ref=1, entry=1, wait_reason="missing_price")
+        Path(app.STATE_FILE).write_text(json.dumps({"pos": {"pool|momentum_fast": pos}}))
+        item = app.snapshot(include_copy=False)["positions"][0]
+        self.assertGreaterEqual(item["overdue_sec"], 300)
+        self.assertEqual(item["wait_reason"], "missing_price")
+        self.assertIsNone(item["pnl_pct"])
+
     def test_archived_pnl_remains_in_panel_and_engine_cash(self):
         self.import_rows(LEGACY_PAPER_TRADE_FIELDS, [legacy(1000, pnl_usd="-20")])
         self.patch_panel()
@@ -394,6 +404,8 @@ class PanelTests(HistoryTestCase):
             after = app.snapshot()["paper"]
         self.assertEqual(before, 980.0)
         self.assertEqual(after["cash_usd"], before)
+        self.assertEqual(after["lifetime_pnl_usd"], -20.0)
+        self.assertEqual(after["return_pct"], -2.0)
         self.assertEqual(after["n"], 0)
         with patch.object(dex_bot, "STATE_FILE", str(self.dir / "no_state.json")), \
                 patch.object(dex_bot, "WALLET_FILE", str(self.dir / "no_wallet.jsonl")), \

@@ -1,6 +1,7 @@
 """Narzędzia: raport przyrostu (tylko odczyt) i CLI retencji."""
 
 import hashlib
+from pathlib import Path
 import io
 import json
 import sqlite3
@@ -29,7 +30,7 @@ class GrowthReportTests(DedupeCase):
         watch.set_enabled(A, True)
 
     def report(self):
-        con = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)
+        con = sqlite3.connect(Path(self.db).resolve().as_uri() + "?mode=ro", uri=True)
         try:
             return wallet_growth_report.build_report(con, hours=1.0, now=T0 + 3000)
         finally:

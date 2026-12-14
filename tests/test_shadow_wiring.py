@@ -45,7 +45,8 @@ class RecordTests(unittest.TestCase):
 class EngineHookTests(unittest.TestCase):
     def engine(self):
         e = dex_bot.Engine.__new__(dex_bot.Engine)
-        e._shadow_adapter = None
+        e._copy_quote_client = None
+        e._jup_adapter_lock = threading.Lock()
         return e
 
     def test_disabled_makes_no_call(self):

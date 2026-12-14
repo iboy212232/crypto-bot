@@ -11,7 +11,7 @@ from .contracts import ImportRequest
 from .adapters.solarchive import SolArchiveAdapter
 from .adapters.pumpdata import PumpdataAdapter
 from .import_manager import run_import
-from .checkpoint import load_checkpoint
+from .checkpoint import load_checkpoint, save_checkpoint, mark_partition
 
 
 def _make_adapter(source):
@@ -283,7 +283,6 @@ def main(argv=None):
     if args.cmd == "features":
         from .features import compute_batch_feature_snapshots
         from .feature_registry import FEATURE_REGISTRY, list_features
-        from .checkpoint import load_checkpoint, save_checkpoint, mark_partition
         from .normalization import normalize_batch
 
         if args.list:
@@ -795,7 +794,6 @@ def main(argv=None):
         return 0
 
     if args.cmd == "verify":
-        from .checkpoint import load_checkpoint
         data_dir = Path(args.data_dir)
         errors = []
         manifests = []
