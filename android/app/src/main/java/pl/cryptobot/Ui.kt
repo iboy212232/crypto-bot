@@ -73,6 +73,12 @@ fun App(activity: MainActivity) {
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(detail != null) { detail = null }
     var snap by remember { mutableStateOf(Snapshot(false, null, null, emptyList())) }
+    // kreator sam się otwiera, dopóki bot nie jest skonfigurowany
+    var offeredSetup by rememberSaveable { mutableStateOf(false) }
+    if (!offeredSetup && snap.data?.optBoolean("configured", true) == false) {
+        offeredSetup = true
+        detail = "setup"
+    }
     val owner = LocalLifecycleOwner.current
     // odświeżamy tylko, gdy ekran jest widoczny
     LaunchedEffect(owner) {
@@ -108,16 +114,22 @@ fun App(activity: MainActivity) {
                     snap.error?.let { Note("Nie można odczytać danych: $it", Minus) }
                     if (d != null) {
                         val id = d.substringAfter(':')
-                        if (d.startsWith("pos:")) PositionScreen(activity, snap.data, id) { detail = null }
-                        else TradeScreen(activity, id) { detail = null }
+                        when (d.substringBefore(':')) {
+                            "pos" -> PositionScreen(activity, snap.data, id) { detail = null }
+                            "trade" -> TradeScreen(activity, id) { detail = null }
+                            "setup" -> SetupWizard(activity) { detail = null }
+                            "config" -> ConfigScreen(activity) { detail = null }
+                            "keys" -> KeysScreen(activity) { detail = null }
+                            "ai" -> AiScreen(activity) { detail = null }
+                        }
                     } else when (tab) {
                         Tab.START -> StartScreen(activity, snap, { tab = Tab.TRADES }) { detail = "pos:$it" }
                         Tab.TRADES -> TradesScreen(snap.data) { detail = "trade:$it" }
                         Tab.LOG -> LogScreen(activity, snap.log)
-                        Tab.SETTINGS -> SettingsScreen(activity, snap.data)
+                        Tab.SETTINGS -> SettingsScreen(activity, snap.data) { detail = it }
                     }
                 }
-                NavBar(tab) { tab = it; detail = null }
+                if (detail != "setup") NavBar(tab) { tab = it; detail = null }
             }
         }
     }
@@ -311,20 +323,12 @@ private fun LogScreen(activity: MainActivity, lines: List<String>) {
 }
 
 @Composable
-private fun SettingsScreen(activity: MainActivity, d: JSONObject?) = Screen {
-    if (d != null) {
-        item { Note("Bot (na razie tylko podgląd)") }
-        item {
-            Panel {
-                Pair2("Tryb", "papier")
-                Pair2("Kwota transakcji", "%.0f $".format(PL, d.getDouble("trade_usd")))
-                Pair2("Saldo startowe", "%.0f $".format(PL, d.getDouble("start_usd")))
-                Pair2("Min. płynność", "${d.getString("min_liq")} $")
-                Pair2("Min. wiek tokena", "${d.getString("min_age")} min")
-                Pair2("Skan co", "${d.getString("scan_sec")} s")
-            }
-        }
-    }
+private fun SettingsScreen(activity: MainActivity, d: JSONObject?, open: (String) -> Unit) = Screen {
+    item { Note("Bot") }
+    item { Panel({ open("config") }) { Pair2("Konfiguracja bota", d?.let { "Papier, %.0f $ ›".format(PL, it.getDouble("trade_usd")) } ?: "›") } }
+    item { Panel({ open("keys") }) { Pair2("Klucze API", "›") } }
+    item { Panel({ open("ai") }) { Pair2("Doradca AI", "›") } }
+    item { Panel({ open("setup") }) { Pair2("Kreator od początku", "4 kroki ›") } }
     item { Note("Telefon") }
     item {
         val allowed = activity.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(activity.packageName)

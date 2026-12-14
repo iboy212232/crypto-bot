@@ -2,6 +2,7 @@ package pl.cryptobot
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -15,6 +16,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         setContent { App(this) }
+        // po "zapisz i zrestartuj" bot rusza od nowa w świeżym procesie
+        if (prefs(this).getBoolean("start_bot", false)) {
+            prefs(this).edit().remove("start_bot").apply()
+            startForegroundService(Intent(this, BotService::class.java))
+        }
     }
 
     override fun onStart() {
@@ -26,6 +32,8 @@ class MainActivity : ComponentActivity() {
         visible = false
         super.onStop()
     }
+
+    fun restartBot() = startService(Intent(this, BotService::class.java).setAction(BotService.ACTION_RESTART))
 
     fun toggle(running: Boolean) {
         val intent = Intent(this, BotService::class.java)
@@ -40,5 +48,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         var visible = false
             private set
+
+        fun prefs(context: Context) = context.getSharedPreferences("app", Context.MODE_PRIVATE)
     }
 }

@@ -21,6 +21,10 @@ def call(data_dir, expr="android_api.state(d)"):
     return json.loads(out.stdout.splitlines()[-1])
 
 
+def save(changes):
+    return f"android_api.save(d, {json.dumps(changes)!r})"
+
+
 class BotLogTest(unittest.TestCase):
     def test_log_reaches_file_when_screen_imported_the_bot_first(self):
         code = (
@@ -40,10 +44,24 @@ class AndroidApiTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
+        # pusty .env: panel nie skopiuje tu pliku z repo (w APK go nie ma)
+        open(os.path.join(self.dir, ".env"), "w").close()
 
     def test_empty_phone(self):
         s = call(self.dir)
         self.assertEqual((s["trades"], s["positions"], s["today_n"]), ([], [], 0))
+
+    def test_setup_saves_and_never_returns_secrets(self):
+        self.assertFalse(call(self.dir, "android_api.config(d)")["configured"])
+        r = call(self.dir, save({"trade_usd": "12,5", "jupiter": "tajny-klucz"}))
+        self.assertTrue(r["ok"], r)
+        c = call(self.dir, "android_api.config(d)")
+        self.assertEqual((c["configured"], c["trade_usd"], c["keys"]["jupiter"], c["own_rpc"]), (True, "12.5", True, False))
+        self.assertNotIn("tajny-klucz", json.dumps(c))
+        with open(os.path.join(self.dir, ".env"), encoding="utf-8") as fh:
+            self.assertIn("LIVE_MODE=quote", fh.read())
+        bad = call(self.dir, save({"min_liq": "abc"}))
+        self.assertFalse(bad["ok"])
 
     def test_position_and_trade_reach_the_screens(self):
         now = time.time()

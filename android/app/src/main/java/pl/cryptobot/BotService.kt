@@ -30,7 +30,8 @@ class BotService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent?.action == ACTION_STOP || intent?.action == ACTION_RESTART) {
+            if (intent.action == ACTION_RESTART) MainActivity.prefs(this).edit().putBoolean("start_bot", true).commit()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -87,6 +88,7 @@ class BotService : Service() {
 
     companion object {
         const val ACTION_STOP = "pl.cryptobot.STOP"
+        const val ACTION_RESTART = "pl.cryptobot.RESTART"
 
         @Volatile
         var running = false

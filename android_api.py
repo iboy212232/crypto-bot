@@ -1,5 +1,6 @@
 """Dane dla ekranów apki: ten sam snapshot() co panel web, bez serwera HTTP."""
 import json
+import os
 import time
 
 import android_entry
@@ -57,6 +58,67 @@ def trade(data_dir, trade_id):
     }, allow_nan=False)
 
 
+KEYS = {"jupiter": "JUPITER_API_KEY", "dexscreener_api_key": "DEXSCREENER_API_KEY",
+        "rugcheck_api_key": "RUGCHECK_API_KEY", "x_bearer_token": "X_BEARER_TOKEN", "ai_key": "AI_ADVISOR_KEY"}
+# pole formularza -> (zmienna .env, domyślna)
+FIELDS = {
+    "trade_usd": ("TRADE_USD", "10"), "demo_start": ("DEMO_START_USD", "1000"),
+    "max_position": ("MAX_POSITION_USD", "100"), "min_age": ("MIN_AGE_MIN", "10"),
+    "min_liq": ("MIN_LIQ", "15000"), "scan_sec": ("SCAN_SEC", "150"), "risk_mult": ("MAX_RISK_MULT", "2.0"),
+    "ai_mode": ("AI_MODE", "off"), "ai_url": ("AI_ADVISOR_URL", ""), "ai_model": ("AI_ADVISOR_MODEL", ""),
+    "wallet_name": ("DEMO_WALLET_NAME", "Demo"),
+}
+
+
+def _current_rpc(app):
+    rpc = app.config_get("SOLANA_RPC", app.SETUP.PUBLIC_RPC)
+    return "" if rpc == app.SETUP.PUBLIC_RPC else rpc
+
+
+def config(data_dir):
+    """Wartości formularzy. Sekretów nie zwracamy, tylko informację, że są zapisane."""
+    app = _app(data_dir)
+    out = {field: app.config_get(env, default) for field, (env, default) in FIELDS.items()}
+    out["configured"] = bool(app.SETUP.read_env(app.ENV_FILE))
+    out["own_rpc"] = bool(_current_rpc(app))
+    out["keys"] = {field: bool(app.config_get(env, "")) for field, env in KEYS.items()}
+    out["x_verify_required"] = app.config_get("X_VERIFY_REQUIRED", "false").lower() in ("1", "true", "yes")
+    return json.dumps(out)
+
+
+def save(data_dir, changes):
+    """Zapis przez kreator panelu (ta sama walidacja). ``changes``: JSON tylko ze zmienionymi polami."""
+    app = _app(data_dir)
+    changes = json.loads(changes)
+    data = json.loads(config(data_dir))
+    data.update(changes)
+    for field in ("trade_usd", "demo_start", "max_position", "min_age", "min_liq", "scan_sec", "risk_mult"):
+        data[field] = str(data[field]).replace(",", ".").strip()
+    rpc = (changes.get("rpc_url") or "").strip()
+    if not changes.get("public_rpc"):
+        rpc = rpc or _current_rpc(app)
+    else:
+        rpc = ""
+    data.update(mode="quote", rpc_mode="custom" if rpc else "public", rpc_url=rpc)
+    if not os.path.exists(app.ENV_FILE):
+        open(app.ENV_FILE, "a").close()   # bez pliku zapis szukałby .env.example, którego nie ma w APK
+    ok, message, extra = app.save_setup(data)
+    if ok:
+        app.SETUP.write_env({"DEMO_WALLET_NAME": str(data["wallet_name"]).strip()[:40] or "Demo"})
+        os.environ["DEMO_WALLET_NAME"] = str(data["wallet_name"]).strip()[:40] or "Demo"
+        message = extra.get("warning") or "Zapisano"
+    return json.dumps({"ok": ok, "message": message})
+
+
+def check_rpc(data_dir, url):
+    app = _app(data_dir)
+    url = url.strip() or _current_rpc(app) or app.SETUP.PUBLIC_RPC
+    started = time.monotonic()
+    ok, why = app.SETUP.valid_rpc(url)
+    ms = round((time.monotonic() - started) * 1000)
+    return json.dumps({"ok": ok, "message": f"Połączono, odpowiedź w {ms} ms" if ok else why})
+
+
 def state(data_dir):
     app = _app(data_dir)
     s = app.snapshot(include_copy=False)
@@ -72,6 +134,8 @@ def state(data_dir):
         "equity_usd": paper["equity_usd"],
         "positions": _positions(app, s["positions"]),
         # shortcut: tylko 300 najnowszych, stronicowanie gdy historia urośnie
+        "configured": bool(app.SETUP.read_env(app.ENV_FILE)),
+        "wallet_name": app.config_get("DEMO_WALLET_NAME", "Demo"),
         "trades": [{k: t[k] for k in ("trade_id", "ts", "name", "reason", "pnl_usd", "pnl_pct")}
                    for t in paper["trades"][:300]],
         "trade_usd": s["trade_usd"],
