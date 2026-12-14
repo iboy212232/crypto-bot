@@ -49,6 +49,11 @@ Natywny, bez `WebView`. Python i jego API (`/api/state`, `/api/trades`, `/api/st
 | Transakcje | historia zamkniętych |
 | Log | ostatnie linie bota |
 | Ustawienia | tryb, najważniejsze parametry, limit danych |
+| Pierwsze uruchomienie | kreator: tryb i RPC, kwoty, filtry, zgody na pracę w tle |
+| Konfiguracja bota | te same pola później, plus klucze API i doradca AI |
+
+Kreator i konfiguracja zapisują przez istniejące `/api/setup` (ta sama walidacja co w panelu web). Kreator otwiera się, dopóki bot nie jest skonfigurowany; można go uruchomić ponownie z Ustawień.
+
 
 Później: wykresy, skaner, ML, portfele, pełna administracja. Cena podejścia: każda nowa funkcja panelu web wymaga osobnego ekranu w apce.
 
