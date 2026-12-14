@@ -1,10 +1,19 @@
 """Helius raw webhook: parser of transactions into before/after wallet snapshots."""
 
+import os
+import tempfile
+import time
 import unittest
+from unittest.mock import MagicMock, patch
 
+import dex_bot
 import helius_webhook as hw
+from ml.ml_base import copy_trading as ct
+from ml.ml_base import wallet
 
 W = "Wallet1111"
+W2 = "Wallet2222"
+MINT = "MintAaaa"
 
 
 def bal(owner, mint, ui):
@@ -52,6 +61,52 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(self.pairs([{"owner": W, "mint": "M"}], [bal(W, "M", "7")]), [])
         for junk in ({}, {"meta": None}, "x", None):
             self.assertEqual(hw.snapshots(junk, {W}), [])
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = os.path.join(tmp.name, "copy.db")
+        self.engine = dex_bot.Engine(persist=False)
+        self.engine._copy_trader = ct.CopyTrader(db_path=self.db)
+        self.engine._copy_trader.add_watch(W)
+        self.engine._copy_act = MagicMock()
+
+    def buy(self, age=0, owners=(W,), **kw):
+        return tx([], [bal(o, MINT, "7") for o in owners], ts=time.time() - age, **kw)
+
+    def test_buy_makes_one_signal_and_redelivery_does_nothing(self):
+        t = self.buy()
+        first = self.engine.copy_webhook_tx(t)
+        self.assertEqual([s.action for s in first], [ct.ACTION_BUY])
+        self.assertEqual(self.engine.copy_webhook_tx(t), [])
+        self.engine._copy_act.assert_called_once()
+        self.assertIsNone(wallet.latest_wallet_snapshot(W, db_path=self.db))
+
+    def test_old_event_gives_no_signal(self):
+        self.assertEqual(self.engine.copy_webhook_tx(self.buy(age=120)), [])
+
+    def test_failed_write_is_retried_on_redelivery_without_repeating_the_rest(self):
+        self.engine._copy_trader.add_watch(W2)
+        t = self.buy(owners=(W, W2))
+        real = self.engine._copy_trader.check_wallet_atomic
+
+        def flaky(current, previous, **kw):
+            if current["address"] == W2:
+                raise OSError("database is locked")
+            return real(current, previous, **kw)
+
+        with patch.object(self.engine._copy_trader, "check_wallet_atomic", flaky), \
+                self.assertLogs("dexbot", "WARNING"):
+            self.assertEqual([s.address for s in self.engine.copy_webhook_tx(t)], [W])
+        self.assertEqual([s.address for s in self.engine.copy_webhook_tx(t)], [W2])
+        self.assertEqual(self.engine._copy_act.call_count, 2)
+
+    def test_without_signature_there_is_no_deduplication(self):
+        t = self.buy()
+        t["transaction"] = {}
+        self.engine.copy_webhook_tx(t)
+        self.assertTrue(self.engine.copy_webhook_tx(t))
 
 
 if __name__ == "__main__":

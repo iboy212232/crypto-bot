@@ -38,6 +38,7 @@ Uruchom:  python dex_bot.py
 # 10. Kopiowanie sygnałów (copy_tick)
 import os, sys, json, csv, time, logging, statistics, random, threading, traceback, uuid
 import faulthandler
+from collections import deque
 from contextlib import contextmanager
 import datetime as dt
 from math import isfinite
@@ -50,6 +51,7 @@ import shadow
 import paper_wallet
 import price_trail
 import trade_retention
+import helius_webhook
 import token_intel
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
@@ -1120,6 +1122,7 @@ class Engine:
         self._copy_prev = {}
         self._copy_last_fx = 0.0
         self._copy_wallet_offset = 0
+        self._copy_seen_sigs = deque(maxlen=2000)     # (podpis, portfel) obsłużone z webhooka
         if persist:
             self._load()
 
@@ -3283,39 +3286,76 @@ class Engine:
                 log.debug(f"copy_tick[{addr[:8]}]: atomic batch failed: {e}")
                 signals = []
             self._copy_prev[addr] = current
-            if signals:
-                log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
-            if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
-                # Stage 3: every proposal goes through the central Engine risk
-                # gate. No signing, order submission or real execution exists.
-                self._jupiter_adapter()
-                try:
-                    ctx = {
-                        "wallet_status": "ACTIVE",
-                        "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
-                        "slippage_bps": None,
-                        "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
-                    }
-                    # SELL sizing must be based on the actual Paper position.
-                    positions = {}
-                    if self._copy_paper_positions is not None:
-                        try:
-                            positions = {
-                                p["mint"]: p for p in
-                                self._copy_paper_positions.positions(address=addr)
-                            }
-                        except Exception:
-                            positions = {}
-                    decisions = self._copy_decider.decide_signals(
-                        signals, context=ctx, positions=positions,
-                        quote_client=self._copy_quote_client)
-                    self._copy_last_decisions = decisions
-                    # Stage 4: PAPER only. The adapter has no signer/send path.
-                    if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
-                        self._copy_last_fills = self._copy_paper.execute_decisions(
-                            decisions, context=ctx)
-                except Exception as e:
-                    log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+            self._copy_act(addr, signals)
+
+    def copy_webhook_tx(self, tx):
+        """Sygnały kopiowania z jednej transakcji `raw` webhooka Helius."""
+        if self._copy_trader is None:
+            return []
+        self._copy_trader.auto_copy = COPY_AUTO_COPY
+        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
+        try:
+            watched = set(self._copy_trader.watchlist.addresses(enabled_only=True))
+        except Exception as e:
+            log.warning(f"copy_webhook: nie można pobrać watchlisty: {e}")
+            return []
+        sig, out = helius_webhook.signature(tx), []
+        for prev, cur in helius_webhook.snapshots(tx, watched):
+            addr = cur["address"]
+            # Per portfel: ponowna dostawa po częściowym błędzie nie powtarza udanych.
+            if sig and (sig, addr) in self._copy_seen_sigs:
+                continue
+            try:
+                # Częściowa migawka nie może trafić do bazy, z której czyta odpytywanie.
+                signals = self._copy_trader.check_wallet_atomic(
+                    cur, prev, baseline_ts=prev["timestamp"],
+                    max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
+                    max_snapshot_gap_sec=COPY_MAX_SNAPSHOT_GAP_SEC,
+                    persist_snapshot=False)
+            except Exception as e:
+                log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {e}")
+                continue
+            self._copy_act(addr, signals)
+            if sig:
+                self._copy_seen_sigs.append((sig, addr))
+            out += signals
+        return out
+
+    def _copy_act(self, addr, signals):
+        """Decyzje i papierowe wykonanie dla sygnałów jednego portfela."""
+        if signals:
+            log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
+        if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
+            # Stage 3: every proposal goes through the central Engine risk
+            # gate. No signing, order submission or real execution exists.
+            self._jupiter_adapter()
+            try:
+                ctx = {
+                    "wallet_status": "ACTIVE",
+                    "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                    "slippage_bps": None,
+                    "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
+                }
+                # SELL sizing must be based on the actual Paper position.
+                positions = {}
+                if self._copy_paper_positions is not None:
+                    try:
+                        positions = {
+                            p["mint"]: p for p in
+                            self._copy_paper_positions.positions(address=addr)
+                        }
+                    except Exception:
+                        positions = {}
+                decisions = self._copy_decider.decide_signals(
+                    signals, context=ctx, positions=positions,
+                    quote_client=self._copy_quote_client)
+                self._copy_last_decisions = decisions
+                # Stage 4: PAPER only. The adapter has no signer/send path.
+                if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
+                    self._copy_last_fills = self._copy_paper.execute_decisions(
+                        decisions, context=ctx)
+            except Exception as e:
+                log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
 
     # --- raport
     def report(self):
