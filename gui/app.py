@@ -1870,6 +1870,9 @@ def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
 
 # --- proces bota ----------------------------------------------------------
 
+RESTART_DELAYS = (10, 30, 60, 300)        # sekundy; ostatnia powtarza się
+STABLE_AFTER = 600                        # tyle działania zeruje odstępy
+
 class Bot:
     """Panel startuje bota jako osobny proces - dokładnie to samo, co ręczne
     `python dex_bot.py`, tylko z przechwyconym wyjściem."""
@@ -1877,7 +1880,62 @@ class Bot:
     def __init__(self):
         self.proc = None
         self.logs = deque(maxlen=500)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()      # restart i nadzorca wołają start/stop pod blokadą
+        self._reset_backoff()
+
+    def _reset_backoff(self):
+        self._attempts, self._retry_at, self._up_since = 0, None, None
+
+    def _desired_file(self):
+        return os.path.join(os.path.dirname(path(STATE_FILE)), "bot_desired.json")
+
+    def desired(self):
+        """Czy bot ma działać. Brak albo uszkodzony plik = nie."""
+        try:
+            with open(self._desired_file(), encoding="utf-8") as fh:
+                return json.load(fh)["desired"] is True
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def set_desired(self, value):
+        with self.lock:
+            self._reset_backoff()
+            target = self._desired_file()
+            try:
+                with open(target + ".tmp", "w", encoding="utf-8") as fh:
+                    json.dump({"desired": bool(value)}, fh)
+                os.replace(target + ".tmp", target)
+            except OSError as e:
+                self.pump(f"GUI: nie mogę zapisać {target}: {e}")
+
+    def restart(self):
+        with self.lock:
+            self.stop()
+            return self.start()
+
+    def supervise(self, now):
+        """Jedno sprawdzenie nadzorcy; True, gdy wystartował bota."""
+        with self.lock:
+            if not self.desired():
+                return False
+            if self.running():
+                self._retry_at = None
+                if self._up_since is None:
+                    self._up_since = now
+                elif now - self._up_since >= STABLE_AFTER:
+                    self._attempts = 0
+                return False
+            self._up_since = None
+            if external_pids():
+                self._retry_at = None
+                return False
+            if self._retry_at is None:
+                self._retry_at = now + RESTART_DELAYS[min(self._attempts, len(RESTART_DELAYS) - 1)]
+            if now < self._retry_at:
+                return False
+            self._attempts += 1
+            self._retry_at = None
+            return self.start()[0]
 
     def command(self):
         cmd = os.getenv("GUI_BOT_CMD", "").strip()
@@ -1926,6 +1984,17 @@ class Bot:
 
 
 BOT = Bot()
+
+
+def _supervise_loop(stop, interval=5.0):
+    while not stop.wait(interval):
+        try:
+            if BOT.supervise(time.monotonic()):
+                from settings_admin import notify
+                notify.emit("bot_restarted", str(time.time()), "CryptoBot: bot wznowiony",
+                            "Panel uruchomił bota ponownie.")
+        except Exception as e:                  # nadzorca nie może umrzeć
+            BOT.pump(f"GUI: błąd nadzorcy bota: {type(e).__name__}: {e}")
 
 
 def external_pids():
@@ -2112,8 +2181,7 @@ def save_setup(data):
 
     restarted = False
     if BOT.running():
-        BOT.stop()
-        restarted, bot_msg = BOT.start()
+        restarted, bot_msg = BOT.restart()
         msg += " · bot: " + bot_msg
     elif external_pids():
         msg += " · bot działa poza panelem, zrestartuj go ręcznie"
@@ -2530,8 +2598,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_promote_stage())
             return
         if self.path == "/api/start":
+            BOT.set_desired(True)
             ok, msg = BOT.start()
         elif self.path == "/api/stop":
+            BOT.set_desired(False)          # przed stop(), żeby nadzorca go nie wznowił
             ok, msg = BOT.stop()
         elif self.path == "/api/setup":
             try:
@@ -2700,15 +2770,23 @@ def main():
                          f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8766 python gui.py")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C kończy panel i bota z panelu)")
+    stop_supervisor = threading.Event()
+    supervisor = threading.Thread(target=_supervise_loop, args=(stop_supervisor,),
+                                  name="bot-supervisor", daemon=True)
     try:
         if os.getenv("GUI_AUTOSTART", "").strip() == "1":
+            BOT.set_desired(True)
             ok, message = BOT.start()
             if not ok:
                 raise SystemExit(f"Nie mogę uruchomić bota: {message}")
+        supervisor.start()
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_supervisor.set()               # nadzorca nie może wznowić zamykanego bota
+        if supervisor.is_alive():
+            supervisor.join(timeout=15)
         srv.server_close()
         if BOT.running():
             print("Zatrzymuję bota uruchomionego z panelu...")
