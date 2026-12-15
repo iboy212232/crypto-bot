@@ -37,10 +37,13 @@ class StageState:
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("stage") in STAGES:
-                self.stage = d["stage"]
-                self.clean_streak = max(0, int(d.get("clean_streak", 0)))
-                self.history = list(d.get("history") or [])
+            stage = d.get("stage")
+            streak = d.get("clean_streak", 0)
+            history = d.get("history", [])
+            if (type(stage) is int and stage in STAGES and type(streak) is int
+                    and streak >= 0 and isinstance(history, list)
+                    and all(isinstance(s, str) for s in history)):
+                self.stage, self.clean_streak, self.history = stage, streak, history
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 

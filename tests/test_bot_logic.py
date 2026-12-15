@@ -151,6 +151,7 @@ class ExitRuleTests(unittest.TestCase):
 
 
 class EntryPolicyTests(unittest.TestCase):
+    @patch("dex_bot.PAPER_SINGLE_PER_MINT", False)
     def test_first_entry_pass_may_open_matching_arms_together(self):
         engine = dex_bot.Engine(persist=False)
         with (

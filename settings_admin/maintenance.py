@@ -63,8 +63,12 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _open_readonly(path):
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+
+
 def _integrity(path):
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    con = _open_readonly(path)
     try:
         return con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
@@ -78,7 +82,7 @@ def _copy(name, src, dest):
         return
     with open(dest, "xb"):
         pass
-    con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    con = _open_readonly(src)
     try:
         target = sqlite3.connect(str(dest))
         try:
@@ -208,8 +212,8 @@ def import_dry_run(name, root=None, target=None):
         out["ledger"] = None
         return out
     query = "SELECT trade_id, mode, pnl_usd, pnl_sol, exit_ts FROM trades"
-    src = sqlite3.connect(f"file:{folder / 'ledger.sqlite3'}?mode=ro", uri=True)
-    dst = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+    src = _open_readonly(folder / 'ledger.sqlite3')
+    dst = _open_readonly(target)
     try:
         mine = {r[0]: r[1:] for r in dst.execute(query)}
         theirs = {r[0]: r[1:] for r in src.execute(query)}
@@ -298,7 +302,7 @@ def _log(actor, operation, backup, outcome):
 
 
 def _counts(path):
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    con = _open_readonly(path)
     try:
         one = lambda q: con.execute(q).fetchone()[0]
         return dict(

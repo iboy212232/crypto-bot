@@ -147,7 +147,9 @@ def _con(db_path):
       cell TEXT, proposed_mult REAL, applied_mult REAL, pnl_usd REAL);""")
     have = {r[1] for r in con.execute("PRAGMA table_info(learner_shadow)")}
     for col, typ in (("grp", "TEXT"), ("veto", "INTEGER"), ("pnl_pct", "REAL"), ("model_version", "TEXT"),
-                     ("decision_id", "TEXT"), ("features_json", "TEXT")):
+                     ("decision_id", "TEXT"), ("features_json", "TEXT"),
+                     ("base_mult", "REAL"), ("ml_mult", "REAL"), ("actual_usd", "REAL"),
+                     ("proposed_usd", "REAL")):
         if col not in have:
             con.execute(f"ALTER TABLE learner_shadow ADD COLUMN {col} {typ}")
     return con
@@ -238,35 +240,58 @@ def decide(mint, arm, liq, age_min, pc_m5, applied_mult=1.0, mode="shadow", live
     version = f"learner-p{prop['id']}" if prop else "none"
     con = _con(db_path)
     try:
-        con.execute("INSERT INTO learner_shadow(ts,proposal_id,mint,arm,cell,proposed_mult,applied_mult,grp,veto,"
-                    "model_version,features_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        cursor = con.execute("INSERT INTO learner_shadow(ts,proposal_id,mint,arm,cell,proposed_mult,applied_mult,grp,veto,"
+                    "model_version,features_json,base_mult,ml_mult) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (time.time(), prop["id"] if prop else None, mint, arm, cell, proposed,
                      0.0 if veto else applied_mult * mult, group, int(veto), version,
-                     json.dumps({"liq": liq, "age_min": age_min, "pc_m5": pc_m5})))
+                     json.dumps({"liq": liq, "age_min": age_min, "pc_m5": pc_m5}), applied_mult, mult))
+        shadow_id = cursor.lastrowid
         con.commit()
     finally:
         con.close()
     log.info(f"[ML] mode={mode} group={group} {arm} {mint[:8]} cell={cell} proposed={proposed:.2f} "
              f"applied={'VETO' if veto else f'{mult:.2f}'} model={version}")
-    return {"mult": mult, "veto": veto, "group": group}
+    return {"mult": mult, "veto": veto, "group": group, "shadow_id": shadow_id, "proposed": proposed}
 
 
-def attach_decision(mint, arm, decision_id, db_path=DEFAULT_DB):
+def attach_decision(mint, arm, decision_id, db_path=DEFAULT_DB, *, shadow_id=None,
+                    actual_usd=None, proposed_usd=None):
     con = _con(db_path)
     try:
-        con.execute("UPDATE learner_shadow SET decision_id=? WHERE id=(SELECT MAX(id) FROM learner_shadow "
-                    "WHERE mint=? AND arm=? AND decision_id IS NULL AND veto=0)", (decision_id, mint, arm))
+        # Legacy callers without a row id may bind only an unambiguous entry.
+        if shadow_id is None:
+            rows = con.execute("SELECT id FROM learner_shadow WHERE mint=? AND arm=? "
+                               "AND decision_id IS NULL AND veto=0 LIMIT 2", (mint, arm)).fetchall()
+            if len(rows) != 1:
+                return False
+            shadow_id = rows[0][0]
+        cur = con.execute("UPDATE learner_shadow SET decision_id=?, actual_usd=?, proposed_usd=? "
+                          "WHERE id=? AND mint=? AND arm=? AND decision_id IS NULL AND veto=0 "
+                          "AND NOT EXISTS (SELECT 1 FROM learner_shadow WHERE decision_id=?)",
+                          (decision_id, actual_usd, proposed_usd, shadow_id, mint, arm, decision_id))
         con.commit()
+        return cur.rowcount == 1
     finally:
         con.close()
 
 
-def label_shadow(mint, arm, pnl_usd, pnl_pct=None, db_path=DEFAULT_DB):
+def label_shadow(mint, arm, pnl_usd, pnl_pct=None, db_path=DEFAULT_DB, *, decision_id=None):
     con = _con(db_path)
     try:
-        con.execute("UPDATE learner_shadow SET pnl_usd=?, pnl_pct=? WHERE id=(SELECT MAX(id) FROM learner_shadow "
-                    "WHERE mint=? AND arm=? AND pnl_usd IS NULL AND veto=0)", (pnl_usd, pnl_pct, mint, arm))
+        if decision_id is None:
+            rows = con.execute("SELECT decision_id FROM learner_shadow WHERE mint=? AND arm=? "
+                               "AND decision_id IS NOT NULL AND veto=0 LIMIT 2", (mint, arm)).fetchall()
+            if len(rows) != 1:
+                return False
+            decision_id = rows[0][0]
+        cur = con.execute("UPDATE learner_shadow SET pnl_usd=?, pnl_pct=? WHERE decision_id=? "
+                          "AND mint=? AND arm=? AND pnl_usd IS NULL AND veto=0",
+                          (pnl_usd, pnl_pct, decision_id, mint, arm))
+        if cur.rowcount != 1:
+            con.rollback()
+            return False
         con.commit()
+        return True
     finally:
         con.close()
 
@@ -311,7 +336,11 @@ def shadow_report(db_path=DEFAULT_DB):
             "SELECT grp, COUNT(*) n, AVG(pnl_pct*applied_mult) w_ret, SUM(pnl_usd) pnl FROM learner_shadow "
             "WHERE pnl_usd IS NOT NULL GROUP BY grp")}
         r = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl_usd),0), "
-                        "COALESCE(SUM(pnl_usd/NULLIF(applied_mult,0)*proposed_mult),0) FROM learner_shadow "
+                        "COALESCE(SUM(CASE WHEN actual_usd>0 AND proposed_usd IS NOT NULL "
+                        "THEN pnl_usd * (proposed_usd/actual_usd) "
+                        "WHEN grp='active' THEN pnl_usd "
+                        "ELSE pnl_usd * proposed_mult / COALESCE(NULLIF(ml_mult,0),1) END),0) "
+                        "FROM learner_shadow "
                         "WHERE pnl_usd IS NOT NULL AND proposal_id IS NOT NULL AND applied_mult>0").fetchone()
     finally:
         con.close()

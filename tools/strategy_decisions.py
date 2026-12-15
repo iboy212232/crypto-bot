@@ -5,6 +5,9 @@ for l in open(sys.argv[1]+'/ml_decisions.jsonl',encoding='utf-8'):
     if r['net_return_pct'] is None: continue
     f=json.loads(r['features_json']); a=json.loads(r['entry_json']) if r['entry_json'] else {}
     rows.append(dict(ts=r['ts'],mint=r['mint'],arm=r['strategy'],pnl=r['net_return_pct'],reason=r['exit_reason'],liq=f.get('liquidity_usd'),age=f.get('token_age_min'),m5=f.get('change_m5_pct'),h1=f.get('change_h1_pct'),bs=f.get('buy_sell_ratio'),hold=f.get('holder_count'),src=f.get('source'),pump=r['mint'].endswith('pump'),size=a.get('position_usd')))
+if not rows:
+    print("Brak rozliczonych decyzji.")
+    sys.exit(0)
 rows.sort(key=lambda r:r['ts']); print(len(rows), datetime.datetime.fromtimestamp(rows[0]['ts']).date(), datetime.datetime.fromtimestamp(rows[-1]['ts']).date())
 def ci(rs,it=1500):
     g=collections.defaultdict(list)
@@ -34,6 +37,6 @@ for nm,d in (('ALL',rows),('TRAIN',rows[:cut]),('TEST',rows[cut:])):
     ln('liq>=15k pump',[r for r in d if r['pump'] and (r['liq'] or 0)>=15e3])
 print('== cechy (ALL, liq>=10k)')
 d=[r for r in rows if (r['liq'] or 0)>=10e3]
-for nm,f in (('holders<300',lambda r:r['hold'] is not None and r['hold']<300),('holders 300-1000',lambda r:r['hold'] is not None and 300<=r['hold']<1000),('holders>=1000',lambda r:r['hold'] is not None and r['hold']>=1000),('holders brak',lambda r:r['hold'] is None),('age<10',lambda r:r['age']<10),('age10-60',lambda r:10<=r['age']<60),('age>=60',lambda r:r['age']>=60),('b/s<1.5',lambda r:(r['bs'] or 0)<1.5),('b/s 1.5-3',lambda r:1.5<=(r['bs'] or 0)<3),('b/s>=3',lambda r:(r['bs'] or 0)>=3)):
+for nm,f in (('holders<300',lambda r:r['hold'] is not None and r['hold']<300),('holders 300-1000',lambda r:r['hold'] is not None and 300<=r['hold']<1000),('holders>=1000',lambda r:r['hold'] is not None and r['hold']>=1000),('holders brak',lambda r:r['hold'] is None),('age<10',lambda r:r['age'] is not None and r['age']<10),('age10-60',lambda r:r['age'] is not None and 10<=r['age']<60),('age>=60',lambda r:r['age'] is not None and r['age']>=60),('b/s<1.5',lambda r:(r['bs'] or 0)<1.5),('b/s 1.5-3',lambda r:1.5<=(r['bs'] or 0)<3),('b/s>=3',lambda r:(r['bs'] or 0)>=3)):
     ln(nm,[r for r in d if f(r)])
 for a in ('momentum_fast','momentum_slow','dip_after_pump','buy_flow'): ln(a+' liq>=10k',[r for r in d if r['arm']==a])

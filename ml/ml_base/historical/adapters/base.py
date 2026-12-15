@@ -1,7 +1,6 @@
 """Base adapter interface for historical data sources."""
 
 from abc import ABC, abstractmethod
-from . import source_status as ss
 
 
 class BaseAdapter(ABC):

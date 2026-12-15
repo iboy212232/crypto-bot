@@ -78,6 +78,7 @@ class EntrySlippageTests(unittest.TestCase):
         with (
             patch("dex_bot.LIVE_MODE", "quote"),
             patch("dex_bot.PAPER_TAKE_PROFIT_PCT", 25),
+            patch("dex_bot.PAPER_SINGLE_PER_MINT", False),
             patch("dex_bot.entry_signal", side_effect=lambda _c, _p: _c["kind"] == "momentum"),
             patch.object(engine, "_risk_mult", return_value=1.0),
             patch("dex_bot.TRADE_USD", 100.0),
