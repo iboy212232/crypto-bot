@@ -12,6 +12,7 @@ archives
 *keypair*.json
 id.json
 dex_state.json
+bot_desired.json
 dex_trades.csv
 dex_live_trades.csv
 dex_memory.json

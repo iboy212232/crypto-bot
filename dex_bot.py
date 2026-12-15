@@ -38,6 +38,7 @@ Uruchom:  python dex_bot.py
 # 10. Kopiowanie sygnałów (copy_tick)
 import os, sys, json, csv, time, logging, statistics, random, threading, traceback, uuid
 import faulthandler
+from collections import deque
 from contextlib import contextmanager
 import datetime as dt
 from math import isfinite
@@ -50,6 +51,7 @@ import shadow
 import paper_wallet
 import price_trail
 import trade_retention
+import helius_webhook
 import token_intel
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
@@ -1133,6 +1135,7 @@ class Engine:
         self._copy_prev = {}
         self._copy_last_fx = 0.0
         self._copy_wallet_offset = 0
+        self._copy_seen_sigs = deque(maxlen=2000)     # (podpis, portfel) obsłużone z webhooka
         if persist:
             self._load()
 
@@ -3319,29 +3322,68 @@ class Engine:
                 log.debug(f"copy_tick[{addr[:8]}]: atomic batch failed: {e}")
                 signals = []
             self._copy_prev[addr] = current
-            if signals:
-                log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
-            if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
-                # Stage 3: every proposal goes through the central Engine risk
-                # gate. No signing, order submission or real execution exists.
-                self._jupiter_adapter()
-                try:
-                    ctx = {
-                        "wallet_status": "ACTIVE",
-                        "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
-                        "slippage_bps": None,
-                        "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
-                    }
-                    self._process_copy_batch(addr, signals, ctx)
-                except Exception as e:
-                    log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+            self._copy_act(addr, signals)
+
+    def copy_webhook_tx(self, tx):
+        """Sygnały kopiowania z jednej transakcji `raw` webhooka Helius."""
+        if self._copy_trader is None:
+            return []
+        self._copy_trader.auto_copy = COPY_AUTO_COPY
+        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
+        try:
+            watched = set(self._copy_trader.watchlist.addresses(enabled_only=True))
+        except Exception as e:
+            log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
+            return []
+        sig, out = helius_webhook.signature(tx), []
+        for prev, cur in helius_webhook.snapshots(tx, watched):
+            addr = cur["address"]
+            # Per portfel: ponowna dostawa po częściowym błędzie nie powtarza udanych.
+            if sig and (sig, addr) in self._copy_seen_sigs:
+                continue
+            try:
+                # Częściowa migawka nie może trafić do bazy, z której czyta odpytywanie.
+                signals = self._copy_trader.check_wallet_atomic(
+                    cur, prev, baseline_ts=prev["timestamp"],
+                    max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
+                    max_snapshot_gap_sec=COPY_MAX_SNAPSHOT_GAP_SEC,
+                    persist_snapshot=False)
+            except Exception as e:
+                log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {type(e).__name__}")
+                continue
+            if self._copy_act(addr, signals) and sig:
+                self._copy_seen_sigs.append((sig, addr))
+            out += signals
+        return out
+
+    def _copy_act(self, addr, signals):
+        """Decyzje i papierowe wykonanie dla sygnałów jednego portfela; False po błędzie."""
+        if signals:
+            log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
+        if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
+            # Stage 3: every proposal goes through the central Engine risk
+            # gate. No signing, order submission or real execution exists.
+            self._jupiter_adapter()
+            try:
+                ctx = {
+                    "wallet_status": "ACTIVE",
+                    "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                    "slippage_bps": None,
+                    "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
+                }
+                self._process_copy_batch(addr, signals, ctx)
+            except Exception as e:
+                log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {type(e).__name__}")
+                return False
+        return True
 
     def _process_copy_batch(self, addr, signals, ctx):
         # Apply each simulated fill before sizing or authorizing the next one.
         self._copy_last_decisions, self._copy_last_fills = [], []
         for signal in signals:
-            positions = {r["mint"]: r for r in
-                         self._copy_paper_positions.positions(address=addr, sizing_only=True)}
+            positions = ({} if self._copy_paper_positions is None else
+                         {r["mint"]: r for r in
+                          self._copy_paper_positions.positions(address=addr, sizing_only=True)})
             decisions = self._copy_decider.decide_signals(
                 [signal], context=ctx, positions=positions, quote_client=self._copy_quote_client)
             self._copy_last_decisions.extend(decisions)
@@ -3430,6 +3472,45 @@ def _start_copy_thread(eng, interval=COPY_TICK_SEC):
     thread = threading.Thread(target=loop, daemon=True, name="copy-tick")
     thread.start()
     return thread
+
+
+def _watch_webhook(webhook_id: str, key: str):
+    """Helius wyłącza webhook po serii błędów dostarczenia: sprawdzaj go co godzinę."""
+    while True:
+        try:
+            helius_webhook.ensure_active(webhook_id, key)
+        except Exception as e:  # tylko typ: treść może zawierać URL z kluczem
+            log.error(f"webhook: błąd sprawdzania: {type(e).__name__}")
+        time.sleep(3600)
+
+
+def _start_copy_source(eng) -> str:
+    """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
+    secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
+    if secret:
+        def handle(tx):
+            COPY_HEARTBEAT.thread_id = threading.get_ident()
+            with COPY_HEARTBEAT.timed("copy"):
+                eng.copy_webhook_tx(tx)
+        try:
+            port = int(os.getenv("HELIUS_WEBHOOK_PORT", ""))
+            if not 0 < port < 65536:
+                raise ValueError("port poza zakresem 1-65535")
+            helius_webhook.serve(port, secret, handle)
+        except (ValueError, OSError) as e:
+            log.error(f"webhook: nie uruchomiono (HELIUS_WEBHOOK_PORT): {e}; zostaje odpytywanie")
+        else:
+            webhook_id = os.getenv("HELIUS_WEBHOOK_ID", "").strip()
+            if webhook_id:
+                key = helius_webhook.api_key(RPC)
+                if key:
+                    threading.Thread(target=_watch_webhook, args=(webhook_id, key),
+                                     daemon=True, name="webhook-watch").start()
+                else:
+                    log.warning("webhook: brak klucza Helius w SOLANA_RPC; bez ponownego włączania")
+            return "webhook"
+    _start_copy_thread(eng)
+    return "polling"
 
 
 def _log_live_readiness(executor):
@@ -3526,7 +3607,7 @@ def main():
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    _start_copy_thread(eng)                     # sygnały kopiowania z obserwowanych portfeli
+    log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
