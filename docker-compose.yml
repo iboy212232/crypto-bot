@@ -1,7 +1,7 @@
 name: ${COMPOSE_PROJECT_NAME:-cryptobot}
 services:
   ntfy:
-    image: binwiederhier/ntfy:latest
+    image: binwiederhier/ntfy:v2.38.3@sha256:874299b207a9815e7a0cf551b3a094241db7604fa2d274bbd86f569154b6ea51
     command:
       - serve
     restart: unless-stopped
@@ -16,7 +16,8 @@ services:
       # cache ntfy obok danych bota (stary katalog /opt/stacks/ntfy usunięto)
       - /DATA/AppData/cryptobot/data/ntfy:/var/cache/ntfy
     ports:
-      - 7777:7777
+      # Bez uwierzytelniania. Domyślnie LAN (telefon); NTFY_BIND_ADDRESS=127.0.0.1 zawęża do hosta.
+      - "${NTFY_BIND_ADDRESS:-0.0.0.0}:7777:7777"
     healthcheck:
       test:
         - CMD-SHELL
@@ -32,10 +33,16 @@ services:
     command:
       - python
       - gui/app.py
+    env_file:
+      - path: .env
+        required: false
     restart: unless-stopped
     init: true
     environment:
       LIVE_MODE: off
+      # Ustaw GUI_AUTH_TOKEN w .env: bez niego każdy w LAN/Tailscale steruje panelem.
+      GUI_AUTH_TOKEN: ${GUI_AUTH_TOKEN:-}
+      GUI_ALLOWED_HOSTS: ${GUI_ALLOWED_HOSTS:-}
       TZ: Europe/Warsaw
       NTFY_URL: http://ntfy:7777
       # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
@@ -60,6 +67,6 @@ services:
       # modele trenowane przez bota przeżywają odtworzenie kontenera
       - /DATA/AppData/cryptobot/data/models:/app/ml/models
     ports:
-      - 0.0.0.0:8765:8765
+      - "${GUI_BIND_ADDRESS:-0.0.0.0}:8765:8765"
       - 127.0.0.1:8766:8766
 networks: {}
