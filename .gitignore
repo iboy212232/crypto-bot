@@ -42,5 +42,7 @@ ai_asks.jsonl
 
 # runtime bota i lokalne wyniki
 dex_shadow.jsonl
+shadow_wallet.sqlite3*
+live_buys.stop
 dex_live_stage.json
 test_output*.txt

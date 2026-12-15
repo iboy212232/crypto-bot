@@ -8,6 +8,8 @@ __pycache__
 graphify-out
 archives
 *.sqlite3
+shadow_wallet.sqlite3*
+live_buys.stop
 *.db
 *keypair*.json
 id.json

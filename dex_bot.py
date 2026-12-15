@@ -1978,6 +1978,9 @@ class Engine:
         try:
             if not SHADOW_ENABLED or JupiterQuoteAdapter is None:
                 return
+            wallet = getattr(self, "shadow_wallet", None)
+            if wallet is not None and LIVE_MODE == "quote":
+                wallet.submit(pos)
             # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
             adapter = self._jupiter_adapter()
             threading.Thread(
@@ -2276,7 +2279,9 @@ class Engine:
                 _regime_label = None
                 if _regime_snap is not None:
                     _regime_label = getattr(_regime_snap, "regime", None) or str(_regime_snap)
-                on_paper_decision(pos["decision_id"], features, regime=_regime_label)
+                prediction = on_paper_decision(pos["decision_id"], features, regime=_regime_label)
+                if prediction:
+                    pos["shadow_prediction"] = float(prediction["estimated_net_return_pct"])
             except Exception as e:
                 log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
@@ -3603,6 +3608,13 @@ def main():
     eng, src = Engine(executor=executor), LiveSource()
     eng.adopt_unledgered_paper()
     eng.reconcile()
+    if LIVE_MODE == "quote" and SHADOW_ENABLED and JupiterQuoteAdapter is not None:
+        try:
+            import shadow_wallet
+            eng.shadow_wallet = shadow_wallet.start(
+                shadow_wallet.database(STATE_FILE), ARMS, eng._jupiter_adapter(), _notify)
+        except Exception:
+            log.exception("Nie uruchomiono portfela SHADOW")
     if LIVE_MODE != "live":
         eng._save()
     _start_rejection_observer()

@@ -57,6 +57,7 @@ import settings_admin
 import paper_wallet
 import price_trail
 import shadow
+import shadow_wallet
 ENV_FILE = envfile.env_path()
 
 try:
@@ -698,7 +699,9 @@ def _live_readiness(state, mode, wallet):
     blockers = []
     if not GUI_AUTH_TOKEN:
         blockers.append("Brak uwierzytelniania panelu. Nie wpisuj klucza prywatnego.")
-    if not live_gate.live_entries_allowed():
+    if live_gate.emergency_stopped():
+        blockers.append("Awaryjnie wstrzymano zakupy LIVE na serwerze.")
+    elif not live_gate.live_entries_allowed():
         blockers.append("Nowe zakupy zablokowane w kodzie do zatwierdzenia L3.")
     if not wallet:
         blockers.append("Brak konfiguracji portfela transakcyjnego.")
@@ -715,6 +718,7 @@ def _live_readiness(state, mode, wallet):
     if state.get("halted") or state.get("recovery_required"):
         blockers.append("Bot wstrzymał handel lub wymaga odzyskania stanu.")
     return dict(blockers=blockers, authenticated=bool(GUI_AUTH_TOKEN),
+                stopped=live_gate.emergency_stopped(),
                 max_open=num(config_get("LIVE_MAX_OPEN", "2")),
                 daily_loss=num(config_get("MAX_DAILY_LOSS_SOL", "0.10")))
 
@@ -2439,6 +2443,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_fx_payload())
         elif route == "/api/shadow":
             self._json(_shadow_payload())
+        elif route == "/api/shadow-wallet":
+            try:
+                report = shadow_wallet.report(shadow_wallet.database(path(STATE_FILE)))
+                self._json({"ok": True, **report})
+            except Exception:
+                self._json({"ok": False, "msg": "Portfel niedostępny. Sprawdź proces bota, tryb quote i SHADOW_ENABLED."}, 503)
         elif route == "/api/state":
             copy = "copy" in parse_qs(urlparse(self.path).query)
             self._send(state_json(copy), "application/json; charset=utf-8")
@@ -2576,6 +2586,28 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/live-buys/stop":
+            if not GUI_AUTH_TOKEN:
+                self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
+                return
+            try:
+                live_gate.stop_file().touch(mode=0o600)
+            except OSError:
+                self._json({"ok": False, "msg": "Nie udało się zatrzymać zakupów"}, 503)
+            else:
+                self._json({"ok": True})
+            return
+        if self.path == "/api/shadow-wallet":
+            try:
+                shadow_wallet.configure(shadow_wallet.database(path(STATE_FILE)),
+                                        json.loads(self._read_small()))
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)[:160]}, 400)
+            except Exception:
+                self._json({"ok": False, "msg": "Nie udało się zapisać ustawień symulacji"}, 503)
+            else:
+                self._json({"ok": True})
+            return
         if self.path in ("/api/admin/reset/ml-events", "/api/admin/reset/ml-evaluations",
                          "/api/admin/reset/ml-adaptive"):
             if not self._admin_ok():
