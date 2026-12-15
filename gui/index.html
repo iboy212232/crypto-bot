@@ -506,6 +506,7 @@ td.empty{padding:14px 12px}
     <div id="live_limits" class="s"></div>
     <div class="s">Przed startem sprawdź saldo, RPC i wyceny przez live_check.py na serwerze.</div>
     <button type="button" id="preview_live" style="margin-top:12px" disabled>Otwórz podgląd LIVE</button>
+    <button type="button" onclick="showView('wl')">Symuluj w portfelu</button>
   </details>
   <div id="setup_banner" class="setup-banner" hidden>
     <span>Bot nie jest jeszcze skonfigurowany. Kreator przeprowadzi Cię przez tryb pracy, klucze API i limity.</span>
@@ -623,6 +624,39 @@ td.empty{padding:14px 12px}
   </section>
 </main>
 <main class="view" id="view-wl">
+  <section style="margin-bottom:16px">
+    <h2>Portfel testowy · symulacja LIVE</h2>
+    <div class="pad">
+      <p class="hint">Wirtualne SOL, bez kluczy i zleceń. Symulacja odtwarza zamknięte transakcje PAPER z panelu. Zmiany dotyczą tylko tej karty.</p>
+      <form id="sim_form">
+        <div class="cards">
+          <div class="field"><label for="sim_arm">Strategia</label><select id="sim_arm"></select></div>
+          <div class="field"><label for="sim_balance">Saldo początkowe · SOL</label><input id="sim_balance" type="number" min="0" max="100000" step="0.000000001" value="0.05" required></div>
+          <div class="field"><label for="sim_reserve">Rezerwa · SOL</label><input id="sim_reserve" type="number" min="0" max="100000" step="0.000000001" value="0.02" required></div>
+          <div class="field"><label for="sim_amount">Na zakup · SOL</label><input id="sim_amount" type="number" min="0.000000001" max="100000" step="0.000000001" value="0.005" required></div>
+          <div class="field"><label for="sim_cost">Dodatkowy koszt cyklu · %</label><input id="sim_cost" type="number" min="0" max="100" step="0.01" value="0" required></div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="sim_run" disabled>Uruchom symulację</button>
+          <button type="button" id="sim_reset">Przywróć ustawienia</button>
+          <button type="button" id="sim_import" hidden>Użyj ostatniego salda obserwowanego adresu</button>
+        </div>
+      </form>
+      <p class="hint">Jedna pozycja naraz. Po zamknięciu sprawdzamy progi strat w SOL — 0,005 dziennie, 0,01 łącznie i 0,005 od szczytu. Brak danych o cenie w trakcie pozycji. Wynik PAPER w % przeliczamy na SOL bez zmiany kursu SOL/USD. Dodatkowy koszt jest opcjonalny.</p>
+      <p id="sim_status" role="status">Ładowanie historii…</p>
+      <div id="sim_results" hidden>
+        <div class="cards">
+          <div class="card"><div class="k">Saldo końcowe · SOL</div><div class="v" id="sim_end"></div></div>
+          <div class="card"><div class="k">Ponad rezerwę · SOL</div><div class="v" id="sim_free"></div></div>
+          <div class="card"><div class="k">Wynik · SOL</div><div class="v" id="sim_net"></div></div>
+          <div class="card"><div class="k">Maks. spadek · SOL</div><div class="v" id="sim_dd"></div></div>
+        </div>
+        <details><summary style="cursor:pointer">Historia decyzji i salda</summary>
+          <div class="sc"><table><thead><tr><th>Zamknięcie PAPER</th><th>Token</th><th>Decyzja</th><th>Wynik SOL</th><th>Saldo SOL</th></tr></thead><tbody id="sim_rows"></tbody></table></div>
+        </details>
+      </div>
+    </div>
+  </section>
   <div class="board"><div class="span2"><section>
     <h2>Portfel — śledzone adresy</h2>
     <div class="pad">
@@ -1077,8 +1111,86 @@ async function promoteStage() {
   refresh();
 }
 
+// A replay only consumes closed PAPER rows. No wallet access or order requests.
+function replayWallet(rows, arm, balance, reserve, amount, cost) {
+  const day = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Warsaw'});
+  const start = balance;
+  let peak = balance, drawdown = 0, daily = 0, date = '', busy = 0, stop = '';
+  const history = [];
+  const trades = rows.filter(t => t.arm === arm).sort((a,b) => a.entry_ts - b.entry_ts);
+  for (const t of trades) {
+    let skip = '';
+    if (!(t.entry_ts > 0 && t.exit_ts >= t.entry_ts && Number.isFinite(t.pnl_pct))) skip = 'Brak danych';
+    else if (t.entry_ts < busy) skip = 'Pozycja otwarta';
+    else if (stop) skip = stop;
+    else if (day.format(t.entry_ts*1000) === date && daily >= 5000000) skip = 'Limit dzienny';
+    else if (balance < reserve + amount) skip = 'Brak wolnych SOL';
+    if (skip) {
+      history.push({t,skip});
+      continue;
+    }
+    busy = t.exit_ts;
+    const closed = day.format(busy*1000);
+    if (closed !== date) { daily = 0; date = closed; }
+    const pnl = Math.max(-amount, Math.round(amount * (t.pnl_pct - cost) / 100));
+    balance += pnl;
+    daily += Math.max(0, -pnl);
+    peak = Math.max(peak, balance);
+    drawdown = Math.max(drawdown, peak - balance);
+    if (start - balance >= 10000000) stop = 'Limit łączny';
+    else if (drawdown >= 5000000) stop = 'Limit spadku od szczytu';
+    history.push({t,pnl,balance});
+  }
+  return {balance,drawdown,history,stop};
+}
+
+function runWallet() {
+  if (!lastState || !$('sim_form').reportValidity()) return;
+  const raw = id => Math.round($(id).valueAsNumber * 1e9);
+  const sol = v => (v/1e9).toLocaleString('pl-PL',{maximumFractionDigits:9});
+  const initial = raw('sim_balance'), reserve = raw('sim_reserve');
+  const rows = lastState.paper.trades;
+  const r = replayWallet(rows, $('sim_arm').value, initial, reserve, raw('sim_amount'), $('sim_cost').valueAsNumber);
+  const taken = r.history.filter(x => !x.skip);
+  const count = taken.length;
+  $('sim_status').textContent = !r.history.length ? 'Brak zamkniętych transakcji tej strategii.' :
+    'W próbie z ' + rows.length + ' ostatnich zamknięć · wykonano ' + count + ' z ' + r.history.length +
+    ' · zyskownych ' + taken.filter(x => x.pnl > 0).length +
+    (r.stop ? ' · zatrzymano — ' + r.stop : !count ? ' · ' + r.history[0].skip : '');
+  $('sim_results').hidden = !r.history.length;
+  $('sim_end').textContent = sol(r.balance);
+  $('sim_free').textContent = sol(Math.max(0,r.balance - reserve));
+  $('sim_net').textContent = sol(r.balance - initial);
+  $('sim_net').className = 'v ' + cls(r.balance - initial);
+  $('sim_dd').textContent = sol(r.drawdown);
+  $('sim_rows').innerHTML = r.history.map(x =>
+    '<tr><td>'+esc(x.t.time)+'</td><td>'+esc(x.t.name)+'</td><td>'+esc(x.skip || 'Kupno i sprzedaż')+
+    '</td><td>'+(x.skip ? '—' : sol(x.pnl))+'</td><td>'+(x.skip ? '—' : sol(x.balance))+'</td></tr>').join('');
+}
+function walletChanged() {
+  $('sim_results').hidden = true;
+  $('sim_status').textContent = 'Zmieniono ustawienia. Uruchom symulację ponownie.';
+}
+$('sim_form').oninput = walletChanged;
+$('sim_form').onsubmit = e => { e.preventDefault(); runWallet(); };
+$('sim_reset').onclick = () => { $('sim_form').reset(); runWallet(); };
+$('sim_import').onclick = () => {
+  const value = lastState?.wallet?.balance_native;
+  if (Number.isFinite(value) && value >= 0) {
+    $('sim_balance').value = value.toFixed(9);
+    walletChanged();
+  }
+};
+
 function render(s) {
   lastState = s;
+  $('sim_import').hidden = !Number.isFinite(s.wallet?.balance_native);
+  if ($('sim_run').disabled && s.paper?.trades?.length) {
+    const arms = [...new Set(s.paper.trades.map(t => t.arm).filter(Boolean))];
+    for (const arm of arms) $('sim_arm').add(new Option(arm,arm,arm === s.champion,arm === s.champion));
+    $('sim_run').disabled = false;
+    runWallet();
+  } else if ($('sim_run').disabled) $('sim_status').textContent = 'Brak historii PAPER.';
   $('preview_live').disabled = false;
   if (setupAuto !== null) {
     const requested = setupAuto;
