@@ -10,7 +10,7 @@ Wszystko w jednym bind mouncie `/DATA/AppData/cryptobot/data` → `/app/data`:
 
 | Plik | Co to |
 |---|---|
-| `ml_events.sqlite3` | baza ML (SQLite, ~6,28 GB), ścieżka z `CRYPTBOT_DB_PATH` |
+| `/app/db/ml_events.sqlite3` | baza ML (SQLite, ~6,28 GB), osobny wolumen `/mnt/storage/cryptobot-db`, ścieżka z `CRYPTBOT_DB_PATH` |
 | `dex_memory.json`, `dex_memory.jsonl` | pamięć i transakcje bota |
 | `dex_state.json`, `dex_execution.jsonl` | stan i egzekucja |
 | `dex_trades.csv`, `dex_live_trades.csv` | transakcje papierowe i LIVE |
