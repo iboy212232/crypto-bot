@@ -36,6 +36,12 @@ Android 8 lub nowszy, 64-bit. Ustawienia → Informacje o telefonie → 7 razy w
 - Testy lokalne: python -m pytest -q tests/test_android_api.py tests/test_android_entry.py tests/test_android_wallet.py tests/test_data_transfer.py
 - Do sprawdzenia na urządzeniu: otwórz zapisane pozycje, zmień kwotę przy zatrzymanym bocie, uruchom go i sprawdź kwotę bazową w logu. Sprawdź również start po zmianie trybu ML.
 
+### Testy trwałości i ML
+
+W katalogu głównym repozytorium uruchom `python tools/check_android_ml.py`. Na Windows testy trwałości wykonuje Python 3 w Ubuntu pod WSL, na Linuksie lokalny Python 3. Testy używają baz tymczasowych. Wymagają m.in. fork, SIGKILL i RLIMIT_FSIZE.
+
+Zestaw ML działa w środowisku Pythona, z którego uruchomiono skrypt. Zainstaluj w nim zależności projektu, pytest i pakiety z `ml/requirements-ml.txt`. Skrypt sprawdza dostępność bibliotek ML przed uruchomieniem pytest. W samym pytest testy wymagające opcjonalnych bibliotek mogą być pomijane. Wynik pełnej weryfikacji powinien mieć zero pominięć.
+
 ## Stan poprzedniej wersji na 14.12.2026
 
 - Buduje się i działa na KM1070 (Android 10, arm64). Tylko tryb papier.
