@@ -702,8 +702,9 @@ class JupiterQuoteAdapter:
                 input_mint, output_mint, amount, slippage_bps, now,
                 STATUS_INVALID_RESPONSE, [R_INVALID_JSON]
             )
-        reset = get_header("x-ratelimit-reset")
-        if reset is not None:
+        # A successful order includes the reset timestamp even with quota left.
+        # Keep the local cadence; only wait for reset on exhaustion or HTTP 429.
+        if reset is not None and _to_int(get_header("x-ratelimit-remaining")) == 0:
             self.limiter.penalize(reset)
         return _parse_order(
             payload, input_mint, output_mint, amount, slippage_bps, now,

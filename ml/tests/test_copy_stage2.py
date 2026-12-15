@@ -210,6 +210,22 @@ class Stage2QuoteOnlyTests(unittest.TestCase):
         self.assertEqual(q.status, jq.STATUS_ROUTE_MINT_MISMATCH)
         self.assertIn(jq.R_UNEXPECTED_ROUTE_MINT, q.reason_codes)
 
+    def test_successful_quote_only_blocks_until_reset_if_quota_exhausted(self):
+        for remaining in ("19", None, "0"):
+            with self.subTest(remaining=remaining):
+                clock = Clock()
+                headers = {"x-ratelimit-reset": str(clock.t + 45)}
+                if remaining is not None:
+                    headers["x-ratelimit-remaining"] = remaining
+                http = FakeHTTP(FakeResponse(order_payload(), headers=headers),
+                                FakeResponse(order_payload()))
+                adapter = adapter_with(http, clock, cache_ttl_sec=0)
+                self.assertEqual(adapter.quote(SOL, TOKEN, 1_000_000_000).status, jq.STATUS_OK)
+                clock.sleep(2.1)
+                second = adapter.quote(SOL, TOKEN, 1_000_000_000)
+                expected = jq.STATUS_RATE_LIMITED if remaining == "0" else jq.STATUS_OK
+                self.assertEqual(second.status, expected)
+
     def test_http_429_5xx_timeout_and_invalid_json_all_fail_closed(self):
         clock = Clock()
         http = FakeHTTP(
