@@ -22,9 +22,16 @@ android {
         applicationId = "pl.cryptobot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.0-alpha3"
+        versionCode = 8
+        versionName = "0.2.0-beta1"
         ndk { abiFilters += "arm64-v8a" }
+    }
+    buildTypes {
+        getByName("release") {
+            applicationIdSuffix = ".beta"
+            manifestPlaceholders["appLabel"] = "CryptoBot Beta"
+        }
+        getByName("debug") { manifestPlaceholders["appLabel"] = "CryptoBot" }
     }
     buildFeatures { compose = true }
     compileOptions {

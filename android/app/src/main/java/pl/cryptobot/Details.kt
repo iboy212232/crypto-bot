@@ -9,13 +9,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaquo.python.Python
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,15 +48,28 @@ internal fun PriceChart(
     val near = levels.filter { it.first in (lo0 - (hi0 - lo0) * 2)..(hi0 + (hi0 - lo0) * 2) }
     val lo = minOf(lo0, near.minOfOrNull { it.first } ?: lo0)
     val hi = maxOf(hi0, near.maxOfOrNull { it.first } ?: hi0).let { if (it > lo) it else lo + 1 }
-    Canvas(Modifier.fillMaxWidth().height(180.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(180.compactDp)) {
         fun x(t: Double) = ((t - t0) / maxOf(t1 - t0, 1.0) * size.width).toFloat()
         fun y(v: Double) = (size.height - (v - lo) / (hi - lo) * size.height).toFloat()
+        for (row in 1..3) {
+            val grid = size.height * row / 4
+            drawLine(Line, Offset(0f, grid), Offset(size.width, grid), 1.dp.toPx())
+        }
+        val line = Path()
+        data.forEachIndexed { index, (t, value) ->
+            if (index == 0) line.moveTo(x(t), y(value)) else line.lineTo(x(t), y(value))
+        }
+        val area = Path().apply {
+            addPath(line)
+            lineTo(x(t1), size.height)
+            lineTo(x(t0), size.height)
+            close()
+        }
+        drawPath(area, Brush.verticalGradient(listOf(Accent.copy(alpha = 0.22f), Accent.copy(alpha = 0f))))
         val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
         near.forEach { (v, color) -> drawLine(color, Offset(0f, y(v)), Offset(size.width, y(v)), 2f, pathEffect = dash) }
         marks.filter { it in t0..t1 }.forEach { drawLine(Muted, Offset(x(it), 0f), Offset(x(it), size.height), 2f) }
-        val line = Path()
-        data.forEachIndexed { i, (t, v) -> if (i == 0) line.moveTo(x(t), y(v)) else line.lineTo(x(t), y(v)) }
-        drawPath(line, Accent, style = Stroke(4f))
+        drawPath(line, Accent, style = Stroke(2.dp.toPx()))
     }
     Row(Modifier.fillMaxWidth()) {
         Box(Modifier.weight(1f)) { Note(time(t0)) }
@@ -65,10 +78,53 @@ internal fun PriceChart(
 }
 
 @Composable
+internal fun PositionLevels(position: JSONObject) {
+    val entry = position.num("entry")
+    val current = position.num("last")
+    val stop = position.num("sl")
+    val target = position.num("tp")
+    val amount = position.num("usd")
+    Spacer(Modifier.height(8.compactDp))
+    HorizontalDivider(color = Line)
+    Spacer(Modifier.height(8.compactDp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
+        Column(Modifier.weight(1f)) {
+            Note("Wejście")
+            Text(entry?.let(::price) ?: "—")
+        }
+        Column(Modifier.weight(1f)) {
+            Note("Cena teraz")
+            Text(current?.let(::price) ?: "—")
+        }
+        Column(Modifier.weight(1f)) {
+            Note("Kwota")
+            Text(amount?.let { "%.2f $".format(PL, it) } ?: "—")
+        }
+    }
+    if (entry == null || current == null || stop == null || target == null || entry <= 0 ||
+        stop >= entry || target <= entry
+    ) return
+    Canvas(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 5.dp).height(12.dp)) {
+        fun x(value: Double) = ((value - stop) / (target - stop)).coerceIn(0.0, 1.0).toFloat() * size.width
+        val y = size.height / 2
+        val start = Offset(x(entry), y)
+        val now = Offset(x(current), y)
+        drawLine(Raised, Offset(0f, y), Offset(size.width, y), 6.dp.toPx())
+        drawLine(if (current >= entry) Plus else Minus, start, now, 6.dp.toPx())
+        drawLine(Muted, Offset(start.x, 0f), Offset(start.x, size.height), 1.dp.toPx())
+        drawCircle(Ink, radius = 4.dp.toPx(), center = now)
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Note("SL %+.0f%%".format(PL, (stop / entry - 1) * 100), Minus)
+        Note("TP %+.0f%%".format(PL, (target / entry - 1) * 100), Plus)
+    }
+}
+
+@Composable
 internal fun BackHeader(title: String, back: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(8.dp, 12.dp, 20.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = back) { Text("‹ Wstecz", color = Accent) }
-        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(title, fontSize = 20.compactSp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -77,7 +133,7 @@ internal fun PositionScreen(activity: MainActivity, d: JSONObject?, id: String, 
     val p = d?.getJSONArray("positions").objects().firstOrNull { it.getString("id") == id }
     BackHeader(p?.getString("name") ?: "Pozycja", back)
     if (p == null) {
-        Screen { item { Note("Ta pozycja jest już zamknięta. Znajdziesz ją w Transakcjach.") } }
+        Screen { item { Note("Ta pozycja jest już zamknięta. Znajdziesz ją w historii aktywności.") } }
         return
     }
     val entry = p.num("entry")
@@ -88,7 +144,7 @@ internal fun PositionScreen(activity: MainActivity, d: JSONObject?, id: String, 
     Screen {
         item {
             Panel {
-                Text(pnl?.let { "%+.1f%%".format(PL, it) } ?: "brak ceny", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = pnl?.let(::tint) ?: Muted)
+                Text(pnl?.let { "%+.1f%%".format(PL, it) } ?: "brak ceny", fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = pnl?.let(::tint) ?: Muted)
                 if (pnl != null) Note("${money(usd * pnl / 100)} na %.0f $, niezrealizowane".format(PL, usd))
             }
         }
@@ -144,7 +200,7 @@ internal fun TradeScreen(activity: MainActivity, id: String, back: () -> Unit) {
             item {
                 Panel {
                     val usd = t.num("pnl_usd") ?: 0.0
-                    Text(money(usd), fontSize = 36.sp, fontWeight = FontWeight.Bold, color = tint(usd))
+                    Text(money(usd), fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = tint(usd))
                     Note("%+.0f%%, zamknięta: %s".format(PL, t.num("pnl_pct") ?: 0.0, t.optString("reason")))
                 }
             }

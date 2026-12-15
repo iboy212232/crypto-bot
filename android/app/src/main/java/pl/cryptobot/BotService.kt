@@ -50,9 +50,12 @@ class BotService : Service() {
                     startPython(this)
                     Python.getInstance().getModule("android_entry").callAttr("run_bot", filesDir.absolutePath)
                 } catch (e: Throwable) {
-                    File(filesDir, "bot.log").appendText("Bot zakończył się błędem: ${e.stackTraceToString()}\n")
+                    runCatching {
+                        File(filesDir, "bot.log").appendText("ERROR Bot zakończył pracę: ${e.javaClass.simpleName}\n")
+                    }
+                } finally {
+                    stopSelf()
                 }
-                stopSelf()
             }
         }
         return START_STICKY

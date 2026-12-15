@@ -85,7 +85,7 @@ internal fun ExportScreen(activity: MainActivity, back: () -> Unit) {
     BackHeader("Eksport", back)
     Screen {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                 Note("Zapisuje jeden plik .zip. Kluczy, haseł i adresu RPC w nim nie ma.")
                 Panel {
                     CATEGORIES.forEach { (key, label) ->
@@ -130,7 +130,7 @@ internal fun ImportScreen(activity: MainActivity, back: () -> Unit) {
     BackHeader("Import", back)
     Screen {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                 preview?.let { p ->
                     Panel {
                         Text("Plik sprawdzony, sumy się zgadzają", color = Plus)
@@ -199,7 +199,7 @@ internal fun ModelScreen(activity: MainActivity, back: () -> Unit, open: (String
         if (d == null) item { Note("Wczytywanie…") }
         else if (d.has("error")) item { Note("Nie można wczytać: ${d.getString("error")}", Minus) }
         else item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                 val mode = d.getString("mode")
                 val p = d.optJSONObject("proposal")
                 Panel {
@@ -230,7 +230,7 @@ internal fun ModelScreen(activity: MainActivity, back: () -> Unit, open: (String
                 Button(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
                     run("model_train", restart = false)
                 }) { Text(if (busy) "Pracuję…" else "Wytrenuj na danych z telefonu") }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
                     OutlinedButton(onClick = { open("export") }, modifier = Modifier.weight(1f)) { Text("Eksportuj") }
                     OutlinedButton(onClick = { open("import") }, modifier = Modifier.weight(1f)) { Text("Importuj") }
                 }
