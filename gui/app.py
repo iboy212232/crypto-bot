@@ -1988,7 +1988,7 @@ class Bot:
                 return False
             self._attempts += 1
             self._retry_at = None
-            return self.start()[0]
+            return self.start(supervised=True)[0]
 
     def command(self):
         cmd = os.getenv("GUI_BOT_CMD", "").strip()
@@ -2005,7 +2005,7 @@ class Bot:
             self.pump(line.rstrip())
         self.pump(f"GUI: proces zakończony (kod {proc.wait()})")
 
-    def start(self):
+    def start(self, supervised=False):
         with self.lock:
             if self.running():
                 return False, f"już działa (PID {self.proc.pid})"
@@ -2016,7 +2016,8 @@ class Bot:
             try:
                 self.proc = subprocess.Popen(
                     cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1, env=os.environ.copy())
+                    text=True, bufsize=1,
+                    env={**os.environ, **({"BOT_SUPERVISED_START": "1"} if supervised else {})})
             except Exception as e:
                 return False, f"nie mogę wystartować: {e}"
             self.pump("GUI: start " + " ".join(cmd))
