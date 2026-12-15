@@ -498,6 +498,12 @@ td.empty{padding:14px 12px}
   </div>
 </div>
 <main class="view active" id="view-ov">
+  <details class="card" style="margin-bottom:14px" id="live_checks">
+    <summary style="cursor:pointer;line-height:1.6"><strong>Kontrola LIVE</strong> · <span class="warn" id="live_count">Ładowanie…</span></summary>
+    <ul id="live_issues" style="padding-left:20px;line-height:1.65"></ul>
+    <div id="live_limits" class="s"></div>
+    <div class="s">Przed startem sprawdź saldo, RPC i wyceny przez live_check.py na serwerze.</div>
+  </details>
   <div id="setup_banner" class="setup-banner" hidden>
     <span>Bot nie jest jeszcze skonfigurowany. Kreator przeprowadzi Cię przez tryb pracy, klucze API i limity.</span>
     <button type="button" class="primary" id="setup_banner_btn">Otwórz kreator</button>
@@ -892,7 +898,12 @@ function updateStepNav() {
 function fillSetup(s) {
   if (!s) return;
   const c = s.config || {};
+  const locked = !s.live_readiness?.authenticated;
+  const liveOption = $('s_mode').querySelector('option[value="live"]');
+  liveOption.disabled = locked;
+  liveOption.textContent = locked ? 'LIVE wymaga zabezpieczenia panelu' : 'LIVE · prawdziwe środki';
   $('s_mode').value = s.mode;
+  for (const id of ['s_path','s_b58','s_confirm']) $(id).disabled = locked;
   $('s_rpc_mode').value = c.rpc_mode || 'public';
   $('s_rpc_url').value = '';
   $('s_rpc_preset').value = c.rpc_url || '';
@@ -1057,6 +1068,17 @@ function render(s) {
   $('start').disabled = s.status !== 'stopped';
   $('stop').disabled = s.status !== 'running';
 
+  const checks = s.live_readiness;
+  const issues = checks?.blockers || ['Brak danych diagnostycznych'];
+  $('live_count').textContent = issues.length ? 'Do sprawdzenia · ' + issues.length : 'Wymagana kontrola portfela i sieci';
+  $('live_issues').replaceChildren(...issues.map(msg => {
+    const item = document.createElement('li');
+    item.textContent = msg;
+    return item;
+  }));
+  $('live_limits').textContent = checks ? 'Ustawienia przed limitami etapu · baza ' + s.trade_sol +
+    ' SOL × maks. ' + s.config.max_risk_mult + ' · limit pozycji ' + checks.max_open +
+    ' · strata dzienna ' + checks.daily_loss + ' SOL' : '';
   $('c_mode').textContent = s.mode.toUpperCase();
   $('c_mode_s').textContent = s.mode === 'live' ? `${fmtMoney(s.trade_sol)} / poz.` :
     s.mode === 'quote' ? `papier + wyceny · $${s.trade_usd} / poz.` : `$${s.trade_usd} / poz.`;

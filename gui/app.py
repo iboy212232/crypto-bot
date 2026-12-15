@@ -52,6 +52,7 @@ if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy
     sys.path.insert(0, ROOT)
 import fx
 import live_stage
+import live_gate
 import settings_admin
 import paper_wallet
 import price_trail
@@ -691,6 +692,33 @@ def _stage_file():
         os.path.dirname(path(STATE_FILE)), "dex_live_stage.json")
 
 
+
+def _live_readiness(state, mode, wallet):
+    """Diagnostyka konfiguracji bez odczytu klucza i bez połączeń RPC."""
+    blockers = []
+    if not GUI_AUTH_TOKEN:
+        blockers.append("Brak uwierzytelniania panelu. Nie wpisuj klucza prywatnego.")
+    if not live_gate.live_entries_allowed():
+        blockers.append("Nowe zakupy zablokowane w kodzie do zatwierdzenia L3.")
+    if not wallet:
+        blockers.append("Brak konfiguracji portfela transakcyjnego.")
+    if mode != "live" or config_get("LIVE_CONFIRM", "").upper() != "YES":
+        blockers.append("Tryb LIVE nie został potwierdzony.")
+    if config_get("LIVE_STAGE", "").strip() in ("", "0"):
+        blockers.append("Limity etapowe są wyłączone.")
+    if not config_get("LIVE_ARM", "").strip():
+        blockers.append("Nie wybrano jednej strategii dla pierwszego etapu.")
+    if not isinstance(state.get("pos"), dict):
+        blockers.append("Brak aktualnego pliku stanu.")
+    elif state.get("live_review") or any(p.get("sell_unresolved") for p in state["pos"].values() if p.get("real")):
+        blockers.append("Sprawdź nierozliczone transakcje.")
+    if state.get("halted") or state.get("recovery_required"):
+        blockers.append("Bot wstrzymał handel lub wymaga odzyskania stanu.")
+    return dict(blockers=blockers, authenticated=bool(GUI_AUTH_TOKEN),
+                max_open=num(config_get("LIVE_MAX_OPEN", "2")),
+                daily_loss=num(config_get("MAX_DAILY_LOSS_SOL", "0.10")))
+
+
 def _stage_payload():
     if config_get("LIVE_STAGE", "").strip() in ("", "0"):
         return {"enabled": False}
@@ -877,6 +905,7 @@ def snapshot(include_copy=True):
         live=dict(trades=live),
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
+        live_readiness=_live_readiness(state, mode, bool(wallet_path or wallet_b58)),
         wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
         copy_trading=copy_trading, rpc_health=rpc_health, provider_health=provider_health,
         scanner=scanner, strategy_intelligence=strategy_intelligence,
@@ -2054,6 +2083,8 @@ def save_setup(data):
     mode = str(data.get("mode") or "quote").strip().lower()
     if mode not in ("quote", "live"):
         return False, "nieznany tryb", {}
+    if mode == "live" and not GUI_AUTH_TOKEN:
+        return False, "Zabezpiecz panel przez GUI_AUTH_TOKEN przed konfiguracją LIVE.", {}
 
     current = SETUP.read_env(ENV_FILE)
     rpc_mode = str(data.get("rpc_mode") or "public")
