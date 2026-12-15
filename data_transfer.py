@@ -9,6 +9,8 @@ import io
 import json
 import math
 import re
+import sqlite3
+from contextlib import closing
 import time
 import zipfile
 
@@ -17,7 +19,7 @@ import paper_trades
 import token_intel
 from ml.ml_base import adaptive_strategy, market_regime, strategy_learner as learner
 from ml.ml_base.ledger_schema import initialize_ledger
-from ml.ml_base.trade_repository import SqliteTradeRepository, default_ledger_path
+from ml.ml_base.trade_repository import LedgerError, SqliteTradeRepository, default_ledger_path
 
 FORMAT, VERSION = "cryptobot-export", 1
 CATEGORIES = {
@@ -78,26 +80,27 @@ def _new_rows(table, rows):
     out = {}
     for row in rows:
         key = row.get(KEY[table])
-        if isinstance(key, str) and key and key not in have:
-            out[key] = row
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"brak identyfikatora w {table}")
+        if key not in have:
+            out.setdefault(key, row)
     return list(out.values())
 
 
-def _insert(table, rows):
-    """Dodaje nowe wiersze; nazwy kolumn tylko z naszego schematu, nie z pliku."""
-    new, done = _new_rows(table, rows), []
-    con = TABLES[table]()
-    try:
-        have = _columns(con, table)
-        for row in new:
-            cols = [c for c in have if c in row]
-            cursor = con.execute(f"INSERT OR IGNORE INTO {table}({','.join(cols)}) "
-                                 f"VALUES ({','.join('?' * len(cols))})", tuple(row[c] for c in cols))
-            if cursor.rowcount:
-                done.append(row)
-        con.commit()
-    finally:
-        con.close()
+def _insert(con, table, rows):
+    """Tabele i kolumny pochodzą z lokalnego schematu. Pomijamy tylko duplikaty."""
+    columns = _columns(con, table)
+    done = []
+    for row in rows:
+        key = row.get(KEY[table])
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"brak identyfikatora w {table}")
+        if con.execute(f"SELECT 1 FROM {table} WHERE {KEY[table]}=?", (key,)).fetchone():
+            continue
+        cols = [c for c in columns if c in row]
+        con.execute(f"INSERT INTO {table}({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                    tuple(row[c] for c in cols))
+        done.append(row)
     return done
 
 
@@ -185,6 +188,8 @@ def _model(text):
     clean = {k: gate[k] for k in ("delta_usd", "delta_p05", "positive_folds", "passed")
              if isinstance(gate.get(k), (int, float))}
     n_train = data.get("n_train")
+    if isinstance(n_train, int) and not 0 <= n_train < 2**63:
+        raise ValueError("nieprawidłowa liczba przykładów")
     return {"mults": mults, "gate": dict(clean, imported=True),
             "n_train": n_train if isinstance(n_train, int) else 0}
 
@@ -194,6 +199,11 @@ def _dicts(rows):
     for row in rows:
         if not isinstance(row, dict) or any(isinstance(v, (dict, list)) for v in row.values()):
             raise ValueError("zły wiersz danych")
+        for value in row.values():
+            if isinstance(value, int) and not -(2**63) <= value < 2**63:
+                raise ValueError("liczba poza zakresem SQLite")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError("nieprawidłowa liczba")
     return rows
 
 
@@ -227,13 +237,17 @@ def _parse(files):
     out = {}
     try:
         if "trades.csv" in files:
-            out["trades"] = [r for r in csv.DictReader(io.StringIO(files["trades.csv"]))]
+            out["trades"] = list(csv.DictReader(io.StringIO(files["trades.csv"])))
+            for row in out["trades"]:
+                if (None in row or not all(row.get(k) for k in ("trade_id", "arm", "mint", "reason"))
+                        or not 0 < float(row["ts"]) < 253402300800):
+                    raise ValueError("nieprawidłowa transakcja")
         if "memory.jsonl" in files:
             out["memory"] = _dicts(json.loads(l) for l in files["memory.jsonl"].splitlines() if l)
             for row in out["memory"]:     # te wiersze wpływają na wejścia bota
                 key, ts, pnl = str(row.get("bucket_key")), float(row["ts"]), float(row["pnl_pct"])
                 if (not _CELL.fullmatch(key) or row.get("arm") != key.split("|")[0]
-                        or not (math.isfinite(ts) and ts > 0 and math.isfinite(pnl))):
+                        or not (0 < ts < 253402300800 and math.isfinite(pnl))):
                     raise ValueError("zły wiersz pamięci")
         if "intel.jsonl" in files:
             out["intel"] = _dicts(json.loads(l) for l in files["intel.jsonl"].splitlines() if l)
@@ -242,7 +256,7 @@ def _parse(files):
             out["strategy"] = (_dicts(data["regimes"]), _dicts(data["recommendations"]))
         if "ml/learner.json" in files:
             out["model"] = _model(files["ml/learner.json"])
-    except (KeyError, TypeError, AttributeError) as e:
+    except (KeyError, TypeError, AttributeError, csv.Error, OverflowError) as e:
         raise ValueError(f"uszkodzone dane ({type(e).__name__})") from e
     return out
 
@@ -283,44 +297,73 @@ def preview(path):
             "categories": {k: {"total": t, "new": new} for k, (t, new) in out.items()}}
 
 
-def apply(path, categories):
-    """Dodaje wybrane kategorie. Zwraca {kategoria: liczba dodanych}."""
-    _, files = _read(path)
-    data = {k: v for k, v in _parse(files).items() if k in categories}
-    added = {}
-    if "trades" in data:
-        if not default_ledger_path().is_file():       # świeży telefon, bot jeszcze nie ruszał
-            initialize_ledger(default_ledger_path())
-        with SqliteTradeRepository(default_ledger_path()) as repo:
-            report = repo.import_legacy_paper(
-                data["trades"], None, "cryptobot-export",
-                hashlib.sha256(files["trades.csv"].encode()).hexdigest(), source="transfer")
-        added["trades"] = report["imported"]
+def _prepare_tables(data):
+    # Tworzenie schematów może wykonać COMMIT, więc musi poprzedzać import.
+    for category, connect in (("memory", _memory_db), ("intel", _intel_db), ("strategy", _strategy_db)):
+        if category in data:
+            connect().close()
+    if "model" in data:
+        learner._con(learner.DEFAULT_DB).close()
+
+
+def _add_ml(con, data, added):
+    events = []
     if "memory" in data:
-        new = _insert("memory_events", data["memory"])
-        for r in new:                        # trening czyta log, nie tabelę
-            memory._log_event({"ts": int(float(r["ts"])), "arm": r.get("arm"), "key": r["bucket_key"],
-                               "pnl_pct": r["pnl_pct"], "reason": r.get("reason"), "mint": r.get("mint"),
-                               "event_id": r["event_id"]})
-        if new:
-            memory.rebuild()
-        added["memory"] = len(new)
+        events = _insert(con, "memory_events", data["memory"])
+        if events:
+            memory.rebuild_in_transaction(con)
+        added["memory"] = len(events)
     if "intel" in data:
-        added["intel"] = len(_insert("token_intel", data["intel"]))
+        added["intel"] = len(_insert(con, "token_intel", data["intel"]))
     if "strategy" in data:
         regimes, recs = data["strategy"]
-        added["strategy"] = (len(_insert("market_regime_snapshots", regimes))
-                             + len(_insert("adaptive_recommendations", recs)))
+        added["strategy"] = (len(_insert(con, "market_regime_snapshots", regimes))
+                             + len(_insert(con, "adaptive_recommendations", recs)))
     if "model" in data:
         model, added["model"] = data["model"], 0
-        if not _same_model(model):
-            con = learner._con(learner.DEFAULT_DB)
-            try:
-                con.execute("INSERT INTO learner_proposals(ts,status,n_train,gate_json,mults_json,parent_id) "
-                            "VALUES(?,'PROPOSED',?,?,?,NULL)",
-                            (time.time(), model["n_train"], json.dumps(model["gate"]), json.dumps(model["mults"])))
-                con.commit()
-            finally:
-                con.close()
+        prop = con.execute("SELECT mults_json FROM learner_proposals WHERE status='PROPOSED' "
+                           "ORDER BY id DESC LIMIT 1").fetchone()
+        if not prop or json.loads(prop[0]) != model["mults"]:
+            con.execute("INSERT INTO learner_proposals(ts,status,n_train,gate_json,mults_json,parent_id) "
+                        "VALUES(?,'PROPOSED',?,?,?,NULL)",
+                        (time.time(), model["n_train"], json.dumps(model["gate"]), json.dumps(model["mults"])))
             added["model"] = len(model["mults"])
+    return events
+
+
+def apply(path, categories):
+    """Wspólna transakcja SQLite dla wszystkich wybranych kategorii."""
+    _, files = _read(path)
+    data = {k: v for k, v in _parse(files).items() if k in categories}
+    trades = data.pop("trades", None)
+    added, events = {}, []
+
+    def add_attached(con):
+        con.execute("ATTACH DATABASE ? AS ml_data", (str(learner.DEFAULT_DB),))
+        events.extend(_add_ml(con, data, added))
+
+    try:
+        _prepare_tables(data)
+        if trades is not None:
+            if not default_ledger_path().is_file():
+                initialize_ledger(default_ledger_path())
+            with SqliteTradeRepository(default_ledger_path()) as repo:
+                report = repo.import_legacy_paper(
+                    trades, None, "cryptobot-export",
+                    hashlib.sha256(files["trades.csv"].encode()).hexdigest(), source="transfer",
+                    before_commit=add_attached if data else None)
+                added["trades"] = report["imported"]
+        elif data:
+            with closing(sqlite3.connect(str(learner.DEFAULT_DB))) as con, con:
+                con.row_factory = sqlite3.Row
+                con.execute("BEGIN IMMEDIATE")
+                events = _add_ml(con, data, added)
+    except (sqlite3.Error, LedgerError, OverflowError) as exc:
+        raise ValueError("Import nieudany. Sprawdź dane i zatrzymaj bota przed importem.") from exc
+
+    # Log treningowy uzupełniamy dopiero po zatwierdzeniu wszystkich tabel.
+    for r in events:
+        memory._log_event({"ts": int(float(r["ts"])), "arm": r["arm"], "key": r["bucket_key"],
+                           "pnl_pct": r["pnl_pct"], "reason": r.get("reason"), "mint": r.get("mint"),
+                           "event_id": r["event_id"]})
     return added

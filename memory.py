@@ -218,26 +218,31 @@ def _sane_pnl(pnl_pct):
     return -100.0 <= float(pnl_pct) <= 1000.0
 
 
+def rebuild_in_transaction(con):
+    rows = con.execute(
+        "SELECT ts, arm, bucket_key, pnl_pct, reason FROM memory_events ORDER BY ts").fetchall()
+    con.execute("DELETE FROM memory_lessons")
+    used = 0
+    for r in rows:
+        if r["pnl_pct"] is None or not _sane_pnl(r["pnl_pct"]):
+            continue
+        _apply(con, r["arm"], r["bucket_key"], float(r["pnl_pct"]), r["reason"], float(r["ts"]))
+        used += 1
+    _trim_in_transaction(con)
+    return rows, used
+
+
 def rebuild():
     """Recompute all lessons from memory_events (honest stats after the old trim/cooldown bug)."""
     con = _connect()
     try:
-        rows = con.execute(
-            "SELECT ts, arm, bucket_key, pnl_pct, reason FROM memory_events ORDER BY ts").fetchall()
-        con.execute("DELETE FROM memory_lessons")
-        used = 0
-        for r in rows:
-            if r["pnl_pct"] is None or not _sane_pnl(r["pnl_pct"]):
-                continue
-            _apply(con, r["arm"], r["bucket_key"], float(r["pnl_pct"]), r["reason"], float(r["ts"]))
-            used += 1
+        rows, used = rebuild_in_transaction(con)
         con.commit()
     except Exception:
         con.rollback()
         raise
     finally:
         con.close()
-    trim()  # labels whose TTL ran out during the replay window
     return {"events": len(rows), "used": used, "skipped": len(rows) - used}
 
 
@@ -480,6 +485,17 @@ def pattern_keys():
     return {row["lesson_key"] for row in rows}
 
 
+def _trim_in_transaction(con):
+    now = _now()
+    # Expired WARN/PATTERN: drop the label but keep n/wins/EMA so statistics can accumulate.
+    con.execute("DELETE FROM memory_lessons WHERE ttl > 0 AND ttl < ? AND n = 0", (now,))
+    con.execute("UPDATE memory_lessons SET kind=NULL, ttl=0, shock=0 WHERE ttl > 0 AND ttl < ?", (now,))
+    rows = con.execute("SELECT lesson_key, updated FROM memory_lessons ORDER BY updated ASC").fetchall()
+    if len(rows) > MAX_LESSONS:
+        for row in rows[:len(rows) - MAX_LESSONS]:
+            con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (row["lesson_key"],))
+
+
 def trim():
     try:
         con = _connect()
@@ -487,14 +503,7 @@ def trim():
         log.warning(f"pamięć: trim pominięty (baza niedostępna): {e}")
         return
     try:
-        now = _now()
-        # Expired WARN/PATTERN: drop the label but keep n/wins/EMA so statistics can accumulate.
-        con.execute("DELETE FROM memory_lessons WHERE ttl > 0 AND ttl < ? AND n = 0", (now,))
-        con.execute("UPDATE memory_lessons SET kind=NULL, ttl=0, shock=0 WHERE ttl > 0 AND ttl < ?", (now,))
-        rows = con.execute("SELECT lesson_key, updated FROM memory_lessons ORDER BY updated ASC").fetchall()
-        if len(rows) > MAX_LESSONS:
-            for row in rows[:len(rows) - MAX_LESSONS]:
-                con.execute("DELETE FROM memory_lessons WHERE lesson_key=?", (row["lesson_key"],))
+        _trim_in_transaction(con)
         con.commit()
     except Exception as e:
         log.warning(f"pamięć: trim failed: {e}")

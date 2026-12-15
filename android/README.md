@@ -29,7 +29,14 @@ Android 8 lub nowszy, 64-bit. Ustawienia → Informacje o telefonie → 7 razy w
 
 `gradlew` i jego `.jar` nie są w repo. Do builda z terminala uruchom raz zadanie `wrapper` w oknie Gradle.
 
-## Stan na 14.12.2026
+## 0.1.0-alpha3
+
+- Przy starcie silnik ponownie czyta zmienione ustawienia, również gdy ekran pozycji załadował go przed zapisem. Android odmawia startu w trybie innym niż QUOTE.
+- Import odrzuca m.in. wartości poza zakresem SQLite. Błąd zapisu którejkolwiek kategorii wycofuje transakcję baz danych. Dziennik JSONL jest uzupełniany po zatwierdzeniu. Nagłe przerwanie procesu podczas zatwierdzania w trybie WAL nie gwarantuje spójności między plikami.
+- Testy lokalne: python -m pytest -q tests/test_android_api.py tests/test_android_entry.py tests/test_android_wallet.py tests/test_data_transfer.py
+- Do sprawdzenia na urządzeniu: otwórz zapisane pozycje, zmień kwotę przy zatrzymanym bocie, uruchom go i sprawdź kwotę bazową w logu. Sprawdź również start po zmianie trybu ML.
+
+## Stan poprzedniej wersji na 14.12.2026
 
 - Buduje się i działa na KM1070 (Android 10, arm64). Tylko tryb papier.
 - Są ekrany z makiet: Start, transakcje i wykresy, portfel demo i podgląd adresów, kreator, konfiguracja, klucze, doradca AI, samouczek, eksport, import, model ML.

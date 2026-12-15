@@ -1259,7 +1259,7 @@ class SqliteTradeRepository:
     # -- historia PAPER: import z CSV, odczyt w kształcie CSV, retencja
 
     def import_legacy_paper(self, rows, ordinals, source_path, source_sha256,
-                            rows_rejected=0, source="import") -> dict:
+                            rows_rejected=0, source="import", *, before_commit=None) -> dict:
         """Importuje zwalidowane historyczne wiersze PAPER jako zamknięte transakcje.
 
         ``rows``/``ordinals`` pochodzą z ``paper_trades.load_paper_trades``. Wiersz
@@ -1270,6 +1270,8 @@ class SqliteTradeRepository:
         ``source="transfer"`` to import pliku z innego urządzenia: powtórki po ``trade_id``,
         a wynik nie zmienia salda.
         """
+        if before_commit is not None and source != "transfer":
+            raise ValueError("before_commit wymaga transferu")
         batch_id = str(uuid.uuid4())
         now = self._now()
         imported = present = rejected = 0
@@ -1335,6 +1337,10 @@ class SqliteTradeRepository:
                 "UPDATE import_batches SET rows_imported=?, rows_already_present=?, "
                 "rows_rejected=?, status='done', finished_at=? WHERE batch_id=?",
                 (imported, present, rows_rejected + rejected, self._now(), batch_id))
+            if transfer and rejected:
+                raise ValueError("nieprawidłowe transakcje w pliku")
+            if before_commit is not None:
+                before_commit(con)
             self._bump(con)
         return dict(batch_id=batch_id, rows_in=len(rows) + rows_rejected, imported=imported,
                     already_present=present, rejected=rejected + rows_rejected)

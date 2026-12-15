@@ -108,6 +108,7 @@ def save(data_dir, changes):
     if ok:
         app.SETUP.write_env({"DEMO_WALLET_NAME": str(data["wallet_name"]).strip()[:40] or "Demo"})
         os.environ["DEMO_WALLET_NAME"] = str(data["wallet_name"]).strip()[:40] or "Demo"
+        android_entry.settings_changed()
         message = extra.get("warning") or "Zapisano"
     return json.dumps({"ok": ok, "message": message})
 
@@ -228,6 +229,7 @@ def _set_ml_mode(app, mode):
         open(app.ENV_FILE, "a").close()
     app.SETUP.write_env({"ML_LEARNER_MODE": mode})
     os.environ["ML_LEARNER_MODE"] = mode
+    android_entry.settings_changed()
 
 
 def model(data_dir):

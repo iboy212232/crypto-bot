@@ -2,6 +2,7 @@
 
 configure() musi zadziałać PRZED importem dex_bot: moduły czytają env przy imporcie.
 """
+import importlib
 import logging
 import os
 import sys
@@ -55,6 +56,29 @@ def configure(data_dir, trim=True):
     return log_path
 
 
+_settings_changed = False
+
+
+def settings_changed():
+    global _settings_changed
+    _settings_changed = True
+
+
+def _engine():
+    """Ekran pozycji mógł załadować silnik przed zapisem ustawień."""
+    global _settings_changed
+    if _settings_changed:
+        # Zmieniamy stałe tylko przy starcie, nigdy w pracującym silniku.
+        for name in ("ai_advisor", "x_verify", "jupiter_exec", "dex_bot"):
+            if name in sys.modules:
+                importlib.reload(sys.modules[name])
+        _settings_changed = False
+    import dex_bot
+    if dex_bot.LIVE_MODE != "quote":
+        raise RuntimeError("Android obsługuje wyłącznie tryb quote")
+    return dex_bot
+
+
 def run_bot(data_dir):
     log_path = configure(data_dir)
     os.chdir(data_dir)   # ścieżki względne (domyślne w modułach) lądują w danych apki
@@ -67,5 +91,4 @@ def run_bot(data_dir):
         print(f"ML: numpy {numpy.__version__}, pandas {pandas.__version__}, sklearn {sklearn.__version__}")
     except Exception as e:
         print(f"ML: biblioteki niedostępne: {e}")
-    import dex_bot
-    dex_bot.main()
+    _engine().main()

@@ -47,6 +47,25 @@ class AndroidApiTest(unittest.TestCase):
         # pusty .env: panel nie skopiuje tu pliku z repo (w APK go nie ma)
         open(os.path.join(self.dir, ".env"), "w").close()
 
+    def test_start_uses_settings_saved_after_position_screen(self):
+        with open(os.path.join(self.dir, "dex_state.json"), "w") as fh:
+            json.dump({"pos": {"pool|arm": {"name": "AAA", "entry": 1.0,
+                      "last_price": 1.1, "t0": time.time() - 60}}}, fh)
+        code = """
+import android_api, android_entry, json, sys
+d = sys.argv[1]
+android_api.state(d)
+assert 'dex_bot' in sys.modules
+assert json.loads(android_api.save(d, '{"trade_usd":"12.5"}'))["ok"]
+android_api.model_mode(d, 'shadow')
+bot = android_entry._engine()
+assert bot.TRADE_USD == 12.5 and bot.ML_LEARNER_MODE == 'shadow'
+assert bot.LIVE_MODE == 'quote'
+"""
+        proc = subprocess.run([sys.executable, "-c", code, self.dir], cwd=ROOT,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_empty_phone(self):
         s = call(self.dir)
         self.assertEqual((s["trades"], s["positions"], s["today_n"]), ([], [], 0))
