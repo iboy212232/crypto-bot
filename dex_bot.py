@@ -3502,15 +3502,17 @@ def _start_copy_source(eng) -> str:
         def handle(tx):
             COPY_HEARTBEAT.thread_id = threading.get_ident()
             with COPY_HEARTBEAT.timed("copy"):
-                eng.copy_webhook_tx(tx)
+                return eng.copy_webhook_tx(tx)
         try:
             port = int(os.getenv("HELIUS_WEBHOOK_PORT", ""))
             if not 0 < port < 65536:
                 raise ValueError("port poza zakresem 1-65535")
-            helius_webhook.serve(port, secret, handle)
+            server = helius_webhook.serve(port, secret, handle)
         except (ValueError, OSError) as e:
             log.error(f"webhook: nie uruchomiono (HELIUS_WEBHOOK_PORT): {e}; zostaje odpytywanie")
         else:
+            threading.Thread(target=helius_webhook.report, args=(server,),
+                             daemon=True, name="webhook-stats").start()
             webhook_id = os.getenv("HELIUS_WEBHOOK_ID", "").strip()
             if webhook_id:
                 key = helius_webhook.api_key(RPC)

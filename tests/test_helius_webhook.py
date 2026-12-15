@@ -217,6 +217,18 @@ class ReceiverTests(unittest.TestCase):
         self.assertIn("RuntimeError", logs.output[0])
         self.assertNotIn("payload-in-message", "".join(logs.output))
 
+    def test_counters_and_report_line(self):
+        self.assertEqual(self.post(body=[{}], auth="nope"), 401)
+        self.assertEqual(self.post(body=[{"a": 1}, {"a": 2}]), 200)
+        deadline = time.monotonic() + 3
+        while len(self.seen) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual((self.server.received, self.server.rejected), (2, 1))
+        with patch.object(hw.time, "sleep", side_effect=[None, StopIteration]), \
+                self.assertLogs("dexbot", "INFO") as logs, self.assertRaises(StopIteration):
+            hw.report(self.server, 600)
+        self.assertIn("transakcji 2, odrzuconych (401) 1, sygnałów 0", logs.output[0])
+
     def test_full_queue_warns_and_still_answers(self):
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
@@ -431,17 +443,26 @@ class WebhookWatchTests(unittest.TestCase):
             self.assertEqual(dex_bot._start_copy_source(MagicMock()), "webhook")
         return thread
 
+    @staticmethod
+    def started(thread, target):
+        return [c for c in thread.call_args_list if c.kwargs["target"] is target]
+
     def test_id_starts_daemon_thread(self):
         thread = self.start({"HELIUS_WEBHOOK_ID": f" {HOOK} "})
-        self.assertTrue(thread.call_args.kwargs["daemon"])
-        self.assertEqual(thread.call_args.kwargs["args"], (HOOK, KEY))
-        self.assertIs(thread.call_args.kwargs["target"], dex_bot._watch_webhook)
-        thread.return_value.start.assert_called_once()
+        (call,) = self.started(thread, dex_bot._watch_webhook)
+        self.assertTrue(call.kwargs["daemon"])
+        self.assertEqual(call.kwargs["args"], (HOOK, KEY))
+        self.assertEqual(thread.return_value.start.call_count, 2)   # watch + stats
 
-    def test_no_id_or_no_key_starts_nothing(self):
-        self.start({}).assert_not_called()
+    def test_stats_thread_always_starts(self):
+        (call,) = self.started(self.start({}), hw.report)
+        self.assertTrue(call.kwargs["daemon"])
+
+    def test_no_id_or_no_key_starts_no_watch(self):
+        self.assertEqual(self.started(self.start({}), dex_bot._watch_webhook), [])
         with self.assertLogs("dexbot", "WARNING"):
-            self.start({"HELIUS_WEBHOOK_ID": HOOK}, "https://api.mainnet-beta.solana.com").assert_not_called()
+            thread = self.start({"HELIUS_WEBHOOK_ID": HOOK}, "https://api.mainnet-beta.solana.com")
+        self.assertEqual(self.started(thread, dex_bot._watch_webhook), [])
 
     def test_loop_checks_hourly_and_survives_errors(self):
         with patch.object(hw, "ensure_active", side_effect=[RuntimeError(KEY), "active"]) as ensure, \

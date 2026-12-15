@@ -8,6 +8,7 @@ import queue
 import re
 import socket
 import threading
+import time
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
@@ -105,6 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         # Auth first: nothing of the body is read for a stranger.
         sent = self.headers.get("Authorization", "").encode("latin-1")
         if not hmac.compare_digest(sent, self.server.secret):
+            self.server.rejected += 1
             return 401
         self._deadline.cancel()
         self._start_deadline(DEADLINE_SEC)
@@ -126,6 +128,7 @@ class Handler(BaseHTTPRequestHandler):
         for n, item in enumerate(items):
             try:
                 self.server.events.put_nowait(item)
+                self.server.received += 1
             except queue.Full:
                 log.warning(f"webhook: kolejka pełna, pominięte transakcje: {len(items) - n}")
                 break
@@ -138,6 +141,7 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self, *args):
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.received = self.rejected = self.signals = 0  # approximate: only read for the log line
         super().__init__(*args)
 
     def process_request(self, request, client_address):
@@ -172,13 +176,24 @@ def serve(port: int, secret: str, handle: Callable[[dict], None], host: str = "0
         while True:
             item = events.get()
             try:
-                handle(item)
+                server.signals += len(handle(item) or ())
             except Exception as e:  # type only: the message may carry payload
                 log.error(f"webhook: błąd obsługi transakcji: {type(e).__name__}")
 
     threading.Thread(target=consume, daemon=True, name="webhook-consumer").start()
     threading.Thread(target=server.serve_forever, daemon=True, name="webhook-http").start()
     return server
+
+
+def report(server, interval: float = 600.0) -> None:
+    """Log the counters every `interval` seconds: a quiet webhook looks different from a broken one."""
+    last = (0, 0, 0)
+    while True:
+        time.sleep(interval)
+        now = (server.received, server.rejected, server.signals)
+        log.info("webhook: ostatnie %d min: transakcji %d, odrzuconych (401) %d, sygnałów %d",
+                 interval // 60, *(a - b for a, b in zip(now, last)))
+        last = now
 
 
 def _holdings(balances: list, owner: str) -> list[dict]:
