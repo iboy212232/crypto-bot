@@ -3625,7 +3625,8 @@ def main():
         from settings_admin import maintenance
         maintenance.start_scheduler()
         if not os.getenv("BOT_SUPERVISED_START"):   # restart z panelu zgłasza już bot_restarted
-            notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot", f"Start ({LIVE_MODE})")
+            notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot: bot wystartował",
+                    f"Bot uruchomiony, tryb {LIVE_MODE}.")
     except Exception as e:
         log.warning(f"ntfy: nie uruchomiono: {e}")
     label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]

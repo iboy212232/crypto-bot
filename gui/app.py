@@ -1926,12 +1926,6 @@ class Bot:
         self._attempts, self._retry_at, self._up_since = 0, None, None
         self._notified = False
 
-    def claim_notification(self):
-        """True tylko dla pierwszego wznowienia w serii odstępów."""
-        with self.lock:
-            first, self._notified = not self._notified, True
-            return first
-
     def _desired_file(self):
         return os.path.join(os.path.dirname(path(STATE_FILE)), "bot_desired.json")
 
@@ -2043,10 +2037,7 @@ BOT = Bot()
 def _supervise_loop(stop, interval=5.0):
     while not stop.wait(interval):
         try:
-            if BOT.supervise(time.monotonic()) and BOT.claim_notification():
-                from settings_admin import notify
-                notify.emit("bot_restarted", str(time.time()), "CryptoBot: bot wznowiony",
-                            "Panel uruchomił bota ponownie.")
+            BOT.supervise(time.monotonic())   # powiadomienie "Start" wysyła sam bot
         except Exception as e:                  # nadzorca nie może umrzeć
             BOT.pump(f"GUI: błąd nadzorcy bota: {type(e).__name__}: {e}")
 
