@@ -129,6 +129,11 @@ def deliver_due(path=None, now=None):
                            "AND next_at <= ? AND (? = 0 OR critical = 1) "
                            "ORDER BY critical DESC, id LIMIT 20", (now, int(quiet))).fetchall()
         for row in rows:
+            # Claim: webui (send_test) i wątek bota czytają tę samą kolejkę; bez tego oba wyślą wiersz.
+            # Padnięty proces zwalnia claim sam - wiersz wraca po 60 s.
+            if con.execute("UPDATE notifications SET next_at=? WHERE id=? AND next_at=?",
+                           (now + 60, row["id"], row["next_at"])).rowcount != 1:
+                continue
             attempts = row["attempts"] + 1
             try:
                 resp = _post(cfg, row)
