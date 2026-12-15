@@ -373,7 +373,8 @@ td.empty{padding:14px 12px}
 <div id="setup" class="modal" hidden>
   <div class="box">
     <h2>Konfiguracja — krok po kroku</h2>
-    <div class="hint">Każdy krok zapisuje się do <code>.env</code> (chmod 600) i restartuje bota uruchomionego z panelu. Panel słucha tylko 127.0.0.1.</div>
+    <div class="hint" id="s_note">Zmiany zostaną zastosowane po zapisaniu konfiguracji.</div>
+    <div class="warn" role="status" id="s_preview" hidden>Podgląd LIVE · Możesz zmieniać kwoty i limity. Ustawienia nie zostaną zapisane. Bot nie wyśle transakcji z tego formularza.</div>
 
     <div class="steps" id="s_steps">
       <div class="step active" data-step="1">1 · Źródła</div>
@@ -388,6 +389,7 @@ td.empty{padding:14px 12px}
         <label for="s_mode">Tryb pracy</label>
         <select id="s_mode">
           <option value="quote">quote - papier + wyceny Jupitera</option>
+          <option value="preview">LIVE · podgląd bez transakcji</option>
           <option value="live">live - prawdziwe środki</option>
         </select>
       </div>
@@ -435,7 +437,7 @@ td.empty{padding:14px 12px}
         <div class="field" id="s_b58_wrap" hidden><label for="s_b58">Klucz base58</label><input id="s_b58" type="password" autocomplete="off" placeholder="wpisz tylko przy zmianie"></div>
         <div class="hint" id="s_wallet_hint"></div>
         <div class="field"><label for="s_confirm">Potwierdzenie LIVE</label><input id="s_confirm" placeholder="wpisz YES" autocomplete="off"></div>
-        <div class="warn">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
+        <div class="warn" id="s_real_warning">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
       </div>
     </div>
 
@@ -503,6 +505,7 @@ td.empty{padding:14px 12px}
     <ul id="live_issues" style="padding-left:20px;line-height:1.65"></ul>
     <div id="live_limits" class="s"></div>
     <div class="s">Przed startem sprawdź saldo, RPC i wyceny przez live_check.py na serwerze.</div>
+    <button type="button" id="preview_live" style="margin-top:12px" disabled>Otwórz podgląd LIVE</button>
   </details>
   <div id="setup_banner" class="setup-banner" hidden>
     <span>Bot nie jest jeszcze skonfigurowany. Kreator przeprowadzi Cię przez tryb pracy, klucze API i limity.</span>
@@ -812,7 +815,7 @@ let scannerStage = 'all';
 let scannerQ = '';
 let scannerBefore = null;
 let scannerEvents = [];
-let setupAuto = false;
+let setupAuto = new URLSearchParams(location.search).get('setup');
 const tradeSort = {
   paper: {key: 'ts', direction: -1},
   live: {key: 'ts', direction: -1},
@@ -855,7 +858,16 @@ function updateTradeSortHeaders() {
 let setupStep = 1;
 
 function toggleSetup() {
-  const live = $('s_mode').value === 'live';
+  const preview = $('s_mode').value === 'preview';
+  const live = preview || $('s_mode').value === 'live';
+  $('s_note').hidden = preview;
+  $('s_preview').hidden = !preview;
+  $('s_real_warning').hidden = preview;
+  $('s_close').textContent = preview ? 'Zamknij podgląd' : 'Anuluj';
+  for (const input of document.querySelectorAll('#setup input[type=password], #s_path, #s_confirm, #s_rpc_url, #s_ai_url')) {
+    input.disabled = preview || (live && !lastState?.live_readiness?.authenticated);
+  }
+  $('s_confirm').placeholder = preview ? 'Niewymagane w podglądzie' : 'wpisz YES';
   const rpcMode = $('s_rpc_mode').value;
   const walletKind = $('s_wallet_kind').value;
   $('s_live').hidden = !live;
@@ -877,7 +889,7 @@ function setStep(n) {
   });
   $('s_prev').hidden = n <= 1;
   $('s_next').hidden = n >= 5;
-  $('s_save').hidden = n < 5;
+  $('s_save').hidden = n < 5 || $('s_mode').value === 'preview';
   updateStepNav();
   if (n === 5) renderSummary();
 }
@@ -902,8 +914,7 @@ function fillSetup(s) {
   const liveOption = $('s_mode').querySelector('option[value="live"]');
   liveOption.disabled = locked;
   liveOption.textContent = locked ? 'LIVE wymaga zabezpieczenia panelu' : 'LIVE · prawdziwe środki';
-  $('s_mode').value = s.mode;
-  for (const id of ['s_path','s_b58','s_confirm']) $(id).disabled = locked;
+  $('s_mode').value = locked && s.mode === 'live' ? 'preview' : s.mode;
   $('s_rpc_mode').value = c.rpc_mode || 'public';
   $('s_rpc_url').value = '';
   $('s_rpc_preset').value = c.rpc_url || '';
@@ -941,8 +952,17 @@ function fillSetup(s) {
 }
 
 function openSetup() {
+  if (!lastState) return;
   $('setup').hidden = false;
   fillSetup(lastState);
+}
+
+function openLivePreview() {
+  if (!lastState) return;
+  openSetup();
+  $('s_mode').value = 'preview';
+  toggleSetup();
+  $('s_mode').focus();
 }
 
 function closeSetup() {
@@ -953,14 +973,18 @@ function closeSetup() {
 function renderSummary() {
   const lines = [];
   const push = (k, v) => lines.push(`<div><span class="k">${esc(k)}:</span> <span class="v">${esc(v)}</span></div>`);
-  push('Tryb', $('s_mode').value);
+  const preview = $('s_mode').value === 'preview';
+  push('Tryb', preview ? 'Podgląd LIVE · bez zapisu' : $('s_mode').value);
   const rpcMode = $('s_rpc_mode').value;
   push('RPC', rpcMode === 'public' ? 'darmowy publiczny' : rpcMode === 'preset' ? $('s_rpc_preset').value : $('s_rpc_url').value || 'własny');
-  push('TRADE_USD / pozycja', $('s_usd').value || '10');
-  push('Saldo demo', $('s_demo').value || '1000');
-  if ($('s_mode').value === 'live') {
+  if ($('s_mode').value === 'quote') {
+    push('TRADE_USD / pozycja', $('s_usd').value || '10');
+    push('Saldo demo', $('s_demo').value || '1000');
+  } else {
     push('TRADE_SOL / pozycja', $('s_sol').value || '0.05');
-    push('Portfel', $('s_wallet_kind').value === 'file' ? $('s_path').value : 'base58');
+    const max = Number($('s_sol').value || '0.05') * Number($('s_risk').value || '2');
+    push('Po mnożniku, przed pozostałymi limitami', max > 0 && Number.isFinite(max) ? Number(max.toFixed(9)) + ' SOL' : 'Sprawdź kwotę i mnożnik');
+    push('Portfel', preview ? 'Bez podpisywania' : $('s_wallet_kind').value === 'file' ? $('s_path').value : 'base58');
   }
   push('Jupiter API', $('s_jup').value ? 'ustawiony' : 'bez zmian');
   push('DexScreener API', $('s_dexscreener').value ? 'ustawiony' : 'bez zmian');
@@ -976,6 +1000,7 @@ function renderSummary() {
 }
 
 async function saveSetup() {
+  if ($('s_mode').value === 'preview') return;
   const kind = $('s_wallet_kind').value;
   const rpcMode = $('s_rpc_mode').value;
   let rpcUrl = '';
@@ -1054,6 +1079,13 @@ async function promoteStage() {
 
 function render(s) {
   lastState = s;
+  $('preview_live').disabled = false;
+  if (setupAuto !== null) {
+    const requested = setupAuto;
+    setupAuto = null;
+    if (requested === 'preview') openLivePreview();
+    else openSetup();
+  }
   FX = s.fx || {};
   $('cur').value = CUR;
   $('mode').textContent = s.mode.toUpperCase();
@@ -1728,11 +1760,19 @@ $('a_preview').onclick = () => adminReset(false);
 $('a_apply').onclick = () => { if (confirm('Wykonać reset? Tego nie da się cofnąć poza kopią zapasową.')) adminReset(true); };
 $('a_backup').onclick = async () => { try { await adminCall('/api/admin/backups', {}); adminMsg('Kopia uruchomiona w tle'); } catch (e) { adminMsg(e.message, true); } };
 $('config').onclick = openSetup;
+$('preview_live').onclick = openLivePreview;
 $('s_close').onclick = closeSetup;
 $('s_save').onclick = () => saveSetup();
 $('s_prev').onclick = prevStep;
 $('s_next').onclick = nextStep;
-$('s_mode').onchange = toggleSetup;
+$('s_mode').onchange = () => {
+  const mode = $('s_mode').value;
+  if (!$('s_preview').hidden || mode === 'preview') {
+    fillSetup(lastState);
+    $('s_mode').value = mode;
+  }
+  toggleSetup();
+};
 $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
 $('s_confirm').oninput = updateStepNav;
@@ -2316,7 +2356,6 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('setup'
 
 setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
 if (window.__INITIAL__) render(window.__INITIAL__);
-if (new URLSearchParams(location.search).has('setup')) { setupAuto = true; openSetup(); }
 refresh();
 </script>
 </body>
