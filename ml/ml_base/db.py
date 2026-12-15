@@ -421,7 +421,10 @@ def connect(db_path=None, *, force_sqlite=False):
         return conn
     if psycopg2 is None:
         raise RuntimeError("DATABASE_URL is set but psycopg2 is not installed")
-    raw = psycopg2.connect(database_url())
+    raw = psycopg2.connect(database_url(), connect_timeout=5)
     conn = DBConnection(raw, "postgres")
-    init_schema(conn)
+    # Schemat raz na proces: CREATE INDEX przy każdym połączeniu blokuje tabele.
+    if "postgres" not in _SCHEMA_READY:
+        init_schema(conn)
+        _SCHEMA_READY.add("postgres")
     return conn
