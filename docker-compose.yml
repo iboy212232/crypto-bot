@@ -1,30 +1,14 @@
-name: ${COMPOSE_PROJECT_NAME:-cryptobot}
+name: cryptobot
 
+# Wersja minimalna: bot (SQLite) + ntfy. Postgres i Redis usunięte, bo kod ich nie używa
+# (DATABASE_URL puste = SQLite). Poprzedni plik: docker-compose.old.yml.
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-cryptobot}
-      POSTGRES_USER: ${POSTGRES_USER:-cryptobot}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
-    volumes:
-      # Istniejący bind mount pozostaje nienaruszony: zmiana na named volume
-      # wymaga osobnej zgody i migracji danych (opis w dokumentacji deploymentu).
-      - /DATA/AppData/cryptobot/postgres-new:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cryptobot} -d ${POSTGRES_DB:-cryptobot}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
   ntfy:
     image: binwiederhier/ntfy:v2.38.3@sha256:874299b207a9815e7a0cf551b3a094241db7604fa2d274bbd86f569154b6ea51
     command: ["serve"]
     restart: unless-stopped
     environment:
       TZ: Europe/Warsaw
-      # Ten sam port w kontenerze i na hoście. Bot łączy się przez http://ntfy:7777 (NTFY_URL niżej).
       NTFY_LISTEN_HTTP: ":7777"
       # Adres, pod którym telefon widzi serwer (linki w powiadomieniach).
       NTFY_BASE_URL: ${NTFY_BASE_URL:-http://localhost:7777}
@@ -33,7 +17,7 @@ services:
     volumes:
       - /DATA/AppData/cryptobot/data/ntfy:/var/cache/ntfy
     ports:
-      # Bez uwierzytelniania: domyślnie tylko localhost. NTFY_BIND_ADDRESS=0.0.0.0 udostępnia go w LAN (telefon).
+      # Bez uwierzytelniania: domyślnie tylko localhost. NTFY_BIND_ADDRESS=0.0.0.0 udostępnia go w LAN.
       - "${NTFY_BIND_ADDRESS:-127.0.0.1}:7777:7777"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:7777/v1/health || exit 1"]
@@ -43,31 +27,21 @@ services:
 
   webui:
     image: cryptobot:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
     command: ["python", "gui/app.py"]
     env_file:
-      # Ustawienia bota z .env (opcjonalny). Klucze z sekcji environment poniżej mają pierwszeństwo,
-      # więc LIVE_MODE można zmienić tylko tutaj, świadomą edycją pliku.
       - path: .env
         required: false
     restart: unless-stopped
     init: true
     environment:
+      # Klucze stąd mają pierwszeństwo nad .env: LIVE_MODE zmienia się tylko świadomą edycją tego pliku.
       LIVE_MODE: "quote"
       TZ: Europe/Warsaw
-      # Serwer ntfy ze stacku; włączenie i temat ustawia panel (Administracja). Adres tylko tutaj.
       NTFY_URL: http://ntfy:7777
-      # Domyślne dla świeżego wdrożenia; zapisane w panelu (Administracja) ma pierwszeństwo.
       NTFY_ENABLED: ${NTFY_ENABLED:-on}
       NTFY_TOPIC: ${NTFY_TOPIC:-bot}
-      # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
-      # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
-      DATABASE_URL: ${DATABASE_URL:-}
-      MARKET_DATA_DATABASE_URL: ${MARKET_DATA_DATABASE_URL:-}
-      # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
-      # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
+      # Ścieżki jawne (nie z .env), by istniejąca baza ML (SQLite ~6 GB) i stan nie zginęły w kontenerze.
       CRYPTBOT_DB_PATH: /app/data/ml_events.sqlite3
       DEX_STATE_FILE: /app/data/dex_state.json
       DEX_TRADES_FILE: /app/data/dex_trades.csv
@@ -75,7 +49,7 @@ services:
       DEX_MEMORY_STATE: /app/data/dex_memory.json
       DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
       DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
-      # 0.0.0.0 wewnątrz kontenera jest celowe; adres hosta kontroluje GUI_BIND_ADDRESS.
+      # 0.0.0.0 w kontenerze jest celowe; adres hosta kontroluje GUI_BIND_ADDRESS.
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
       GUI_AUTH_TOKEN: ${GUI_AUTH_TOKEN:-}
