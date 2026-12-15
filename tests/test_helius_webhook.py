@@ -40,6 +40,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(cur["holdings"][0]["ui_amount"], "7")
         self.assertEqual((cur["timestamp"], cur["latest_signature"]), (1000, "S1"))
 
+    def test_change_records_event_age_for_the_report(self):
+        del hw._ages[:]
+        self.pairs([], [bal(W, "M", "7")])
+        self.pairs([bal(W, "M", "7")], [bal(W, "M", "7")])        # no change: nothing recorded
+        self.assertEqual(len(hw._ages), 1)
+        self.assertGreater(hw._ages[0], 1e6)                       # ts=1000 is long ago
+
     def test_close_and_partial_sell(self):
         self.assertEqual(self.pairs([bal(W, "M", "7")], [])[0][1]["holdings"], [])
         self.assertEqual(self.pairs([bal(W, "M", "7")], [bal(W, "M", "0")])[0][1]["holdings"], [])
@@ -224,10 +231,12 @@ class ReceiverTests(unittest.TestCase):
         while len(self.seen) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual((self.server.received, self.server.rejected), (2, 1))
+        del hw._ages[:]
         with patch.object(hw.time, "sleep", side_effect=[None, StopIteration]), \
                 self.assertLogs("dexbot", "INFO") as logs, self.assertRaises(StopIteration):
             hw.report(self.server, 600)
         self.assertIn("transakcji 2, odrzuconych (401) 1, sygnałów 0", logs.output[0])
+        self.assertIn("zmian portfela 0, brak zmian", logs.output[0])
 
     def test_full_queue_warns_and_still_answers(self):
         entered, release = threading.Event(), threading.Event()

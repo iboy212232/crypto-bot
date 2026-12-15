@@ -185,14 +185,21 @@ def serve(port: int, secret: str, handle: Callable[[dict], None], host: str = "0
     return server
 
 
+_ages: list[float] = []  # seconds from block time to delivery, per watched-wallet change since the last report
+
+
 def report(server, interval: float = 600.0) -> None:
     """Log the counters every `interval` seconds: a quiet webhook looks different from a broken one."""
     last = (0, 0, 0)
     while True:
         time.sleep(interval)
         now = (server.received, server.rejected, server.signals)
-        log.info("webhook: ostatnie %d min: transakcji %d, odrzuconych (401) %d, sygnałów %d",
-                 interval // 60, *(a - b for a, b in zip(now, last)))
+        ages = _ages[:]
+        del _ages[:len(ages)]
+        ages.sort()
+        age = f"wiek zdarzenia mediana {ages[len(ages) // 2]:.0f} s, max {ages[-1]:.0f} s" if ages else "brak zmian"
+        log.info("webhook: ostatnie %d min: transakcji %d, odrzuconych (401) %d, sygnałów %d; "
+                 "zmian portfela %d, %s", interval // 60, *(a - b for a, b in zip(now, last)), len(ages), age)
         last = now
 
 
@@ -225,6 +232,8 @@ def snapshots(tx: dict, watched: set[str]) -> list[tuple[dict, dict]]:
             before, after = _holdings(pre, owner), _holdings(post, owner)
             if before == after:
                 continue
+            if len(_ages) < 10000:
+                _ages.append(time.time() - block_time)
             base = {"address": owner, "timestamp": block_time, "provider": "helius_webhook",
                     "data_quality": "ok", "finality_status": "confirmed"}
             pairs.append(({**base, "holdings": before},
