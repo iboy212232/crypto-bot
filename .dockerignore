@@ -8,10 +8,13 @@ __pycache__
 graphify-out
 archives
 *.sqlite3
+shadow_wallet.sqlite3*
+live_buys.stop
 *.db
 *keypair*.json
 id.json
 dex_state.json
+bot_desired.json
 dex_trades.csv
 dex_live_trades.csv
 dex_memory.json

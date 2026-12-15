@@ -9,9 +9,6 @@ They do NOT execute real trades or modify any production state.
 """
 
 import sys
-import os
-
-sys.path.insert(0, r"D:\vibecoding\projekty\cryptobot")
 
 # ============================================================
 # PODSTAWOWE WZORY PRODUKCYJNE (kopiujemy z dex_bot.py)

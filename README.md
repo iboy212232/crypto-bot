@@ -14,7 +14,7 @@ Potrzebujesz tylko Dockera z Compose v2. Bez portfela i kluczy API.
 ```bash
 git clone <adres-repozytorium> cryptobot
 cd cryptobot
-cp .env.example .env      # ustaw POSTGRES_PASSWORD
+cp .env.example .env      # opcjonalnie: GUI_AUTH_TOKEN i klucze API
 docker compose up -d --build
 ```
 

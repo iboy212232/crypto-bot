@@ -329,38 +329,32 @@ def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=
               name=name, mint=mint, event_id=event_id, instance_id=INSTANCE_ID)
     _log_event(ev)
 
+    args = dict(arm=arm, liq=liq, age_min=age_min, pc_m5=pc_m5, pnl_pct=pnl_pct,
+                reason=reason, hold_min=hold_min, name=name, mint=mint)
     try:
-        con = _connect()
-    except Exception as e:
-        _queue_outbox({"action": "record", "event_id": event_id, "args": {
-            "arm": arm, "liq": liq, "age_min": age_min, "pc_m5": pc_m5,
-            "pnl_pct": pnl_pct, "reason": reason, "hold_min": hold_min,
-            "name": name, "mint": mint}})
-        log.warning(f"pamięć: zapiszę wynik później (baza niedostępna): {e}")
-        return
+        _store_event(event_id, now, **args)
+    except Exception as exc:
+        _queue_outbox({"action": "record", "event_id": event_id, "ts": now, "args": args})
+        log.warning(f"pamięć: odłożony zapis wyniku {name}: {exc}")
 
+
+def _store_event(event_id, now, arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min,
+                 name=None, mint=None):
+    key = bucket(arm, liq, age_min, pc_m5)
+    con = _connect()
     try:
-        try:
-            con.execute(
-                """INSERT INTO memory_events
-                   (event_id, ts, arm, bucket_key, pnl_pct, reason, hold_min, name, mint, instance_id)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                (event_id, now, arm, key, float(pnl_pct), reason, float(hold_min), name, mint, INSTANCE_ID),
-            )
-            inserted = True
-        except Exception:
-            # Duplicate or unavailable event: do not aggregate it twice.
-            inserted = False
-
+        inserted = con.execute(
+            """INSERT INTO memory_events
+               (event_id, ts, arm, bucket_key, pnl_pct, reason, hold_min, name, mint, instance_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING""",
+            (event_id, now, arm, key, float(pnl_pct), reason, float(hold_min), name, mint, INSTANCE_ID),
+        ).rowcount == 1
         if inserted and _sane_pnl(pnl_pct):
             _apply(con, arm, key, float(pnl_pct), reason, now)
         con.commit()
-    except Exception as e:
-        log.warning(f"pamięć: nie zapisałem wyniku {name}: {e}")
-        try:
-            con.rollback()
-        except Exception:
-            pass
+    except Exception:
+        con.rollback()
+        raise
     finally:
         try:
             con.close()
@@ -369,15 +363,18 @@ def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=
 
 
 def cooldown(arm, liq, age_min, pc_m5, minutes=30):
-    key = bucket(arm, liq, age_min, pc_m5)
     now = _now()
+    args = dict(arm=arm, liq=liq, age_min=age_min, pc_m5=pc_m5, minutes=minutes)
     try:
-        con = _connect()
-    except Exception as e:
-        _queue_outbox({"action": "cooldown", "args": {
-            "arm": arm, "liq": liq, "age_min": age_min, "pc_m5": pc_m5, "minutes": minutes}})
-        log.warning(f"pamięć: cooldown zapiszę później (baza niedostępna): {e}")
-        return
+        _store_cooldown(now, **args)
+    except Exception as exc:
+        _queue_outbox({"action": "cooldown", "ts": now, "args": args})
+        log.warning(f"pamięć: odłożony cooldown: {exc}")
+
+
+def _store_cooldown(now, arm, liq, age_min, pc_m5, minutes=30):
+    key = bucket(arm, liq, age_min, pc_m5)
+    con = _connect()
     try:
         row = con.execute("SELECT * FROM memory_lessons WHERE lesson_key=?", (key,)).fetchone()
         if row is None:
@@ -405,12 +402,9 @@ def cooldown(arm, liq, age_min, pc_m5, minutes=30):
             )
         con.commit()
         log.info(f"pamięć: cooldown {key} na {minutes} min")
-    except Exception as e:
-        log.warning(f"pamięć: nie mogę zapisać cooldown: {e}")
-        try:
-            con.rollback()
-        except Exception:
-            pass
+    except Exception:
+        con.rollback()
+        raise
     finally:
         try:
             con.close()
@@ -571,7 +565,7 @@ def sync_outbox():
     try:
         con.execute("""CREATE TABLE IF NOT EXISTS outbox
                        (id TEXT PRIMARY KEY, created REAL, payload TEXT)""")
-        rows = con.execute("SELECT id, payload FROM outbox").fetchall()
+        rows = con.execute("SELECT id, created, payload FROM outbox ORDER BY created, rowid LIMIT 100").fetchall()
     except Exception:
         con.close()
         return 0
@@ -581,21 +575,24 @@ def sync_outbox():
             payload = json.loads(row["payload"])
         except Exception:
             continue
-        action = payload.get("action")
-        args = payload.get("args") or {}
         try:
+            action = payload.get("action")
+            args = payload.get("args") or {}
+            ts = payload.get("ts", row["created"])
             if action == "record":
-                record(args["arm"], args["liq"], args["age_min"], args["pc_m5"],
-                       args["pnl_pct"], args["reason"], args["hold_min"],
-                       args.get("name"), args.get("mint"))
+                _store_event(payload.get("event_id") or row["id"], ts, **args)
             elif action == "cooldown":
-                cooldown(args["arm"], args["liq"], args["age_min"], args["pc_m5"],
-                         args.get("minutes", 30))
+                if ts + float(args.get("minutes", 30)) * 60 > _now():
+                    _store_cooldown(ts, **args)
+            else:
+                continue
             con.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
             con.commit()
             done += 1
-        except Exception:
-            continue
+        except Exception as exc:
+            con.rollback()
+            log.warning(f"pamięć: ponowienie zapisu nieudane: {exc}")
+            break
     con.close()
     return done
 

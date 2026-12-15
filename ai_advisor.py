@@ -248,6 +248,21 @@ def schedule(p):
         _pending[mint] = (now, fut)
 
 
+def _current_verdict(mint, now):
+    """Odczyt pod _lock. Przeterminowany wpis nie blokuje nowej odpowiedzi."""
+    item = _verdicts.get(mint)
+    if item is not None and now - item[0] < VERDICT_TTL:
+        return item
+    pending = _pending.get(mint)
+    if pending and pending[1].done():
+        _pending.pop(mint)
+        if now - pending[0] < VERDICT_TTL:
+            item = (pending[0], pending[1].result())
+            _verdicts[mint] = item
+            return item
+    return None
+
+
 def allow(p):
     """True = można wejść prawdziwymi pieniędzmi. Tylko tryb veto ma prawo powiedzieć nie."""
     if not enabled() or MODE != "veto":
@@ -255,15 +270,8 @@ def allow(p):
     mint = p.get("mint")
     now = time.time()
     with _lock:
-        item = _verdicts.get(mint)
-        if item is None:
-            pend = _pending.get(mint)
-            if pend and pend[1].done():
-                verdict = pend[1].result()
-                _verdicts[mint] = (now, verdict)
-                _pending.pop(mint, None)
-                item = _verdicts[mint]
-        if item and now - item[0] < VERDICT_TTL:
+        item = _current_verdict(mint, now)
+        if item:
             if item[1] is None:
                 return FAIL_MODE != "closed"
             return item[1]["action"] != "deny"
@@ -276,15 +284,8 @@ def confidence(mint):
         return None
     now = time.time()
     with _lock:
-        item = _verdicts.get(mint)
-        if item is None:
-            pend = _pending.get(mint)
-            if pend and pend[1].done():
-                verdict = pend[1].result()
-                _verdicts[mint] = (now, verdict)
-                _pending.pop(mint, None)
-                item = _verdicts[mint]
-        if item and now - item[0] < VERDICT_TTL and item[1] is not None and item[1].get("action") == "allow":
+        item = _current_verdict(mint, now)
+        if item and item[1] is not None and item[1].get("action") == "allow":
             try:
                 return float(item[1].get("confidence"))
             except (TypeError, ValueError):

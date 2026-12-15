@@ -107,7 +107,7 @@ class MultiTests(unittest.TestCase):
         _, out, _ = self.run_multi([ds("a", created=False)], [gt("a")], addrs=("a",))
         self.assertEqual(out["a"]["_source"], "geckoterminal")
 
-    def test_at_most_three_batches_candidates_first_rest_rotates(self):
+    def test_at_most_two_batches_candidates_first_rest_rotates(self):
         asked = []
 
         def fake(url, *a, **kw):
@@ -124,8 +124,8 @@ class MultiTests(unittest.TestCase):
             first, asked[:] = [a for b in asked for a in b], []
             src.multi(missing + ["cand"])
             second = [a for b in asked for a in b]
-        self.assertEqual(first, ["cand"] + missing[:29])
-        self.assertEqual(second, ["cand"] + missing[29:] + missing[:8])
+        self.assertEqual(first, ["cand"] + missing[:19])
+        self.assertEqual(second, ["cand"] + missing[19:38])
 
     def test_429_is_logged_backs_off_and_keeps_dexscreener_data(self):
         with self.assertLogs("dexbot", "WARNING") as logs:

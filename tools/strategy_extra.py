@@ -16,6 +16,8 @@ def diff_ci(a, b, iters=2000):
         for r in rows:
             g[r["pool"]].append(r["pnl_usd"])
         return list(g.values())
+    if not a or not b:
+        return (float("nan"),) * 2
     ga, gb = pools(a), pools(b)
     rnd = random.Random(2)
     out = []
@@ -32,6 +34,9 @@ def main(d):
     print("== liq-collapse / pnl<-50% po płynności ==")
     for b in ("<10k", "10-30k", "30-100k", "100k+"):
         s = [r for r in rows if r["liqb"] == b]
+        if not s:
+            print(f"{b:8s} N=0")
+            continue
         print(f"{b:8s} N={len(s):4d} collapse={sum(r['reason']=='liq-collapse' for r in s)/len(s)*100:4.1f}% "
               f"stop={sum(r['reason']=='stop' for r in s)/len(s)*100:4.1f}% pump={sum(r['pump'] for r in s)/len(s)*100:3.0f}%")
     print("\n== pump x płynność ==")
@@ -46,8 +51,8 @@ def main(d):
         a, b = [r for r in part if r["pump"]], [r for r in part if not r["pump"]]
         print(nm, "różnica", round(stats(a)["e"] - stats(b)["e"], 2), "CI", [round(x, 2) for x in diff_ci(a, b)])
     print("\n== reguły złożone (wybór na train, ocena na test) ==")
-    rules = {"liq>=10k": lambda r: r["liqb"] != "<10k",
-             "liq>=10k & pump": lambda r: r["liqb"] != "<10k" and r["pump"],
+    rules = {"liq>=10k": lambda r: r["liqb"] in ("10-30k", "30-100k", "100k+"),
+             "liq>=10k & pump": lambda r: r["liqb"] in ("10-30k", "30-100k", "100k+") and r["pump"],
              "liq>=30k": lambda r: r["liqb"] in ("30-100k", "100k+"),
              "pump": lambda r: r["pump"]}
     for n, f in rules.items():
@@ -65,18 +70,21 @@ def main(d):
                 r2["pnl_usd"] = r["size"] * cap / 100
         adj.append(r2)
     print(line("obecne", rows)); print(line("stop ścięty do SL+3pp", adj))
-    print(line("  + liq>=10k", [r for r in adj if r["liqb"] != "<10k"]))
+    print(line("  + liq>=10k", [r for r in adj if r["liqb"] in ("10-30k", "30-100k", "100k+")]))
     print(line("  + liq>=30k", [r for r in adj if r["liqb"] in ("30-100k", "100k+")]))
     print("\n== rozmiar vs wynik % ==")
     for lo, hi in ((0, 12), (12, 18), (18, 21), (21, 100)):
         s = [r for r in rows if lo <= r["size"] < hi]
+        if not s:
+            print(f"size {lo}-{hi}: N=0")
+            continue
         print(f"size {lo}-{hi}: N={len(s)} śr pnl% {sum(r['pnl_pct'] for r in s)/len(s):+.2f}")
     print("\n== tylko dane po 12-04 (ai_asks, dokładna płynność) ==")
     ex = [r for r in rows if r["liq"]]
     for lo, hi in ((0, 5e3), (5e3, 10e3), (10e3, 20e3), (20e3, 30e3), (30e3, 1e9)):
         print(line(f"liq {lo/1e3:.0f}-{hi/1e3:.0f}k", [r for r in ex if lo <= r["liq"] < hi]))
     for lo, hi in ((0, 5), (5, 10), (10, 30), (30, 1e9)):
-        print(line(f"age {lo}-{hi}m", [r for r in ex if lo <= r["age"] < hi]))
+        print(line(f"age {lo}-{hi}m", [r for r in ex if r["age"] is not None and lo <= r["age"] < hi]))
 
 
 if __name__ == "__main__":

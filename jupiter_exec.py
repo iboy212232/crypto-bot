@@ -334,6 +334,8 @@ class Jupiter:
         # /execute ma własny bucket limitów i liczy się czas życia kwotingu -
         # nie dodajemy tu throttle, żeby nie postarzać transakcji.
         # retries=1: ponowienie po timeoucie/5xx mogłoby wysłać transakcję drugi raz.
+        if inp == SOL and not live_gate.live_entries_allowed():
+            raise JupiterNotSent("Zakupy LIVE zatrzymane podczas wyceny")
         e = self._request("POST", "/execute", throttle=False, retries=1, json={
             "signedTransaction": signed_b64,
             "requestId": rid,

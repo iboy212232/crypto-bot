@@ -517,7 +517,7 @@ class JupiterQuoteAdapter:
               max_price_impact_pct: Optional[float] = None,
               allowed_mints: Optional[set] = None,
               context: Optional[str] = None,
-              persist_db=None) -> QuoteResult:
+              persist_db=None, fresh=False) -> QuoteResult:
         """Zwraca quote-only wycenę. Nigdy nie podpisuje ani nie wysyła tx."""
         now = float(self._now())
         max_age = float(max_age_sec) if max_age_sec is not None else DEFAULT_ENTRY_MAX_AGE_SEC
@@ -552,7 +552,7 @@ class JupiterQuoteAdapter:
             slippage_bps = slip
 
         key = (input_mint, output_mint, amount, slippage_bps)
-        cached = self._cache_get(key, now, max_age)
+        cached = None if fresh else self._cache_get(key, now, max_age)
         if cached is not None:
             result = self._storable(cached, now, max_age, cache_hit=True)
             self._remember(result)
@@ -702,8 +702,9 @@ class JupiterQuoteAdapter:
                 input_mint, output_mint, amount, slippage_bps, now,
                 STATUS_INVALID_RESPONSE, [R_INVALID_JSON]
             )
-        reset = get_header("x-ratelimit-reset")
-        if reset is not None:
+        # A successful order includes the reset timestamp even with quota left.
+        # Keep the local cadence; only wait for reset on exhaustion or HTTP 429.
+        if reset is not None and _to_int(get_header("x-ratelimit-remaining")) == 0:
             self.limiter.penalize(reset)
         return _parse_order(
             payload, input_mint, output_mint, amount, slippage_bps, now,

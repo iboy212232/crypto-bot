@@ -1052,7 +1052,8 @@ def record_copy_batch(current: WalletIntel | dict,
                       db_path=DEFAULT_DB,
                       mark_signal_ids: Optional[list[str]] = None,
                       audit_scope: Optional[str] = "copy_tick",
-                      now: Optional[float] = None) -> dict:
+                      now: Optional[float] = None,
+                      persist_snapshot: bool = True) -> dict:
     """Atomically persist events, signals, snapshot, audit and checkpoint.
 
     Nothing is committed if any step fails: a crash between the event write
@@ -1114,8 +1115,9 @@ def record_copy_batch(current: WalletIntel | dict,
         quality = data.get("data_quality")
         # UNAVAILABLE snapshots are recorded for audit but never become a
         # baseline and never advance the checkpoint.
-        result["snapshot_id"] = _insert_wallet_snapshot(
-            con, data, now=ts, write_baseline=(quality == DATA_QUALITY_OK))
+        if persist_snapshot:
+            result["snapshot_id"] = _insert_wallet_snapshot(
+                con, data, now=ts, write_baseline=(quality == DATA_QUALITY_OK))
         finality = data.get("finality_status")
         held = None
         if quality != DATA_QUALITY_OK:
@@ -1492,6 +1494,10 @@ class CopyDecisionEngine:
         except Exception:
             return None
 
+    def _stale(self, sig, ts):
+        observed = _to_float(sig.get("observed_at") or sig.get("ts") or sig.get("block_time"))
+        return observed is not None and ts - observed > self.max_event_age_sec
+
     def _decide_core(self, signal, quote=None, position=None, context=None,
                      plan: Optional[dict] = None, now: Optional[float] = None
                      ) -> CopyDecision:
@@ -1537,9 +1543,7 @@ class CopyDecisionEngine:
             return CopyDecision(
                 DECISION_WAIT_FOR_DATA, **base,
                 reason_codes=[REASON_FINALITY_UNKNOWN])
-        event_ts = _to_float(sig.get("observed_at") or sig.get("ts")
-                             or sig.get("block_time"))
-        if event_ts is not None and ts - event_ts > self.max_event_age_sec:
+        if self._stale(sig, ts):
             return CopyDecision(
                 DECISION_REJECT_STALE, **base,
                 reason_codes=[REASON_STALE_EVENT])
@@ -1583,11 +1587,20 @@ class CopyDecisionEngine:
         if reasons:
             return CopyDecision(DECISION_WAIT_FOR_DATA, **base, reason_codes=reasons)
 
+        # Only the SOL leg is denominated in lamports.
+        lamports = sizing["amount_raw"]
+        if sizing["output_mint"] == SOL_MINT:
+            try:
+                lamports = int(_quote_get(quote, "out_amount_raw"))
+            except (TypeError, ValueError, OverflowError):
+                lamports = 0
+            if lamports <= 0 or lamports >= 2**64:
+                return CopyDecision(DECISION_WAIT_FOR_DATA, **base, reason_codes=[REASON_NO_QUOTE])
         proposal = {
             "signal": sig, "event_id": sig.get("event_id"),
             "address": sig.get("address"), "token": sig.get("token"),
             "amount_raw": sizing["amount_raw"],
-            "amount_sol": sizing["amount_raw"] / LAMPORTS_PER_SOL,
+            "amount_sol": lamports / LAMPORTS_PER_SOL,
             "input_mint": sizing["input_mint"],
             "output_mint": sizing["output_mint"],
             "fraction": sizing.get("fraction"),
@@ -1626,6 +1639,8 @@ class CopyDecisionEngine:
                 decision.__dict__["decision_id"] = decision["decision_id"]
         except Exception:  # pragma: no cover - fail closed on persistence
             decision["decision"] = DECISION_REJECT_RISK
+            decision["risk_approved"] = False
+            decision.__dict__.update(decision)
             reason = "DECISION_PERSIST_FAILED"
             codes = list(decision.get("reason_codes") or [])
             if reason not in codes:
@@ -1647,28 +1662,18 @@ class CopyDecisionEngine:
             position = pos_map.get(s.get("token"))
             plan = self.plan(s, context=ctx, position=position)
             quote = None
-            if not plan.get("error"):
+            # Recheck inside decide after a potentially slow quote.
+            if not plan.get("error") and not self._stale(s, time.time() if now is None else now):
                 if client is not None:
                     quote = self._fetch_quote(plan, ctx.get("slippage_bps"), client=client)
                 else:
                     quote = ctx.get("quotes", {}).get(s.get("event_id"))
             decision = self.decide(s, quote=quote, position=position,
                                    context=ctx, plan=plan, now=now)
-            # Attach the quote in memory only. The Paper adapter consumes it;
-            # the durable audit already lives in copy_decisions/quote_snapshots.
+            # decide already persists once. Keep the quote in memory for PAPER.
             decision["quote"] = (quote.to_dict() if hasattr(quote, "to_dict")
                                  else dict(quote or {}))
-            if hasattr(decision, "__dict__"):
-                decision.__dict__["quote"] = decision["quote"]
-            try:
-                decision["decision_id"] = record_copy_decision(
-                    decision, db_path=self.db_path)
-            except Exception:  # persistence failure must not fabricate approval
-                decision["risk_approved"] = False
-                decision["decision"] = DECISION_REJECT_RISK
-                decision["reason_codes"] = list(decision.get("reason_codes") or [])
-                decision["reason_codes"].append("DECISION_PERSIST_FAILED")
-            decision.__dict__.update(decision)
+            decision.__dict__["quote"] = decision["quote"]
             out.append(decision)
         return out
 
@@ -1745,6 +1750,7 @@ class CopyTrader:
                             max_event_age_sec: Optional[float] = None,
                             max_snapshot_gap_sec: Optional[float] = None,
                             now: Optional[float] = None,
+                            persist_snapshot: bool = True,
                             **kwargs,
                             ) -> list[CopySignal]:
         """Detect and persist one wallet update as a single atomic batch.
@@ -1778,7 +1784,8 @@ class CopyTrader:
                             if self.auto_copy and self._should_copy(s)]
             result = record_copy_batch(
                 current, signals, db_path=self.db_path,
-                mark_signal_ids=mark_indexes, now=now)
+                mark_signal_ids=mark_indexes, now=now,
+                persist_snapshot=persist_snapshot)
             self.last_batch_result = result
         # Expose the persisted id, which may be an existing row on replay.
         for idx, sig in enumerate(signals):

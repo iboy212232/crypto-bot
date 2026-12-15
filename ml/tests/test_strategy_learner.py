@@ -81,6 +81,39 @@ class TestStrategyLearner(unittest.TestCase):
         self.assertEqual(rep["n"], 1)
         self.assertEqual(rep["groups"]["active"]["n"], 1)
 
+    def test_decision_link_survives_reversed_close_and_rejection(self):
+        for i in range(3):
+            row = sl.decide("same", "a", 5000, 10, 5, db_path=self.db)
+            if i < 2:
+                self.assertTrue(sl.attach_decision("same", "a", str(i), self.db,
+                                                   shadow_id=row["shadow_id"]))
+        for decision in ("1", "0"):
+            self.assertTrue(sl.label_shadow("same", "a", int(decision), 1, self.db, decision_id=decision))
+            self.assertFalse(sl.label_shadow("same", "a", 999, 1, self.db, decision_id=decision))
+        con = sl._con(self.db)
+        try:
+            self.assertEqual([tuple(r) for r in con.execute(
+                "SELECT decision_id,pnl_usd FROM learner_shadow ORDER BY id")],
+                [("0", 0), ("1", 1), (None, None)])
+        finally:
+            con.close()
+
+    def test_neutral_proposal_keeps_base_allocation(self):
+        con = sl._con(self.db)
+        con.execute("INSERT INTO learner_proposals(status,mults_json) VALUES('PROPOSED','{}')")
+        con.commit()
+        con.close()
+        for i, alloc in enumerate((0.5, 1.5)):
+            row = sl.decide("m", "a", 5000, 10, 5, alloc, db_path=self.db)
+            sl.attach_decision("m", "a", str(i), self.db, shadow_id=row["shadow_id"])
+            sl.label_shadow("m", "a", 12, 1, self.db, decision_id=str(i))
+        self.assertEqual(sl.shadow_report(self.db)["proposed_usd"], 24)
+        row = sl.decide("m", "a", 5000, 10, 5, 1.5, db_path=self.db)
+        sl.attach_decision("m", "a", "cap", self.db, shadow_id=row["shadow_id"],
+                           actual_usd=100, proposed_usd=110)
+        sl.label_shadow("m", "a", 10, 1, self.db, decision_id="cap")
+        self.assertAlmostEqual(sl.shadow_report(self.db)["delta_usd"], 1)
+
     def test_guard_trips_and_falls_back(self):
         sl.propose(synth(), self.db, n_boot=300)
         for i in range(40):

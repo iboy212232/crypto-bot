@@ -52,10 +52,12 @@ if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy
     sys.path.insert(0, ROOT)
 import fx
 import live_stage
+import live_gate
 import settings_admin
 import paper_wallet
 import price_trail
 import shadow
+import shadow_wallet
 ENV_FILE = envfile.env_path()
 
 try:
@@ -691,6 +693,36 @@ def _stage_file():
         os.path.dirname(path(STATE_FILE)), "dex_live_stage.json")
 
 
+
+def _live_readiness(state, mode, wallet):
+    """Diagnostyka konfiguracji bez odczytu klucza i bez połączeń RPC."""
+    blockers = []
+    if not GUI_AUTH_TOKEN:
+        blockers.append("Brak uwierzytelniania panelu. Nie wpisuj klucza prywatnego.")
+    if live_gate.emergency_stopped():
+        blockers.append("Awaryjnie wstrzymano zakupy LIVE na serwerze.")
+    elif not live_gate.live_entries_allowed():
+        blockers.append("Nowe zakupy zablokowane w kodzie do zatwierdzenia L3.")
+    if not wallet:
+        blockers.append("Brak konfiguracji portfela transakcyjnego.")
+    if mode != "live" or config_get("LIVE_CONFIRM", "").upper() != "YES":
+        blockers.append("Tryb LIVE nie został potwierdzony.")
+    if config_get("LIVE_STAGE", "").strip() in ("", "0"):
+        blockers.append("Limity etapowe są wyłączone.")
+    if not config_get("LIVE_ARM", "").strip():
+        blockers.append("Nie wybrano jednej strategii dla pierwszego etapu.")
+    if not isinstance(state.get("pos"), dict):
+        blockers.append("Brak aktualnego pliku stanu.")
+    elif state.get("live_review") or any(p.get("sell_unresolved") for p in state["pos"].values() if p.get("real")):
+        blockers.append("Sprawdź nierozliczone transakcje.")
+    if state.get("halted") or state.get("recovery_required"):
+        blockers.append("Bot wstrzymał handel lub wymaga odzyskania stanu.")
+    return dict(blockers=blockers, authenticated=bool(GUI_AUTH_TOKEN),
+                stopped=live_gate.emergency_stopped(),
+                max_open=num(config_get("LIVE_MAX_OPEN", "2")),
+                daily_loss=num(config_get("MAX_DAILY_LOSS_SOL", "0.10")))
+
+
 def _stage_payload():
     if config_get("LIVE_STAGE", "").strip() in ("", "0"):
         return {"enabled": False}
@@ -720,11 +752,15 @@ def snapshot(include_copy=True):
     for key, p in (state.get("pos") or {}).items():
         entry, last = num(p.get("entry")) or num(p.get("ref")), num(p.get("last_price"))
         awaiting_price = bool(p.get("awaiting_price"))
+        arm = p.get("arm") or key.rsplit("|", 1)[-1]
+        max_min = None if p.get("real") else _arm_params(arm).get("max_min")
+        delay = max(0, now - num(p["t0"]) - max_min * 60) if max_min and p.get("t0") else 0
         pnl = (last / entry - 1) * 100 if entry > 0 and last > 0 and not awaiting_price else None
         positions.append(dict(
             arm=p.get("arm") or key.rsplit("|", 1)[-1],
             name=p.get("name") or "?",
             entry=entry, last=last or None, awaiting_price=awaiting_price,
+            overdue_sec=int(delay), wait_reason=p.get("wait_reason") if awaiting_price else None,
             pnl_pct=round(pnl, 2) if pnl is not None else None,
             age_min=round((now - num(p.get("t0"))) / 60, 1) if p.get("t0") else None,
             real=bool(p.get("real")),
@@ -773,13 +809,14 @@ def snapshot(include_copy=True):
         n=len(paper),
         win=round(100 * sum(1 for x in pnls if x > 0) / len(pnls), 1) if pnls else None,
         pnl_usd=round(total_pnl, 2),
+        lifetime_pnl_usd=round(balance_pnl, 2),
         equity_usd=round(cash, 2),
         cash_usd=round(cash, 2),
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         today_pnl_usd=round(today_pnl, 2),
         # Zwrot od całego wpłaconego kapitału, nie tylko od salda startowego.
-        return_pct=(round(total_pnl / (demo_start + deposited) * 100, 2)
+        return_pct=(round(balance_pnl / (demo_start + deposited) * 100, 2)
                     if demo_start + deposited > 0 else None),
         invalid_rows=len(paper_errors),
         trades=paper,
@@ -872,6 +909,7 @@ def snapshot(include_copy=True):
         live=dict(trades=live),
         memory=lessons[:40], logs=list(BOT.logs),
         configured=configured, config=config,
+        live_readiness=_live_readiness(state, mode, bool(wallet_path or wallet_b58)),
         wallet=wallet, onchain=onchain, watched_wallets=watched_wallets,
         copy_trading=copy_trading, rpc_health=rpc_health, provider_health=provider_health,
         scanner=scanner, strategy_intelligence=strategy_intelligence,
@@ -1870,6 +1908,9 @@ def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
 
 # --- proces bota ----------------------------------------------------------
 
+RESTART_DELAYS = (10, 30, 60, 300)        # sekundy; ostatnia powtarza się
+STABLE_AFTER = 600                        # tyle działania zeruje odstępy
+
 class Bot:
     """Panel startuje bota jako osobny proces - dokładnie to samo, co ręczne
     `python dex_bot.py`, tylko z przechwyconym wyjściem."""
@@ -1877,7 +1918,71 @@ class Bot:
     def __init__(self):
         self.proc = None
         self.logs = deque(maxlen=500)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()      # restart i nadzorca wołają start/stop pod blokadą
+        self._desired = None               # wartość z tej sesji, ważniejsza niż plik
+        self._reset_backoff()
+
+    def _reset_backoff(self):
+        self._attempts, self._retry_at, self._up_since = 0, None, None
+        self._notified = False
+
+    def _desired_file(self):
+        return os.path.join(os.path.dirname(path(STATE_FILE)), "bot_desired.json")
+
+    def desired(self):
+        """Czy bot ma działać. Brak albo uszkodzony plik = nie."""
+        if self._desired is not None:      # nieudany zapis nie może zgubić "Stop"
+            return self._desired
+        try:
+            with open(self._desired_file(), encoding="utf-8") as fh:
+                return json.load(fh)["desired"] is True
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def autostart_allowed(self):
+        """GUI_AUTOSTART startuje tylko przy pierwszym uruchomieniu albo gdy nie było "Stop"."""
+        return self.desired() or not os.path.exists(self._desired_file())
+
+    def set_desired(self, value):
+        with self.lock:
+            self._reset_backoff()
+            self._desired = bool(value)
+            target = self._desired_file()
+            try:
+                with open(target + ".tmp", "w", encoding="utf-8") as fh:
+                    json.dump({"desired": bool(value)}, fh)
+                os.replace(target + ".tmp", target)
+            except OSError as e:
+                self.pump(f"GUI: nie mogę zapisać {target}: {e}")
+
+    def restart(self):
+        with self.lock:
+            ok, msg = self.stop()
+            return self.start() if ok else (ok, msg)
+
+    def supervise(self, now):
+        """Jedno sprawdzenie nadzorcy; True, gdy wystartował bota."""
+        with self.lock:
+            if not self.desired():
+                return False
+            if self.running():
+                self._retry_at = None
+                if self._up_since is None:
+                    self._up_since = now
+                elif now - self._up_since >= STABLE_AFTER:
+                    self._attempts, self._notified = 0, False
+                return False
+            self._up_since = None
+            if external_pids():
+                self._retry_at = None
+                return False
+            if self._retry_at is None:
+                self._retry_at = now + RESTART_DELAYS[min(self._attempts, len(RESTART_DELAYS) - 1)]
+            if now < self._retry_at:
+                return False
+            self._attempts += 1
+            self._retry_at = None
+            return self.start(supervised=True)[0]
 
     def command(self):
         cmd = os.getenv("GUI_BOT_CMD", "").strip()
@@ -1894,7 +1999,7 @@ class Bot:
             self.pump(line.rstrip())
         self.pump(f"GUI: proces zakończony (kod {proc.wait()})")
 
-    def start(self):
+    def start(self, supervised=False):
         with self.lock:
             if self.running():
                 return False, f"już działa (PID {self.proc.pid})"
@@ -1905,7 +2010,8 @@ class Bot:
             try:
                 self.proc = subprocess.Popen(
                     cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1, env=os.environ.copy())
+                    text=True, bufsize=1,
+                    env={**os.environ, **({"BOT_SUPERVISED_START": "1"} if supervised else {})})
             except Exception as e:
                 return False, f"nie mogę wystartować: {e}"
             self.pump("GUI: start " + " ".join(cmd))
@@ -1926,6 +2032,14 @@ class Bot:
 
 
 BOT = Bot()
+
+
+def _supervise_loop(stop, interval=5.0):
+    while not stop.wait(interval):
+        try:
+            BOT.supervise(time.monotonic())   # powiadomienie "Start" wysyła sam bot
+        except Exception as e:                  # nadzorca nie może umrzeć
+            BOT.pump(f"GUI: błąd nadzorcy bota: {type(e).__name__}: {e}")
 
 
 def external_pids():
@@ -1965,6 +2079,8 @@ def save_setup(data):
     mode = str(data.get("mode") or "quote").strip().lower()
     if mode not in ("quote", "live"):
         return False, "nieznany tryb", {}
+    if mode == "live" and not GUI_AUTH_TOKEN:
+        return False, "Zabezpiecz panel przez GUI_AUTH_TOKEN przed konfiguracją LIVE.", {}
 
     current = SETUP.read_env(ENV_FILE)
     rpc_mode = str(data.get("rpc_mode") or "public")
@@ -2112,11 +2228,12 @@ def save_setup(data):
 
     restarted = False
     if BOT.running():
-        BOT.stop()
-        restarted, bot_msg = BOT.start()
+        restarted, bot_msg = BOT.restart()
         msg += " · bot: " + bot_msg
     elif external_pids():
         msg += " · bot działa poza panelem, zrestartuj go ręcznie"
+    elif BOT.desired():
+        msg += " · bot nie działa, panel uruchomi go sam"
     else:
         msg += " · bot zatrzymany, kliknij Start"
 
@@ -2318,6 +2435,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_fx_payload())
         elif route == "/api/shadow":
             self._json(_shadow_payload())
+        elif route == "/api/shadow-wallet":
+            try:
+                report = shadow_wallet.report(shadow_wallet.database(path(STATE_FILE)))
+                self._json({"ok": True, **report})
+            except Exception:
+                self._json({"ok": False, "msg": "Portfel niedostępny. Sprawdź proces bota, tryb quote i SHADOW_ENABLED."}, 503)
         elif route == "/api/state":
             copy = "copy" in parse_qs(urlparse(self.path).query)
             self._send(state_json(copy), "application/json; charset=utf-8")
@@ -2455,19 +2578,42 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/live-buys/stop":
+            if not GUI_AUTH_TOKEN:
+                self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
+                return
+            try:
+                live_gate.stop_file().touch(mode=0o600)
+            except OSError:
+                self._json({"ok": False, "msg": "Nie udało się zatrzymać zakupów"}, 503)
+            else:
+                self._json({"ok": True})
+            return
+        if self.path == "/api/shadow-wallet":
+            try:
+                shadow_wallet.configure(shadow_wallet.database(path(STATE_FILE)),
+                                        json.loads(self._read_small()))
+            except ValueError as exc:
+                self._json({"ok": False, "msg": str(exc)[:160]}, 400)
+            except Exception:
+                self._json({"ok": False, "msg": "Nie udało się zapisać ustawień symulacji"}, 503)
+            else:
+                self._json({"ok": True})
+            return
         if self.path in ("/api/admin/reset/ml-events", "/api/admin/reset/ml-evaluations",
                          "/api/admin/reset/ml-adaptive"):
             if not self._admin_ok():
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                if payload.get("apply") and (BOT.running() or external_pids()):
-                    raise RuntimeError("zatrzymaj bota przed resetem ML")
-                from settings_admin import maintenance
-                scope = {"ml-events": "events", "ml-evaluations": "evaluations",
-                         "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
-                out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
-                                                  confirm=str(payload.get("confirm") or ""), scope=scope)
+                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
+                    if payload.get("apply") and (BOT.running() or external_pids()):
+                        raise RuntimeError("zatrzymaj bota przed resetem ML")
+                    from settings_admin import maintenance
+                    scope = {"ml-events": "events", "ml-evaluations": "evaluations",
+                             "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
+                    out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
+                                                      confirm=str(payload.get("confirm") or ""), scope=scope)
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2478,11 +2624,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                if payload.get("apply") and (BOT.running() or external_pids()):
-                    raise RuntimeError("zatrzymaj bota przed resetem PAPER")
-                from settings_admin import maintenance
-                out = maintenance.reset_paper(apply=bool(payload.get("apply")),
-                                              confirm=str(payload.get("confirm") or ""))
+                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
+                    if payload.get("apply") and (BOT.running() or external_pids()):
+                        raise RuntimeError("zatrzymaj bota przed resetem PAPER")
+                    from settings_admin import maintenance
+                    out = maintenance.reset_paper(apply=bool(payload.get("apply")),
+                                                  confirm=str(payload.get("confirm") or ""))
             except Exception as e:                      # w tym odmowa blokady zapisu ledgera
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2530,9 +2677,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_promote_stage())
             return
         if self.path == "/api/start":
-            ok, msg = BOT.start()
+            with BOT.lock:
+                BOT.set_desired(True)
+                ok, msg = BOT.start()
         elif self.path == "/api/stop":
-            ok, msg = BOT.stop()
+            with BOT.lock:
+                BOT.set_desired(False)
+                ok, msg = BOT.stop()
         elif self.path == "/api/setup":
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -2697,18 +2848,26 @@ def main():
         srv = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as e:
         raise SystemExit(f"Nie mogę otworzyć http://{HOST}:{PORT}: {e}\n"
-                         f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8766 python gui.py")
+                         f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8767 python gui.py")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C kończy panel i bota z panelu)")
+    stop_supervisor = threading.Event()
+    supervisor = threading.Thread(target=_supervise_loop, args=(stop_supervisor,),
+                                  name="bot-supervisor", daemon=True)
     try:
-        if os.getenv("GUI_AUTOSTART", "").strip() == "1":
+        if os.getenv("GUI_AUTOSTART", "").strip() == "1" and BOT.autostart_allowed():
+            BOT.set_desired(True)
             ok, message = BOT.start()
             if not ok:
                 raise SystemExit(f"Nie mogę uruchomić bota: {message}")
+        supervisor.start()
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_supervisor.set()               # nadzorca nie może wznowić zamykanego bota
+        if supervisor.is_alive():
+            supervisor.join(timeout=15)
         srv.server_close()
         if BOT.running():
             print("Zatrzymuję bota uruchomionego z panelu...")

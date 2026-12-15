@@ -38,6 +38,7 @@ Uruchom:  python dex_bot.py
 # 10. Kopiowanie sygnałów (copy_tick)
 import os, sys, json, csv, time, logging, statistics, random, threading, traceback, uuid
 import faulthandler
+from collections import deque
 from contextlib import contextmanager
 import datetime as dt
 from math import isfinite
@@ -50,6 +51,7 @@ import shadow
 import paper_wallet
 import price_trail
 import trade_retention
+import helius_webhook
 import token_intel
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
@@ -127,6 +129,7 @@ PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
 # Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
 # Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
 PAPER_NONPUMP_SIZE_MULT = max(0.0, float(os.getenv("PAPER_NONPUMP_SIZE_MULT", "1")))
+PAPER_SINGLE_PER_MINT = os.getenv("PAPER_SINGLE_PER_MINT", "true").strip().lower() in ("1", "true", "yes", "on")
 PAPER_TAKE_PROFIT_PCT = float(os.getenv("PAPER_TAKE_PROFIT_PCT", "0"))
 if not 0 <= PAPER_TAKE_PROFIT_PCT < float("inf"):
     raise SystemExit("PAPER_TAKE_PROFIT_PCT musi być skończonym procentem >= 0")
@@ -169,7 +172,7 @@ TICK_SEC = float(os.getenv("TICK_SEC", "30"))
 POSITION_TICK_SEC = float(os.getenv("POSITION_TICK_SEC", "2"))  # ceny otwartych pozycji papierowych; 0 = wył.
 JUP_PRICE_URL = os.getenv("JUP_PRICE_URL", "https://lite-api.jup.ag/price/v3").strip()  # pusty = wył.
 JUP_PRICE_SEC = float(os.getenv("JUP_PRICE_SEC", "5"))   # darmowe API: 429 przy zapytaniu co 2 s
-GT_MULTI_BATCHES = 3       # paczki po 10 pul na tick; dłuższa seria kończy się 429 i 30 s przerwy
+GT_MULTI_BATCHES = 2       # paczki po 10 pul na tick; dłuższa seria kończy się 429 i 30 s przerwy
 QUICK_TIMEOUT = 5          # krótki: to zapytanie siedzi w pętli głównej
 REPORT_SEC = float(os.getenv("REPORT_SEC", "600"))
 OBSERVER_TICK_SEC = float(os.getenv("OBSERVER_TICK_SEC", "60"))  # analiza odrzuceń w tle
@@ -538,6 +541,17 @@ def get_json(url, params=None, headers=None, tries=3, timeout=15, silent=False, 
         log.warning("GET %s: nie udalo sie pobrac JSON po %d probach%s" % (label, tries, status_note))
     return None
 
+def _liquidity_metadata(raw):
+    # Distinguish an explicit zero from an absent or malformed provider field.
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return {}
+    if isinstance(raw, bool) or not isfinite(value) or value < 0:
+        return {}
+    return {"liq_reported": True, "liq_received_at": time.time()}
+
+
 def parse_pool(it):
     """Zamienia odpowiedź GeckoTerminal na wspólny słownik puli używany przez bota."""
     a = it.get("attributes") or {}
@@ -552,6 +566,7 @@ def parse_pool(it):
     return dict(pool=a.get("address"), mint=base.split("_", 1)[-1], name=a.get("name"),
                 price=_to_float(a.get("base_token_price_usd")),
                 liq=_to_float(a.get("reserve_in_usd")), age=age,
+                **_liquidity_metadata(a.get("reserve_in_usd")),
                 pc_m5=_to_float(pc.get("m5")), pc_h1=_to_float(pc.get("h1")),
                 buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
                 buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
@@ -583,7 +598,7 @@ def parse_ds_pair(it):
         mint=base.get("address"),
         name=base.get("name") or base.get("symbol") or quote.get("symbol"),
         price=_to_float(it.get("priceUsd")),
-        liq=_to_float(liq.get("usd")),
+        liq=_to_float(liq.get("usd")), **_liquidity_metadata(liq.get("usd")),
         age=age,
         pc_m5=_to_float(pc.get("m5")),
         pc_h1=_to_float(pc.get("h1")),
@@ -1120,6 +1135,7 @@ class Engine:
         self._copy_prev = {}
         self._copy_last_fx = 0.0
         self._copy_wallet_offset = 0
+        self._copy_seen_sigs = deque(maxlen=2000)     # (podpis, portfel) obsłużone z webhooka
         if persist:
             self._load()
 
@@ -1406,8 +1422,7 @@ class Engine:
             p = snaps.get(pool)
             # po świeższej cenie z szybkiego cyklu starszy snapshot nie może wyzwolić wyjścia
             if self._quick_at.get(pool, 0) < snap_at:
-                for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
-                    self._manage(key, p)
+                self._manage_pool(pool, p)
             if not p:
                 continue
             w["p"] = p
@@ -1749,9 +1764,7 @@ class Engine:
                 and p["liq"] < PAPER_MIN_LIQUIDITY_USD):
             self._record_buffered_scan_event(p, "rejected", "PASS", "PAPER_MIN_LIQUIDITY")
             return
-        # Jedna pula dostaje tylko jedną turę wejść. Po otwarciu pierwszego
-        # ramienia kolejne skany jej nie dokładają; w tej samej turze może
-        # otworzyć się kilka pasujących ramion (np. oba momentum).
+        # W trybie porównawczym ramiona mogą dzielić pierwszą turę wejść.
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         allowed_arms = self._adaptive_allowed_arms() - PAPER_DISABLED_ARMS
@@ -1768,6 +1781,11 @@ class Engine:
                         or not self._matches_pattern(p, self._pattern_keys(), (arm,))):
                     continue
             if not entry_signal(c, p):
+                continue
+            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
+            if (PAPER_SINGLE_PER_MINT and not live_decision and
+                    any(not v.get("real") and v.get("mint") == p["mint"] for v in self.pos.values())):
+                self._record_buffered_scan_event(p, "rejected", "PASS", "PAPER_MINT_OPEN", arm)
                 continue
             if memory:
                 mem_ok, mem_why = memory.check(arm, p["liq"], p["age"], p["pc_m5"])
@@ -1796,6 +1814,8 @@ class Engine:
             # risk_mult: starts at 1.0, +0.5 if conf>=0.8, +0.25 if conf>=0.6, capped at MAX_RISK_MULT
 
             alloc_mult = self._adaptive_allocation_for_arm(arm)
+            base_usd = TRADE_USD * risk_mult * alloc_mult * cohort_mult
+            ml = None
             if ML_LEARNER_SHADOW:  # shadow: tylko log; active: mnożnik rozmiaru w PAPER (20% wejść = grupa kontrolna)
                 try:
                     from ml.ml_base.strategy_learner import decide
@@ -1815,7 +1835,6 @@ class Engine:
             usd_before_limit = TRADE_USD * risk_mult * alloc_mult * cohort_mult
             # For TRADE_USD=1000, risk_mult=1.75, alloc_mult=1.0: usd_before_limit = 1750
 
-            live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
             max_pos = TRADE_USD * MAX_RISK_MULT
             if not live_decision and MAX_POSITION_USD > 0:
                 max_pos = MAX_POSITION_USD
@@ -1926,6 +1945,10 @@ class Engine:
             if live_decision:
                 self._live_entry(key, p, position)
                 continue
+            if ml and ml.get("shadow_id"):
+                hypothetical = min(base_usd * ml["proposed"], max_pos, cash, max_acceptable_usd)
+                position["shadow_id"] = ml["shadow_id"]
+                position["proposed_usd"] = hypothetical if hypothetical >= MIN_ENTRY_USD else 0.0
             if LIVE_MODE == "quote" and PAPER_TAKE_PROFIT_PCT > 0:
                 position["paper_tp"] = PAPER_TAKE_PROFIT_PCT / 100
             self.pos[key] = position
@@ -1957,6 +1980,9 @@ class Engine:
         try:
             if not SHADOW_ENABLED or JupiterQuoteAdapter is None:
                 return
+            wallet = getattr(self, "shadow_wallet", None)
+            if wallet is not None and LIVE_MODE == "quote":
+                wallet.submit(pos)
             # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
             adapter = self._jupiter_adapter()
             threading.Thread(
@@ -2185,10 +2211,12 @@ class Engine:
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
-            if ML_LEARNER_SHADOW:
+            if ML_LEARNER_SHADOW and pos.get("shadow_id"):
                 try:
                     from ml.ml_base.strategy_learner import attach_decision
-                    attach_decision(pos["mint"], pos["arm"], pos["decision_id"])
+                    attach_decision(pos["mint"], pos["arm"], pos["decision_id"],
+                                    shadow_id=pos["shadow_id"], actual_usd=pos["usd"],
+                                    proposed_usd=pos["proposed_usd"])
                 except Exception as e:
                     log.debug(f"[ML] attach_decision skipped: {e}")
             if TOKEN_INTEL_LOG:
@@ -2253,13 +2281,23 @@ class Engine:
                 _regime_label = None
                 if _regime_snap is not None:
                     _regime_label = getattr(_regime_snap, "regime", None) or str(_regime_snap)
-                on_paper_decision(pos["decision_id"], features, regime=_regime_label)
+                prediction = on_paper_decision(pos["decision_id"], features, regime=_regime_label)
+                if prediction:
+                    pos["shadow_prediction"] = float(prediction["estimated_net_return_pct"])
             except Exception as e:
                 log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
             log.warning(f"ML snapshot not recorded for {pos.get('name')}: {e}")
 
     # --- zarządzanie pozycją papierową
+    def _manage_pool(self, pool, p):
+        """Błąd jednej pozycji (np. zapis do ledgera) nie może zatrzymać pozostałych."""
+        for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
+            try:
+                self._manage(key, p)
+            except Exception:
+                log.exception(f"[POZYCJE] błąd obsługi pozycji {key}; ponowię w następnym cyklu")
+
     def _manage(self, key, p):
         """Zarządza papierową pozycją: target, stop, trailing, czas lub płynność."""
         pos = self.pos[key]
@@ -2268,11 +2306,15 @@ class Engine:
         price = (p or {}).get("price") or 0
         if not isfinite(price) or price <= 0:
             pos["awaiting_price"] = True
+            pos["wait_reason"] = "missing_price"
             return
-        pos.pop("awaiting_price", None)
         if price > pos["ref"] * MAX_EXIT_JUMP:   # shortcut: pomijamy tick, pozycja czeka na rozsądną cenę
+            pos["awaiting_price"] = True
+            pos["wait_reason"] = "price_jump"
             log.warning(f"[PAPER] odrzucony tick {pos['name']}: {price:.3g} > {MAX_EXIT_JUMP}x wejścia")
             return
+        pos.pop("awaiting_price", None)
+        pos.pop("wait_reason", None)
         pos["last_price"] = price
         # Własny ślad cen na wykres panelu, gdy GeckoTerminal zwraca 429.
         trail = pos.setdefault("trail", [])
@@ -2321,9 +2363,19 @@ class Engine:
                 self._save()
                 return
             price = p["price"]
-            liq = p.get("liq") or pos.get("liq0") or 1
+            observed_liq = p.get("liq") or 0
+            initial_liq = pos.get("liq0") or 0
+            if isfinite(observed_liq) and observed_liq > 0:
+                liq, liq_source = observed_liq, "exit"
+            elif observed_liq == 0 and p.get("liq_reported"):
+                liq, liq_source = 1, "reported_zero"
+            elif isfinite(initial_liq) and initial_liq > 0:
+                liq, liq_source = initial_liq, "entry"
+            else:
+                liq, liq_source = 1, "floor"
             # cap: a bad price tick must not push exit price below 0 (loss > stake)
-            slip = min(BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1), 0.99)
+            raw_slip = BASE_SLIP + 2 * pos["qty"] * price / max(liq, 1)
+            slip = min(raw_slip, 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
             sl_price = (pos.get("ref") or 0) * (1 - ARMS[pos["arm"]]["sl"])
@@ -2375,26 +2427,29 @@ class Engine:
                     try:
                         exit_price = (p or {}).get("price")
                         exit_liq = (p or {}).get("liq")
-                        modeled_slippage_pct = None
-                        if exit_price and exit_price > 0:
-                            liq = exit_liq or pos.get("liq0") or 1
-                            modeled_slippage_pct = (
-                                BASE_SLIP + 2 * pos["qty"] * exit_price / max(liq, 1)
-                            ) * 100
                         record_exit_audit(pos["decision_id"], {
                             "exit_reason": reason,
                             "hold_min": round(held, 1),
                             "net_return_pct": pct,
                             "observed_exit_price": exit_price,
                             "observed_liquidity_usd": exit_liq,
-                            "modeled_slippage_pct": modeled_slippage_pct,
+                            "modeled_slippage_pct": slip * 100,
+                            "raw_slippage_pct": raw_slip * 100,
+                            "rug_penalty_pct": RUG_PENALTY * 100 if reason == "liq-collapse" else 0,
+                            "liquidity_source": liq_source,
+                            "liquidity_used_usd": max(liq, 1),
+                            "liquidity_age_sec": (max(0, held * 60) if liq_source == "entry" else
+                                                  max(0, self.now() - p["liq_received_at"])
+                                                  if p.get("liq_received_at") else None),
+                            "exit_delay_sec": max(0, (held - ARMS[pos["arm"]]["max_min"]) * 60),
                         })
                     except Exception as e:
                         log.warning(f"paper exit autopsy not recorded for {pos.get('name')}: {e}")
                 if ML_LEARNER_SHADOW:
                     try:
                         from ml.ml_base.strategy_learner import label_shadow
-                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"], row["pnl_pct"])
+                        label_shadow(pos.get("mint"), pos["arm"], row["pnl_usd"], row["pnl_pct"],
+                                     decision_id=pos["decision_id"])
                     except Exception as e:
                         log.debug(f"learner shadow label skipped: {e}")
                 try:
@@ -2441,26 +2496,29 @@ class Engine:
         except (TypeError, ValueError):
             amount_sol = 0.0
             reasons.append("INVALID_AMOUNT")
-        if amount_sol <= 0:
+        if not isfinite(amount_sol) or amount_sol <= 0:
             reasons.append("INVALID_AMOUNT")
-        # Copy sizing is SOL-denominated; central USD position cap is enforced
-        # via the same TRADE_SOL * MAX_RISK_MULT ceiling used by the Engine.
-        if amount_sol > TRADE_SOL * MAX_RISK_MULT:
-            reasons.append("MAX_ORDER_SIZE")
-        open_real = self._live_open_count()
-        if open_real >= COPY_MAX_OPEN_POSITIONS:
-            reasons.append("MAX_OPEN_COPY_POSITIONS")
-        exposure_sol = sum(
-            float(v.get("sol_in", v.get("sol_target", 0.0)) or 0.0)
-            for v in list(self.pos.values()) if v.get("real")
-        )
-        if exposure_sol + amount_sol > COPY_MAX_TOTAL_EXPOSURE_SOL:
-            reasons.append("MAX_TOTAL_COPY_EXPOSURE")
-        mint = p.get("token") or p.get("output_mint")
-        if mint and any(v.get("real") and v.get("mint") == mint
-                        for v in list(self.pos.values())):
-            if p.get("fraction") is None:  # new entry into an existing token
-                reasons.append("EXISTING_TOKEN_POSITION")
+        selling = p.get("input_mint") == p.get("token") and p.get("output_mint") == SOL_MINT
+        if not selling and (p.get("input_mint") != SOL_MINT or p.get("output_mint") != p.get("token")):
+            reasons.append("MINT_MISMATCH")
+        open_paper, exposure_sol = 0, 0.0
+        if not selling:
+            if amount_sol > TRADE_SOL * MAX_RISK_MULT:
+                reasons.append("MAX_ORDER_SIZE")
+            try:
+                positions = self._copy_paper_positions.positions(sizing_only=True)
+                open_paper = len(positions)
+                exposure_sol = sum(int(v["qty_raw"]) * float(v["avg_entry_sol"]) for v in positions)
+                if not isfinite(exposure_sol) or exposure_sol < 0:
+                    raise ValueError("invalid exposure")
+                if any(v["mint"] == p["token"] for v in positions):
+                    reasons.append("EXISTING_TOKEN_POSITION")
+            except Exception:
+                reasons.append("PAPER_EXPOSURE_UNAVAILABLE")
+            if open_paper >= COPY_MAX_OPEN_POSITIONS:
+                reasons.append("MAX_OPEN_COPY_POSITIONS")
+            if exposure_sol + amount_sol > COPY_MAX_TOTAL_EXPOSURE_SOL + 1e-12:
+                reasons.append("MAX_TOTAL_COPY_EXPOSURE")
         try:
             impact = float(p.get("price_impact_pct") or 0.0)
         except (TypeError, ValueError):
@@ -2473,25 +2531,18 @@ class Engine:
             age_ms = float("inf")
         if age_ms > COPY_MAX_QUOTE_AGE_SEC * 1000:
             reasons.append("MAX_QUOTE_AGE")
-        if p.get("input_mint") not in (SOL_MINT, p.get("token")) \
-                or p.get("output_mint") not in (SOL_MINT, p.get("token")):
-            reasons.append("MINT_MISMATCH")
-        if p.get("fraction") is None and self.executor is not None:
-            try:
-                if not self._sol_ok(amount_sol + COPY_MIN_SOL_RESERVE):
-                    reasons.append("MIN_SOL_RESERVE")
-            except Exception:
-                reasons.append("MIN_SOL_RESERVE")
         return {
             "approved": not reasons,
             "reason_codes": sorted(set(reasons)),
             "mode": mode, "scope": "copy",
             "limits": {
                 "amount_sol": amount_sol,
-                "open_real": open_real,
+                "open_paper": open_paper,
                 "max_open": COPY_MAX_OPEN_POSITIONS,
                 "exposure_sol": exposure_sol,
                 "max_exposure_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                "reserve_sol": COPY_MIN_SOL_RESERVE,
+                "initial_cash_sol": COPY_MAX_TOTAL_EXPOSURE_SOL + COPY_MIN_SOL_RESERVE,
                 "max_price_impact_pct": COPY_MAX_PRICE_IMPACT_PCT,
                 "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
             },
@@ -3051,8 +3102,7 @@ class Engine:
                         quotes[pool] = {**(quotes.get(pool) or {"pool": pool, "liq": 0}), "price": px}
                 for p in quotes.values():
                     self._quick_at[p["pool"]] = time.monotonic()
-                    for key in [k for k, v in self.pos.items() if v["pool"] == p["pool"]]:
-                        self._manage(key, p)
+                    self._manage_pool(p["pool"], p)
         except Exception:
             log.exception("[POZYCJE] błąd szybkiego cyklu")
 
@@ -3285,39 +3335,73 @@ class Engine:
                 log.debug(f"copy_tick[{addr[:8]}]: atomic batch failed: {e}")
                 signals = []
             self._copy_prev[addr] = current
-            if signals:
-                log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
-            if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
-                # Stage 3: every proposal goes through the central Engine risk
-                # gate. No signing, order submission or real execution exists.
-                self._jupiter_adapter()
-                try:
-                    ctx = {
-                        "wallet_status": "ACTIVE",
-                        "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
-                        "slippage_bps": None,
-                        "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
-                    }
-                    # SELL sizing must be based on the actual Paper position.
-                    positions = {}
-                    if self._copy_paper_positions is not None:
-                        try:
-                            positions = {
-                                p["mint"]: p for p in
-                                self._copy_paper_positions.positions(address=addr)
-                            }
-                        except Exception:
-                            positions = {}
-                    decisions = self._copy_decider.decide_signals(
-                        signals, context=ctx, positions=positions,
-                        quote_client=self._copy_quote_client)
-                    self._copy_last_decisions = decisions
-                    # Stage 4: PAPER only. The adapter has no signer/send path.
-                    if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
-                        self._copy_last_fills = self._copy_paper.execute_decisions(
-                            decisions, context=ctx)
-                except Exception as e:
-                    log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+            self._copy_act(addr, signals)
+
+    def copy_webhook_tx(self, tx):
+        """Sygnały kopiowania z jednej transakcji `raw` webhooka Helius."""
+        if self._copy_trader is None:
+            return []
+        self._copy_trader.auto_copy = COPY_AUTO_COPY
+        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
+        try:
+            watched = set(self._copy_trader.watchlist.addresses(enabled_only=True))
+        except Exception as e:
+            log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
+            return []
+        sig, out = helius_webhook.signature(tx), []
+        for prev, cur in helius_webhook.snapshots(tx, watched):
+            addr = cur["address"]
+            # Per portfel: ponowna dostawa po częściowym błędzie nie powtarza udanych.
+            if sig and (sig, addr) in self._copy_seen_sigs:
+                continue
+            try:
+                # Częściowa migawka nie może trafić do bazy, z której czyta odpytywanie.
+                signals = self._copy_trader.check_wallet_atomic(
+                    cur, prev, baseline_ts=prev["timestamp"],
+                    max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
+                    max_snapshot_gap_sec=COPY_MAX_SNAPSHOT_GAP_SEC,
+                    persist_snapshot=False)
+            except Exception as e:
+                log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {type(e).__name__}")
+                continue
+            if self._copy_act(addr, signals) and sig:
+                self._copy_seen_sigs.append((sig, addr))
+            out += signals
+        return out
+
+    def _copy_act(self, addr, signals):
+        """Decyzje i papierowe wykonanie dla sygnałów jednego portfela; False po błędzie."""
+        if signals:
+            log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
+        if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
+            # Stage 3: every proposal goes through the central Engine risk
+            # gate. No signing, order submission or real execution exists.
+            self._jupiter_adapter()
+            try:
+                ctx = {
+                    "wallet_status": "ACTIVE",
+                    "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                    "slippage_bps": None,
+                    "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
+                }
+                self._process_copy_batch(addr, signals, ctx)
+            except Exception as e:
+                log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {type(e).__name__}")
+                return False
+        return True
+
+    def _process_copy_batch(self, addr, signals, ctx):
+        # Apply each simulated fill before sizing or authorizing the next one.
+        self._copy_last_decisions, self._copy_last_fills = [], []
+        for signal in signals:
+            positions = ({} if self._copy_paper_positions is None else
+                         {r["mint"]: r for r in
+                          self._copy_paper_positions.positions(address=addr, sizing_only=True)})
+            decisions = self._copy_decider.decide_signals(
+                [signal], context=ctx, positions=positions, quote_client=self._copy_quote_client)
+            self._copy_last_decisions.extend(decisions)
+            if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
+                self._copy_last_fills.extend(self._copy_paper.execute_decisions(decisions, context=ctx))
 
     # --- raport
     def report(self):
@@ -3403,6 +3487,47 @@ def _start_copy_thread(eng, interval=COPY_TICK_SEC):
     return thread
 
 
+def _watch_webhook(webhook_id: str, key: str):
+    """Helius wyłącza webhook po serii błędów dostarczenia: sprawdzaj go co godzinę."""
+    while True:
+        try:
+            helius_webhook.ensure_active(webhook_id, key)
+        except Exception as e:  # tylko typ: treść może zawierać URL z kluczem
+            log.error(f"webhook: błąd sprawdzania: {type(e).__name__}")
+        time.sleep(3600)
+
+
+def _start_copy_source(eng) -> str:
+    """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
+    secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
+    if secret:
+        def handle(tx):
+            COPY_HEARTBEAT.thread_id = threading.get_ident()
+            with COPY_HEARTBEAT.timed("copy"):
+                return eng.copy_webhook_tx(tx)
+        try:
+            port = int(os.getenv("HELIUS_WEBHOOK_PORT", ""))
+            if not 0 < port < 65536:
+                raise ValueError("port poza zakresem 1-65535")
+            server = helius_webhook.serve(port, secret, handle)
+        except (ValueError, OSError) as e:
+            log.error(f"webhook: nie uruchomiono (HELIUS_WEBHOOK_PORT): {e}; zostaje odpytywanie")
+        else:
+            threading.Thread(target=helius_webhook.report, args=(server,),
+                             daemon=True, name="webhook-stats").start()
+            webhook_id = os.getenv("HELIUS_WEBHOOK_ID", "").strip()
+            if webhook_id:
+                key = helius_webhook.api_key(RPC)
+                if key:
+                    threading.Thread(target=_watch_webhook, args=(webhook_id, key),
+                                     daemon=True, name="webhook-watch").start()
+                else:
+                    log.warning("webhook: brak klucza Helius w SOLANA_RPC; bez ponownego włączania")
+            return "webhook"
+    _start_copy_thread(eng)
+    return "polling"
+
+
 def _log_live_readiness(executor):
     """Gotowość do NOWYCH wejść. Nie przerywa startu: istniejące pozycje muszą być
     obsługiwane także przy niskim saldzie (wejścia blokuje ``Engine._sol_ok``)."""
@@ -3460,6 +3585,18 @@ def daily_retention(eng):
     return worker
 
 
+def _loop_step(name, fn):
+    """Krok pętli głównej we własnym try: błąd jednego kroku nie pomija następnych, a alarm
+    (ntfy) leci najwyżej raz na godzinę na krok."""
+    try:
+        with HEARTBEAT.timed(name):
+            fn()
+    except Exception:
+        log.exception(f"Błąd w pętli: krok {name}")
+        _notify("loop_error", f"{name}:{int(time.time() // 3600)}",
+                "CryptoBot: błąd w pętli", f"krok {name} zgłosił wyjątek, szczegóły w logu")
+
+
 def main():
     """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
@@ -3475,6 +3612,13 @@ def main():
     eng, src = Engine(executor=executor), LiveSource()
     eng.adopt_unledgered_paper()
     eng.reconcile()
+    if LIVE_MODE == "quote" and SHADOW_ENABLED and JupiterQuoteAdapter is not None:
+        try:
+            import shadow_wallet
+            eng.shadow_wallet = shadow_wallet.start(
+                shadow_wallet.database(STATE_FILE), ARMS, eng._jupiter_adapter(), _notify)
+        except Exception:
+            log.exception("Nie uruchomiono portfela SHADOW")
     if LIVE_MODE != "live":
         eng._save()
     _start_rejection_observer()
@@ -3484,7 +3628,9 @@ def main():
         notify.start_worker()
         from settings_admin import maintenance
         maintenance.start_scheduler()
-        notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot", f"Start ({LIVE_MODE})")
+        if not os.getenv("BOT_SUPERVISED_START"):   # restart z panelu zgłasza już bot_restarted
+            notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot: bot wystartował",
+                    f"Bot uruchomiony, tryb {LIVE_MODE}.")
     except Exception as e:
         log.warning(f"ntfy: nie uruchomiono: {e}")
     label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
@@ -3497,29 +3643,29 @@ def main():
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    _start_copy_thread(eng)                     # sygnały kopiowania z obserwowanych portfeli
+    log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
+            # Termin ustawiany przed wywołaniem: po błędzie krok nie rusza co sekundę.
             if t >= next_retention:
-                with HEARTBEAT.timed("retention"):
-                    daily_retention(eng)
                 next_retention = t + 86400.0
+                _loop_step("retention", lambda: daily_retention(eng))
             if t >= next_scan:
-                with HEARTBEAT.timed("scan"):
-                    eng.scan(src)
                 next_scan = t + SCAN_SEC
+                _loop_step("scan", lambda: eng.scan(src))
             if t >= next_tick:                  # wejścia + papierowe wyjścia
-                with HEARTBEAT.timed("tick"):
-                    eng.tick(src)
                 next_tick = t + TICK_SEC
-            eng.pulse()                         # prawdziwe wyjścia na wycenach Jupitera
+                _loop_step("tick", lambda: eng.tick(src))
+            try:
+                eng.pulse()                     # prawdziwe wyjścia na wycenach Jupitera
+            except Exception:
+                log.exception("Błąd w pętli: krok pulse")
             if t >= next_report:
-                with HEARTBEAT.timed("report"):
-                    eng.report()
                 next_report = t + REPORT_SEC
+                _loop_step("report", eng.report)
             if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
                 HEARTBEAT.beat()
                 try:

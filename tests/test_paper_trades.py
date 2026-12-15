@@ -247,8 +247,9 @@ class MigrationTests(unittest.TestCase):
 
     def test_apply_preserves_file_mode(self):
         os.chmod(self.path, 0o644)
+        expected = self.path.stat().st_mode & 0o777 if os.name == "nt" else 0o644
         migrate_paper_trades(self.path, apply=True)
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.path.stat().st_mode & 0o777, expected)
 
     def test_blank_lines_are_skipped_and_reported(self):
         with open(self.path, "a", encoding="utf-8") as fh:
