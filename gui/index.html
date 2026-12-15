@@ -651,7 +651,7 @@ td.empty{padding:14px 12px}
       <details id="forward_settings"><summary>Limity portfeli i model kosztów</summary>
         <form id="forward_form">
           <div class="cards" id="forward_fields"></div>
-          <p class="hint">Wszystkie kwoty w SOL. Wycena zawiera koszty trasy Jupiter. Do każdej strony doliczamy symulowany poślizg i opłatę sieciową. 100 punktów bazowych to 1%. Rozmiar, koszty i stop pozycji ustalamy przy wejściu. Pozostałe limity obowiązują przy kolejnych zakupach.</p>
+          <p class="hint">100 pb = 1%. Limit cyklu obejmuje drogę do tokena i z powrotem. Priorytet pochodzi z Jupiter lub z 75. percentyla stawek RPC × budżet CU. Przy braku danych stosujemy opłatę zastępczą. Depozyt ATA wraca po sprzedaży. Dla istniejącego konta wybierz 0. Ustawienia kosztów dotyczą nowych pozycji.</p>
           <div class="actions"><button class="primary" id="forward_save" disabled>Zapisz limity SHADOW</button>
           <button type="button" id="forward_cancel">Odrzuć zmiany</button></div>
         </form>
@@ -660,15 +660,15 @@ td.empty{padding:14px 12px}
   </section>
   <div class="cards" id="forward_cards"></div>
   <section><h2>Porównanie po kosztach</h2>
-    <div class="sc"><table><thead><tr><th>Strategia</th><th>Zamknięte</th><th>Wygrane</th><th>Netto SOL</th><th>Ocena</th><th>Prognozy ML</th><th>Trafność kierunku</th><th>Śr. błąd bezwzględny</th></tr></thead><tbody id="forward_compare"></tbody></table></div>
-    <div class="pad hint">Każda strategia ma własne 0,1 SOL i maksymalnie jedną pozycję. Wykres pokazuje ostatnie 200 zamknięć oraz ostatnią wycenę otwartej pozycji. ML porównuje prognozę z chwili wejścia z wynikiem symulacji. Brak prognozy nie liczy się jako błąd.</div>
+    <div class="sc"><table><thead><tr><th>Strategia</th><th>Zamknięte</th><th>Wygrane</th><th>Brutto SOL</th><th>Koszty SOL</th><th>Netto SOL</th><th>Ocena</th><th>Prognozy ML</th><th>Trafność kierunku</th><th>Śr. błąd bezwzględny</th></tr></thead><tbody id="forward_compare"></tbody></table></div>
+    <div class="pad hint">Brutto to szacowany wynik z wycen Jupiter przed dodatkowym poślizgiem i opłatami symulacji. Koszty trasy są już w cenie. Kreska oznacza brak pełnego rozbicia dla starszych danych. Każda strategia ma własne 0,1 SOL i maksymalnie jedną pozycję. Wykres pokazuje ostatnie 200 zamknięć oraz ostatnią wycenę otwartej pozycji. ML porównuje prognozę z chwili wejścia z wynikiem symulacji. Brak prognozy nie liczy się jako błąd.</div>
   </section>
   <section><h2>Gotowość do przeglądu LIVE</h2>
     <div class="pad" id="forward_checks"></div>
     <div class="pad hint">Cele dotyczą każdej strategii oddzielnie. Panel wymaga uwierzytelniania, sprawdzenia portfela, przeglądu L3 i ręcznej decyzji. Żaden wynik nie włącza prawdziwych transakcji.</div>
   </section>
   <section><h2>Ostatnie zamknięcia SHADOW</h2>
-    <div class="sc"><table><thead><tr><th>Czas</th><th>Strategia</th><th>Token</th><th>Wyjście</th><th>Koszt SOL</th><th>Zwrot SOL</th><th>Netto SOL</th><th>Saldo SOL</th></tr></thead><tbody id="forward_history"></tbody></table></div>
+    <div class="sc"><table><thead><tr><th>Czas</th><th>Strategia</th><th>Token</th><th>Wyjście</th><th>Brutto SOL</th><th>Koszty SOL</th><th>Netto SOL</th><th>Saldo SOL</th></tr></thead><tbody id="forward_history"></tbody></table></div>
   </section>
 </main>
 <main class="view" id="view-wl">
@@ -2496,17 +2496,21 @@ $('ss_prev').onclick = () => ssStep(-1); $('ss_next').onclick = () => ssStep(1);
 const forwardFields = {
   amount:'Zakup (maks. 0,02)',reserve:'Rezerwa',position_loss:'Strata na pozycji',
   daily:'Strata dzienna',loss:'Strata łączna',drawdown:'Spadek od szczytu',
-  slip_bps:'Poślizg (punkty bazowe)',fee:'Opłata za stronę'
+  max_cost_bps:'Limit kosztu cyklu (1–800 pb)',slip_bps:'Poślizg na stronę (pb)',
+  fee:'Zastępcza opłata sieci (SOL)',cu:'Budżet obliczeń (CU)',delay_ms:'Opóźnienie (0–5000 ms)',
+  ata:'Nowe konto ATA (1 tak, 0 nie)',close_fee:'Zamknięcie ATA (SOL)',
+  failed:'Nieudane próby na cykl (0–3)',tip:'Jito tip na stronę (SOL)'
 };
+const forwardScale = k => ['slip_bps','max_cost_bps','cu','ata','delay_ms','failed'].includes(k)?1:1e9;
 const forwardLabels = {paper:'PAPER',shadow:'SHADOW LIVE',paused:'Zakupy wstrzymane'};
 const asSol = raw => Number((raw/1e9).toFixed(9)).toLocaleString('pl-PL',{maximumFractionDigits:9});
 let forwardData = null, forwardDirty = false, forwardBusy = false, forwardRevision;
 $('forward_fields').innerHTML = Object.entries(forwardFields).map(([k,label]) =>
   '<div class="field"><label for="fw_'+k+'">'+label+'</label><input id="fw_'+k+
-  '" type="number" min="0" required step="'+(k==='slip_bps'?'1':'0.000000001')+'"></div>').join('');
+  '" type="number" min="0" required step="'+(forwardScale(k)===1?'1':'0.000000001')+'"></div>').join('');
 function forwardFill() {
   if (!forwardData) return;
-  for (const k in forwardFields) $('fw_'+k).value = forwardData.config[k]/(k==='slip_bps'?1:1e9);
+  for (const k in forwardFields) $('fw_'+k).value = forwardData.config[k]/forwardScale(k);
   forwardDirty = false;
   forwardRevision = forwardData.revision;
 }
@@ -2518,6 +2522,16 @@ function forwardChart(w) {
   return '<svg viewBox="0 0 300 80" preserveAspectRatio="none" role="img" aria-label="Wartość portfela od '+
     asSol(series[0])+' do '+asSol(w.equity)+' SOL"><polyline points="'+points+
     '" stroke="'+(w.equity>=series[0]?'var(--pos)':'var(--neg)')+'" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>';
+}
+function costDetails(h) {
+  const c = h.costs;
+  if (!c) return '—';
+  return '<details><summary style="cursor:pointer">'+asSol(c.total)+'</summary>'+
+    'Poślizg '+asSol(c.slip)+'<br>Podpisy '+asSol(c.base)+'<br>Priorytet '+asSol(c.priority)+
+    ' ('+esc(c.buy_source)+' / '+esc(c.sell_source)+')<br>Zamknięcie ATA '+asSol(c.close)+
+    '<br>Zwrot depozytu '+asSol(c.locked)+'<br>Nieudane próby '+asSol(c.failed)+'<br>Tipy '+asSol(c.tips)+
+    '<br>Trasa w cenie (pb) '+esc(c.buy_bps??'—')+' / '+esc(c.sell_bps??'—')+
+    '<br>Wejście / wyjście (ms) '+esc(h.entry_ms)+' / '+esc(h.exit_ms)+'</details>';
 }
 function forwardRender(d) {
   forwardData = d;
@@ -2537,13 +2551,15 @@ function forwardRender(d) {
     const p = w.position;
     const info = p ? esc(p.name)+' · '+asSol(p.mark-p.cost)+' SOL · '+adminTime(p.checked) : esc(w.block || 'Bez pozycji');
     return '<div class="card"><strong>'+esc(w.arm)+'</strong><div class="v">'+asSol(w.equity)+' SOL</div>'+
-      '<div class="hint">Wolne '+asSol(w.cash)+' SOL · '+info+'</div>'+forwardChart(w)+
+      '<div class="hint">Wolne '+asSol(w.cash)+' SOL · '+info+'</div>'+
+      (p?.costs?'<div class="hint">Depozyt ATA '+asSol(p.costs.locked)+' SOL · koszty przy wyjściu teraz '+asSol(p.costs.total)+' SOL</div>':'')+forwardChart(w)+
       '<div class="hint">'+(p?.failed?'Ostatnia wycena nieaktualna · ':'')+esc(w.note)+
       ' · odrzucone wyceny '+w.skipped+'</div><progress aria-label="Zamknięte pozycje" value="'+w.n+'" max="100"></progress>'+
       '<div class="s">'+w.n+' / 100 zamknięć</div></div>';
   }).join('');
   $('forward_compare').innerHTML = [...d.wallets].sort((a,b)=>b.net-a.net).map(w=>
     '<tr><td>'+esc(w.arm)+'</td><td>'+w.n+'</td><td>'+(w.n?nstr(100*w.wins/w.n,1)+'%':'—')+
+    '</td><td>'+(w.modeled===w.n?asSol(w.gross):'—')+'</td><td>'+(w.modeled===w.n?asSol(w.expenses):'—')+
     '</td><td class="'+cls(w.net)+'">'+asSol(w.net)+'</td><td>'+(!w.n?'Brak próby':w.net<0?'Strata':w.net>0?'Zysk':'Zero')+
     '</td><td>'+w.predicted+'</td><td>'+(w.predicted?nstr(100*w.accuracy,1)+'%':'—')+
     '</td><td>'+(w.predicted?nstr(w.mae,2)+' p.p.':'—')+'</td></tr>').join('');
@@ -2554,10 +2570,13 @@ function forwardRender(d) {
     const missing = Object.keys(goals).filter(k=>!checks[k]).map(k=>goals[k]);
     return '<p><strong>'+esc(w.arm)+'</strong> · '+(missing.length?'Do spełnienia — '+missing.join(', '):'Można rozpocząć przegląd')+'</p>';
   }).join('');
-  $('forward_history').innerHTML = d.history.map(h =>
-    '<tr><td>'+adminTime(h.closed)+'</td><td>'+esc(h.arm)+'</td><td>'+esc(h.name)+'</td><td>'+esc(h.reason)+
-    '</td><td>'+asSol(h.cost)+'</td><td>'+asSol(h.proceeds)+'</td><td class="'+cls(h.proceeds-h.cost)+'">'+
+  const history = $('forward_history');
+  const expanded = new Set(Array.from(history.querySelectorAll('details[open]'), el=>el.closest('tr').dataset.trade));
+  history.innerHTML = d.history.map(h =>
+    '<tr data-trade="'+esc(h.arm+'-'+h.closed)+'"><td>'+adminTime(h.closed)+'</td><td>'+esc(h.arm)+'</td><td>'+esc(h.name)+'</td><td>'+esc(h.reason)+
+    '</td><td>'+(h.costs?asSol(h.costs.gross):'—')+'</td><td>'+costDetails(h)+'</td><td class="'+cls(h.proceeds-h.cost)+'">'+
     asSol(h.proceeds-h.cost)+'</td><td>'+asSol(h.balance)+'</td></tr>').join('') || empty(8,'Brak zamkniętych pozycji SHADOW');
+  for (const el of history.querySelectorAll('details')) el.open = expanded.has(el.closest('tr').dataset.trade);
 }
 async function forwardLoad() {
   if (forwardBusy) return;
@@ -2579,7 +2598,7 @@ $('forward_cancel').onclick = forwardFill;
 $('forward_form').onsubmit = e => {
   e.preventDefault();
   const form = {revision:forwardRevision};
-  for (const k in forwardFields) form[k]=Math.round($('fw_'+k).valueAsNumber*(k==='slip_bps'?1:1e9));
+  for (const k in forwardFields) form[k]=Math.round($('fw_'+k).valueAsNumber*forwardScale(k));
   forwardWrite(form);
 };
 for (const mode of ['paper','shadow']) $('forward_'+mode).onclick = () => forwardWrite({mode,revision:forwardData.revision});

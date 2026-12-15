@@ -29,6 +29,9 @@ def wallet(tmp_path, monkeypatch):
     monkeypatch.setattr(sw.time, "time", lambda:now[0])
     w=sw.Wallet(tmp_path/"wallet.db",ARMS,Quotes(),Mock(),lambda:now[0])
     w.clock=now
+    sw.configure(w.path, {"revision":0,"delay_ms":0,"ata":0})
+    with sw.connection(w.path,True) as db:
+        db.execute("UPDATE control SET revision=0")
     return w
 
 
@@ -198,3 +201,98 @@ def test_http_controls_are_separate_from_live(wallet, monkeypatch):
     req.headers["Authorization"]="Bearer example"
     req.do_POST()
     assert live_gate.emergency_stopped()
+
+
+def test_dynamic_fee_and_rent_refund_with_delayed_fill(wallet):
+    w = wallet
+    w.sampler = Mock()
+    w.sampler.priority.return_value = 40_000
+    w.sampler.rent.return_value = 800_000
+    def advance(seconds):
+        w.clock[0] += seconds
+        if w.quote.out == 6_000_000:
+            w.quote.out = 5_200_000
+    w.sleep = advance
+    sw.configure(w.path, {"revision":0, "ata":1,"delay_ms":1500, "tip":1000, "failed":1})
+    enter(w)
+    p = first(w)["position"]
+    assert p["entry_ms"] == 1500
+    assert first(w)["cash"] == sw.START - 5_016_000 - 800_000
+    assert first(w)["equity"] == sw.START - 5_016_000 + p["mark"]
+    w.quote.out = 6_000_000
+    w.tick()
+    trade = state(w)["history"][0]
+    c = trade["costs"]
+    assert trade["exit_ms"] == 1500
+    assert trade["reason"] == "TP"
+    assert trade["proceeds"] == 5_200_000 * 9970 // 10000 - 16000 - 5000 - 15000
+    assert c["priority"] == 20_000 and c["base"] == 10000
+    assert c["locked"] == 800_000 and c["tips"] == 2000 and c["failed"] == 15_000
+    assert c["total"] == sum(c[k] for k in ("slip","base","priority","close","failed","tips"))
+    assert first(w)["net"] == first(w)["gross"] - first(w)["expenses"]
+    assert first(w)["cash"] == sw.START + first(w)["net"]
+
+
+def test_reject_costly_roundtrip_and_missing_deposit(wallet):
+    w = wallet
+    sw.configure(w.path, {"revision":0,"max_cost_bps":50})
+    enter(w)
+    assert "Koszt cyklu" in first(w)["note"]
+    assert first(w)["cash"] == sw.START
+    sw.configure(w.path, {"revision":1,"max_cost_bps":500,"ata":1})
+    w.sampler = Mock()
+    w.sampler.priority.return_value = None
+    w.sampler.rent.return_value = None
+    enter(w)
+    assert first(w)["position"] is None
+    w.sampler.rent.return_value = 90_000_000
+    enter(w)
+    assert "rezerwę" in first(w)["note"]
+
+
+def test_missing_delayed_exit_keeps_trigger_on_restart(wallet):
+    w = wallet
+    sw.configure(w.path, {"revision":0,"delay_ms":500})
+    w.sleep = Mock()
+    enter(w)
+    w.quote.out = 4_000_000
+    w.sleep = lambda seconds: setattr(w.quote,"status","STALE")
+    w.tick()
+    assert first(w)["position"]["pending"] == "SL"
+    after = sw.Wallet(w.path, ARMS, Quotes(), w.notify, w.now)
+    after.tick()
+    assert state(after)["history"][0]["reason"] == "SL"
+
+
+def test_fee_sources_and_cache(monkeypatch):
+    from shadow_costs import FeeSampler, side
+    now = [0]
+    rpc = FeeSampler(now=lambda:now[0])
+    fetch = Mock(return_value=[{"prioritizationFee":p} for p in (200, 400, 0, 100)])
+    monkeypatch.setattr(rpc,"fetch",fetch)
+    assert rpc.priority() == rpc.priority() == 200
+    assert fetch.call_count == 1
+    assert side({},sw.DEFAULTS,rpc)["priority"] == 50
+    assert side({"prioritization_fee_lamports":1234},sw.DEFAULTS,rpc)["priority"] == 1234
+    now[0] += 31
+    fetch.return_value = []
+    assert side({},sw.DEFAULTS,rpc)["total"] == 10000
+    assert fetch.call_count == 2
+
+
+def test_legacy_config_and_open_position(wallet):
+    w = wallet
+    enter(w)
+    old = first(w)["position"]
+    for k in ("buy","quoted_qty","costs"):
+        old.pop(k)
+    for k in ("cu","delay_ms","tip","failed","ata","close_fee","max_cost_bps"):
+        old["cfg"].pop(k)
+    with sw.connection(w.path,True) as db:
+        db.execute("UPDATE accounts SET position=? WHERE arm='a'",(json.dumps(old),))
+        db.execute("UPDATE control SET config=?",(json.dumps(old["cfg"]),))
+    assert state(w)["config"]["max_cost_bps"] == 500
+    w.quote.out = 6_000_000
+    w.tick()
+    assert first(w)["net"] == 962000 and first(w)["modeled"] == 0
+    assert state(w)["history"][0]["costs"] is None

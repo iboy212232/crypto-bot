@@ -10,12 +10,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from shadow import SOL_MINT
+from shadow_costs import FeeSampler, side, exit_costs
 
 SOL = 1_000_000_000
 START = 100_000_000
 DEFAULTS = dict(mode="shadow", amount=5_000_000, reserve=20_000_000,
                 daily=5_000_000, loss=10_000_000, drawdown=5_000_000,
-                position_loss=2_000_000, slip_bps=30, fee=10_000)
+                position_loss=2_000_000, slip_bps=30, fee=10_000,
+                cu=250_000, ata=1, close_fee=5000, delay_ms=1500,
+                max_cost_bps=500, tip=0, failed=0)
 LOG = logging.getLogger(__name__)
 
 
@@ -56,7 +59,7 @@ def initialize(path, arms):
 
 def control(db):
     row = db.execute("SELECT * FROM control WHERE id=1").fetchone()
-    return json.loads(row["config"]), row
+    return {**DEFAULTS, **json.loads(row["config"])}, row
 
 
 def configure(path, data):
@@ -70,11 +73,13 @@ def configure(path, data):
         if cfg["mode"] not in ("paper", "paused", "shadow"):
             raise ValueError("Ten przełącznik nie uruchamia prawdziwego handlu")
         for key in DEFAULTS.keys() - {"mode"}:
-            low = 0 if key in ("fee", "slip_bps", "reserve") else 1
-            high = {"fee": 1_000_000, "slip_bps": 1000, "amount": 20_000_000}.get(key, START)
+            low = 0 if key in ("slip_bps", "reserve", "ata", "close_fee", "delay_ms", "tip", "failed") else 1
+            high = {"fee": 1_000_000, "slip_bps": 1000, "amount": 20_000_000,
+                    "cu": 1_400_000, "ata": 1, "close_fee": 1_000_000, "delay_ms": 5000,
+                    "max_cost_bps": 800, "tip": 1_000_000, "failed": 3}.get(key, START)
             if type(cfg[key]) is not int or not low <= cfg[key] <= high:
                 raise ValueError("Wartość poza zakresem: " + key)
-        if cfg["reserve"] + cfg["amount"] + 2 * cfg["fee"] > START:
+        if cfg["reserve"] + cfg["amount"] + 2 * (cfg["fee"] + cfg["tip"]) > START:
             raise ValueError("Zakup, opłaty i rezerwa przekraczają 0,1 SOL")
         db.execute("UPDATE control SET config=?,revision=revision+1,changed=?",
                    (json.dumps(cfg), time.time()))
@@ -93,7 +98,7 @@ def blocked(account, cfg, now):
         return "Spadek od szczytu"
     if account["day"] == today(now) and account["daily"] >= cfg["daily"]:
         return "Limit dzienny"
-    if account["cash"] < cfg["amount"] + cfg["reserve"] + 2 * cfg["fee"]:
+    if account["cash"] < cfg["amount"] + cfg["reserve"] + 2 * (5000 + cfg["tip"]):
         return "Rezerwa SOL"
     return ""
 
@@ -102,8 +107,8 @@ def account(db, arm):
     return db.execute("SELECT * FROM accounts WHERE arm=?", (arm,)).fetchone()
 
 
-def quote_out(quote, src, dst, amount, cfg, entry=False):
-    q = quote(src, dst, amount, max_age_sec=8)
+def get_quote(quote, src, dst, amount, entry=False, fresh=False):
+    q = quote(src, dst, amount, max_age_sec=8, fresh=fresh)
     if q.get("status") != "OK" or not q.get("acceptable") or q.get("quote_age_ms", 0) > 8000:
         raise ValueError("Brak świeżej wyceny")
     if (q.get("input_mint"), q.get("output_mint"), q.get("amount_raw")) != (src, dst, amount):
@@ -111,16 +116,16 @@ def quote_out(quote, src, dst, amount, cfg, entry=False):
     impact = q.get("price_impact_pct")
     if entry and (impact is None or not abs(float(impact)) <= 10):
         raise ValueError("Brak danych lub nadmierny wpływ na cenę")
-    out = int(q["out_amount_raw"]) * (10000 - cfg["slip_bps"]) // 10000
-    if out <= 0:
+    if int(q["out_amount_raw"]) <= 0:
         raise ValueError("Brak trasy")
-    return out
+    return q
 
 
 class Wallet:
-    def __init__(self, path, arms, quote, notify, now=time.time):
+    def __init__(self, path, arms, quote, notify, now=time.time, *, sampler=None, sleep=time.sleep):
         self.path, self.arms, self.quote = path, arms, quote
         self.notify, self.now = notify, now
+        self.sampler, self.sleep = sampler, sleep
         self.inbox = queue.Queue(maxsize=32)
         initialize(path, arms)
 
@@ -149,47 +154,69 @@ class Wallet:
             return self.skip(arm, "Przeterminowany sygnał")
         amount = cfg["amount"]
         try:
-            qty = quote_out(self.quote, SOL_MINT, mint, amount, cfg, True)
-            back = quote_out(self.quote, mint, SOL_MINT, qty, cfg)
+            wait = queued + cfg["delay_ms"]/1000 - self.now()
+            if wait > 0:
+                self.sleep(wait)
+            q = get_quote(self.quote, SOL_MINT, mint, amount, entry=True, fresh=True)
+            raw = int(q["out_amount_raw"])
+            qty = raw * (10000 - cfg["slip_bps"]) // 10000
+            if qty <= 0:
+                return self.skip(arm, "Za mała ilość po poślizgu")
+            buy = side(q, cfg, self.sampler, opening=True)
+            back = get_quote(self.quote, mint, SOL_MINT, qty, fresh=True)
+            mark, costs = exit_costs(dict(cfg=cfg, buy=buy, qty=qty, quoted_qty=raw), back, self.sampler)
         except Exception:
-            return self.skip(arm, "Brak poprawnej wyceny w obie strony")
-        cost = amount + cfg["fee"]
-        mark = back - cfg["fee"]
-        if mark * 100 < cost * 92 or cost - mark >= cfg["position_loss"]:
-            return self.skip(arm, "Zbyt kosztowne wyjście")
+            return self.skip(arm, "Brak wyceny lub danych o kosztach")
+        cost = amount + buy["total"]
+        debit = cost + buy["rent"]
+        required = amount + buy["rent"] + costs["total"] - costs["slip"] + cfg["reserve"]
+        if a["cash"] < required:
+            return self.skip(arm, "Brak SOL na depozyt, opłaty i rezerwę")
+        expected = max(cost - mark, costs["total"])
+        if expected * 10000 > amount * cfg["max_cost_bps"] or cost - mark >= cfg["position_loss"]:
+            return self.skip(arm, f"Koszt cyklu {expected/amount:.2%} przekracza limit")
         now = self.now()
         if now - queued > 30:
             return self.skip(arm, "Wycena po terminie")
         pred = signal.get("shadow_prediction")
         p = dict(id=uid, mint=mint, name=str(signal["name"])[:64], opened=now, cost=cost,
+                 quoted_qty=raw, buy=buy, costs=costs, expected=expected, entry_ms=round((now-queued)*1000),
                  qty=qty, mark=mark, peak=cost, checked=now, failed=0, cfg=cfg,
                  rules={k:self.arms[arm][k] for k in ("tp","sl","trail","max_min")},
                  prediction=pred if isinstance(pred, (int,float)) and math.isfinite(pred) else None)
         with connection(self.path, True) as db:
             # Stop and limit changes during network I/O must cancel pending entries.
-            if control(db)[1]["revision"] != row["revision"] or blocked(account(db, arm), cfg, now):
+            current = account(db, arm)
+            if (control(db)[1]["revision"] != row["revision"] or blocked(current, cfg, now)
+                    or current["cash"] < required):
                 return
             if db.execute("SELECT 1 FROM trades WHERE id=?", (uid,)).fetchone():
                 return
             db.execute("UPDATE accounts SET cash=cash-?,position=?,note='' WHERE arm=?",
-                       (cost, json.dumps(p), arm))
+                       (debit, json.dumps(p), arm))
         self.notify("shadow_trade", "open:"+uid, "SHADOW · kupno · "+arm,
                     f"{p['name']} · {amount/SOL:.6f} wirtualnego SOL")
+
+    def _value(self, p, fresh=False):
+        q = get_quote(self.quote, p["mint"], SOL_MINT, p["qty"], fresh=fresh)
+        return exit_costs(p, q, self.sampler)
+
+    def _missing(self, arm, p):
+        p["failed"] += 1
+        with connection(self.path, True) as db:
+            db.execute("UPDATE accounts SET position=?,note=? WHERE arm=? AND position IS NOT NULL",
+                       (json.dumps(p), "Brak wyceny sprzedaży", arm))
+        if p["failed"] == 3:
+            self.notify("shadow_problem", "quote:"+p["id"], "SHADOW · brak wyjścia", arm)
 
     def monitor(self, arm, p):
         cfg, rules = p["cfg"], p["rules"]
         try:
-            mark = quote_out(self.quote, p["mint"], SOL_MINT, p["qty"], cfg) - cfg["fee"]
+            mark, costs = self._value(p, fresh=bool(p.get("pending")))
         except Exception:
-            p["failed"] += 1
-            with connection(self.path, True) as db:
-                db.execute("UPDATE accounts SET position=?,note=? WHERE arm=? AND position IS NOT NULL",
-                           (json.dumps(p), "Brak wyceny sprzedaży", arm))
-            if p["failed"] == 3:
-                self.notify("shadow_problem", "quote:"+p["id"], "SHADOW · brak wyjścia", arm)
-            return
+            return self._missing(arm, p)
         now = self.now()
-        p.update(mark=mark, peak=max(p["peak"], mark), checked=now, failed=0)
+        p.update(mark=mark, peak=max(p["peak"], mark), checked=now, failed=0, costs=costs)
         cost, peak = p["cost"], p["peak"]
         pnl = mark - cost
         reason = None
@@ -201,6 +228,22 @@ class Wallet:
             reason = "Trailing"
         elif now - p["opened"] >= rules["max_min"] * 60:
             reason = "Czas"
+        if p.get("pending"):
+            reason = p["pending"]
+        elif reason and cfg.get("delay_ms"):
+            p.update(pending=reason, triggered=now)
+            with connection(self.path, True) as db:
+                db.execute("UPDATE accounts SET position=? WHERE arm=?", (json.dumps(p),arm))
+            self.sleep(cfg["delay_ms"]/1000)
+            try:
+                mark, costs = self._value(p, fresh=True)
+            except Exception:
+                return self._missing(arm, p)
+            now = self.now()
+            pnl = mark - cost
+            p.update(mark=mark, checked=now, costs=costs)
+        if reason:
+            p["exit_ms"] = round((now - p.get("triggered", now))*1000)
         with connection(self.path, True) as db:
             a = account(db, arm)
             if not a["position"] or json.loads(a["position"])["id"] != p["id"]:
@@ -208,7 +251,7 @@ class Wallet:
             if not reason:
                 db.execute("UPDATE accounts SET position=?,note='' WHERE arm=?", (json.dumps(p),arm))
                 return
-            cash = a["cash"] + mark
+            cash = a["cash"] + mark + p.get("buy", {}).get("rent", 0)
             day = today(now)
             daily = (a["daily"] if a["day"] == day else 0) + max(0, -pnl)
             db.execute("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -251,7 +294,7 @@ class Wallet:
 
 
 def start(path, arms, adapter, notify):
-    wallet = Wallet(path, arms, adapter.quote, notify)
+    wallet = Wallet(path, arms, adapter.quote, notify, sampler=FeeSampler())
     threading.Thread(target=wallet.run, name="shadow-wallet", daemon=True).start()
     return wallet
 
@@ -268,6 +311,9 @@ def report(path, now=None):
             pos = json.loads(a["position"]) if a["position"] else None
             stats = db.execute("""SELECT count(*) AS n,
                 coalesce(sum(proceeds>cost),0) AS wins,
+                count(json_extract(details,'$.costs.total')) AS modeled,
+                sum(json_extract(details,'$.costs.total')) AS expenses,
+                sum(json_extract(details,'$.costs.gross')) AS gross,
                 coalesce(sum(proceeds-cost),0) AS net, count(prediction) AS predicted,
                 avg((prediction>0)=(proceeds>cost)) AS accuracy,
                 avg(abs(prediction-100.0*(proceeds-cost)/cost)) AS mae
@@ -277,7 +323,7 @@ def report(path, now=None):
             curve = list(reversed(series))
             if stats["n"] <= 200:
                 curve.insert(0, START)
-            equity = a["cash"] + (pos["mark"] if pos else 0)
+            equity = a["cash"] + (pos["mark"] + pos.get("buy", {}).get("rent", 0) if pos else 0)
             if pos:
                 curve.append(equity)
             checks = dict(week=row["seconds"] >= 7*86400, sample=stats["n"] >= 100,
@@ -287,7 +333,12 @@ def report(path, now=None):
             wallets.append(dict(arm=arm, cash=a["cash"], equity=equity, curve=curve,
                                 position=pos, block=blocked(a,cfg,now), checks=checks,
                                 skipped=a["skipped"], note=a["note"], **dict(stats)))
-        history = [dict(t) for t in db.execute("""SELECT arm,name,opened,closed,cost,
-                   proceeds,balance,reason,prediction FROM trades ORDER BY closed DESC LIMIT 100""")]
+        history = []
+        for trade in db.execute("""SELECT arm,name,opened,closed,cost,proceeds,balance,
+                                  reason,prediction,details FROM trades ORDER BY closed DESC LIMIT 100"""):
+            item = dict(trade)
+            details = json.loads(item.pop("details"))
+            item.update({k:details.get(k) for k in ("costs","entry_ms","exit_ms")})
+            history.append(item)
     return dict(wallets=wallets, config=cfg, revision=row["revision"], active=active,
                 seconds=row["seconds"], heartbeat=row["heartbeat"], history=history)

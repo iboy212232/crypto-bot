@@ -26,12 +26,37 @@ shadow_wallet.sqlite3 leży obok DEX_STATE_FILE i wymaga trwałego wolumenu.
 
 ## Interpretacja
 
-Wejście to dwie wyceny Jupiter bez klucza. Wymagany zwrot po modelowanych
-kosztach wynosi co najmniej 92%, a wpływ na cenę wejścia najwyżej 10%.
-Domyślne wartości to 0,005 SOL na zakup, 0,02 rezerwy, 30 punktów bazowych
-poślizgu i 0,00001 SOL kosztu sieci na stronę. Nie odejmujemy ponownie
-prowizji tras zawartych w wycenie. To przybliżenie bez faktycznego wykonania,
-rent za konta tokenów, potwierdzeń, błędów podpisu i gwarancji płynności.
+Przy wejściu pobieramy dwie wyceny Jupiter bez klucza. Limit kosztów wynosi
+domyślnie 500 pb (5% kwoty zakupu), maksymalnie 800 pb. Porównujemy z nim
+większą z dwóch kwot — stratę przy natychmiastowym wyjściu i sumę kosztów
+modelu. Obowiązuje też limit wpływu zakupu na cenę 10%. Domyślny zakup to
+0,005 SOL przy rezerwie 0,02 SOL. Stare pozycje zachowują poprzedni model.
+
+### Rozliczenie
+
+- Brutto szacujemy po kosztach trasy zawartych w wycenie. Wycena sprzedaży
+  dotyczy kupionej ilości po poślizgu. Do obliczenia brutto skalujemy ją
+  liniowo do ilości przed poślizgiem. To przybliżenie przy zmiennej płynności.
+  Stawki feeBps mają charakter informacyjny. Nie odejmujemy ich drugi raz.
+- Netto = brutto minus poślizg z obu stron (domyślnie po 30 pb),
+  opłaty sieciowe, modelowane zamknięcie ATA, ewentualne tipy i nieudane próby.
+  Opóźnienie (1500 ms) wpływa na cenę, bez dodatkowego potrącenia. Po
+  sygnale wyjścia pobieramy nową wycenę. Przy błędzie zachowujemy powód
+  sprzedaży i ponawiamy wycenę w kolejnej rundzie.
+- Dodatnie opłaty podpisu i priorytetu pobieramy z wyceny. Bez nich
+  przyjmujemy jeden podpis za 5000 lamportów oraz priorytet z 75. percentyla
+  próby getRecentPrioritizationFees za ostatnie sloty, bez filtra kont.
+  Szacunek to stawka w mikrolamportach pomnożona przez budżet 250 000 CU,
+  podzielona przez milion i zaokrąglona w górę. Próba jest ważna 30 s.
+  Przy awarii RPC wracamy do 0,00001 SOL na stronę (co najmniej koszt podpisu).
+- Domyślnie zakładamy nowe konto tokena, pełną sprzedaż i osobne zamknięcie
+  za 5000 lamportów. Depozyt z wyceny lub getMinimumBalanceForRentExemption
+  dla standardowego konta 165 bajtów zmniejsza wolne środki do zamknięcia.
+  Brak danych blokuje wejście. Rozszerzenia Token-2022 mogą wymagać innej
+  kwoty. Wybór ATA=0 symuluje posiadanie konta przed zakupem.
+- Jito tip i liczba nieudanych prób są domyślnie zerowe. Próba kosztuje
+  tyle co podpis i priorytet sprzedaży. Są to scenariusze do testów,
+  bez wysyłania transakcji i potwierdzeń sieci.
 
 Proces sprawdza każdą otwartą pozycję po około 10 s od ostatniej rundy,
 zależnie od limitów i opóźnień API. Wyjście uwzględnia TP, SL, trailing
