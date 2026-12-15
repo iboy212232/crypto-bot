@@ -1420,8 +1420,7 @@ class Engine:
             p = snaps.get(pool)
             # po świeższej cenie z szybkiego cyklu starszy snapshot nie może wyzwolić wyjścia
             if self._quick_at.get(pool, 0) < snap_at:
-                for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
-                    self._manage(key, p)
+                self._manage_pool(pool, p)
             if not p:
                 continue
             w["p"] = p
@@ -2284,6 +2283,14 @@ class Engine:
             log.warning(f"ML snapshot not recorded for {pos.get('name')}: {e}")
 
     # --- zarządzanie pozycją papierową
+    def _manage_pool(self, pool, p):
+        """Błąd jednej pozycji (np. zapis do ledgera) nie może zatrzymać pozostałych."""
+        for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
+            try:
+                self._manage(key, p)
+            except Exception:
+                log.exception(f"[POZYCJE] błąd obsługi pozycji {key}; ponowię w następnym cyklu")
+
     def _manage(self, key, p):
         """Zarządza papierową pozycją: target, stop, trailing, czas lub płynność."""
         pos = self.pos[key]
@@ -3088,8 +3095,7 @@ class Engine:
                         quotes[pool] = {**(quotes.get(pool) or {"pool": pool, "liq": 0}), "price": px}
                 for p in quotes.values():
                     self._quick_at[p["pool"]] = time.monotonic()
-                    for key in [k for k, v in self.pos.items() if v["pool"] == p["pool"]]:
-                        self._manage(key, p)
+                    self._manage_pool(p["pool"], p)
         except Exception:
             log.exception("[POZYCJE] błąd szybkiego cyklu")
 
@@ -3570,6 +3576,18 @@ def daily_retention(eng):
     return worker
 
 
+def _loop_step(name, fn):
+    """Krok pętli głównej we własnym try: błąd jednego kroku nie pomija następnych, a alarm
+    (ntfy) leci najwyżej raz na godzinę na krok."""
+    try:
+        with HEARTBEAT.timed(name):
+            fn()
+    except Exception:
+        log.exception(f"Błąd w pętli: krok {name}")
+        _notify("loop_error", f"{name}:{int(time.time() // 3600)}",
+                "CryptoBot: błąd w pętli", f"krok {name} zgłosił wyjątek, szczegóły w logu")
+
+
 def main():
     """Uruchamia bota: waliduje tryb LIVE, tworzy Engine i kręci pętlę główną."""
     executor = None
@@ -3613,23 +3631,23 @@ def main():
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
+            # Termin ustawiany przed wywołaniem: po błędzie krok nie rusza co sekundę.
             if t >= next_retention:
-                with HEARTBEAT.timed("retention"):
-                    daily_retention(eng)
                 next_retention = t + 86400.0
+                _loop_step("retention", lambda: daily_retention(eng))
             if t >= next_scan:
-                with HEARTBEAT.timed("scan"):
-                    eng.scan(src)
                 next_scan = t + SCAN_SEC
+                _loop_step("scan", lambda: eng.scan(src))
             if t >= next_tick:                  # wejścia + papierowe wyjścia
-                with HEARTBEAT.timed("tick"):
-                    eng.tick(src)
                 next_tick = t + TICK_SEC
-            eng.pulse()                         # prawdziwe wyjścia na wycenach Jupitera
+                _loop_step("tick", lambda: eng.tick(src))
+            try:
+                eng.pulse()                     # prawdziwe wyjścia na wycenach Jupitera
+            except Exception:
+                log.exception("Błąd w pętli: krok pulse")
             if t >= next_report:
-                with HEARTBEAT.timed("report"):
-                    eng.report()
                 next_report = t + REPORT_SEC
+                _loop_step("report", eng.report)
             if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
                 HEARTBEAT.beat()
                 try:
