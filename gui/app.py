@@ -1792,6 +1792,13 @@ def _strategy_intelligence_payload() -> dict:
         return {"available": False}
     out = {"available": True}
     try:
+        view = admin_settings_view()
+        out["auto"] = view["PAPER_ADAPTIVE_MODE"]["effective"].strip().lower() in ("1", "true", "yes", "on")
+        out["disabled"] = sorted(a.strip() for a in view["PAPER_DISABLED_ARMS"]["effective"].split(",")
+                                 if a.strip() and a.strip() != "none")
+    except Exception:
+        pass
+    try:
         if regime_summary is not None:
             out["regime_summary"] = regime_summary()
         if latest_regime_snapshot is not None:

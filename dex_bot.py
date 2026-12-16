@@ -59,6 +59,9 @@ from ml.ml_base.trade_repository import (
 
 import envfile
 envfile.load()
+# sprzed nadpisań z panelu: punkt odniesienia dla refresh_strategy_switches
+_ENV_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true")
+_ENV_DISABLED_ARMS = os.getenv("PAPER_DISABLED_ARMS", "")
 
 try:
     import settings_admin
@@ -125,6 +128,29 @@ PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() i
 PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 # Ramiona wyłączone z nowych wejść (po przecinku), np. PAPER_DISABLED_ARMS=dip_after_pump; otwarte pozycje dochodzą do końca.
 PAPER_DISABLED_ARMS = {a.strip() for a in os.getenv("PAPER_DISABLED_ARMS", "").split(",") if a.strip()}
+_STARTUP_ADAPTIVE_MODE = _ENV_ADAPTIVE_MODE.strip().lower() in ("1", "true", "yes", "on")
+_STARTUP_DISABLED_ARMS = {a.strip() for a in _ENV_DISABLED_ARMS.split(",") if a.strip()}
+
+
+def refresh_strategy_switches():
+    """Przełączniki strategii z panelu, czytane w locie. W LIVE panel może tylko wyłączać ramiona."""
+    global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    try:
+        if not settings_admin.settings_path().is_file():
+            return
+        stored = settings_admin.export()
+    except Exception:
+        return                      # zostają ostatnie znane wartości
+    disabled = stored.get("PAPER_DISABLED_ARMS")
+    disabled = (_STARTUP_DISABLED_ARMS if disabled is None
+                else {a for a in disabled.split(",") if a})
+    mode = stored.get("PAPER_ADAPTIVE_MODE")
+    mode = _STARTUP_ADAPTIVE_MODE if mode is None else mode == "true"
+    if LIVE_MODE == "live":
+        disabled, mode = disabled | _STARTUP_DISABLED_ARMS, _STARTUP_ADAPTIVE_MODE
+    PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS = mode, disabled
+
+
 PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
 # Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
 # Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
@@ -3637,7 +3663,7 @@ def main():
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
     next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
-    next_retention = 0.0
+    next_retention = next_switches = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
@@ -3647,6 +3673,9 @@ def main():
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
+            if t >= next_switches:
+                next_switches = t + 5.0
+                refresh_strategy_switches()
             # Termin ustawiany przed wywołaniem: po błędzie krok nie rusza co sekundę.
             if t >= next_retention:
                 next_retention = t + 86400.0

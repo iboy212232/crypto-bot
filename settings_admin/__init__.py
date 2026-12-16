@@ -27,6 +27,9 @@ SCHEMA = {
     "SCAN_SOURCES": dict(type=str, restart=True, default="geckoterminal,dexscreener_boosts",
                          regex=r"(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
                                r"(,(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
+    # przełączniki z tabelki „Inteligencja strategii”; bot czyta je co kilka sekund. "none" = żadna wyłączona.
+    "PAPER_ADAPTIVE_MODE": dict(type=str, choices=("true", "false"), restart=False, default="true"),
+    "PAPER_DISABLED_ARMS": dict(type=str, restart=False, regex=r"[a-z0-9_]+(,[a-z0-9_]+)*"),
     "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True,
                     default="off"),
     # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera

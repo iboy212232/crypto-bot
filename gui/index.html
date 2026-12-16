@@ -308,7 +308,12 @@ input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 
 .board+.board{margin-top:12px}
 section>.hint,section>.pad>.hint:last-child{padding:8px 16px;margin:0}
 td.empty{padding:14px 12px}
-#strategy_intelligence{padding:12px 16px;margin:0}
+#si_body{padding:4px 16px 14px}
+#si_body .si-now{margin:6px 0 4px;font-size:14px}
+#si_body .si-mode{display:flex;gap:6px;margin:12px 0 8px}
+#si_body .si-mode button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-2px}
+#si_body .si-tbl{overflow-x:auto}
+#si_body td.n,#si_body th.n{text-align:right}
 @media (prefers-reduced-motion:reduce){*{transition:none !important}}
 #view-shadow section{margin-bottom:14px}
 #view-shadow .hint{font-size:13px;line-height:1.55;margin:6px 0}
@@ -798,7 +803,7 @@ pre#logs{max-height:calc(100dvh - 160px);min-height:320px;font-family:var(--mono
   <div class="board"><div class="span2"><section>
     <h2>Inteligencja strategii</h2>
     <div id="si_card" class="hint">brak danych</div>
-    <pre id="strategy_intelligence" style="max-height:260px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word"></pre>
+    <div id="si_body"></div>
   </section></div></div>
 </main>
 <main class="view" id="view-ss">
@@ -1027,6 +1032,79 @@ const tradeSort = {
 };
 
 function setHTML(id, rows) { $(id).innerHTML = rows; }
+
+/* ---- Inteligencja strategii: co bot teraz robi + przełączniki ---- */
+const SI_STATUS = {
+  BASELINE: 'Gra wszystkimi strategiami, bez rankingu.',
+  RECOMMENDED: 'Gra według rankingu: lepsze strategie dostają większą kwotę.',
+  COOLDOWN: 'Trzyma poprzedni ranking, żeby nie skakać między strategiami.',
+  KILL_SWITCH: 'Kill switch rankingu jest włączony: gra w układzie podstawowym.',
+  INSUFFICIENT_DATA: 'Ma za mało transakcji do rankingu: gra w układzie podstawowym.',
+  UNKNOWN_REGIME: 'Nie rozpoznał stanu rynku: gra w układzie podstawowym.',
+  WAIT: 'Czeka i nie otwiera nowych pozycji: za mało strategii ma dość danych.',
+};
+let siData = null, siErr = '', siHtml = null;
+function siRender(si) {
+  siData = si;
+  const card = $('si_card'), body = $('si_body');
+  if (!si.available) {
+    card.textContent = 'moduł inteligencji strategii niedostępny';
+    card.className = 'hint neg';
+    body.innerHTML = ''; siHtml = null;
+    return;
+  }
+  const rec = si.latest_recommendation || {}, auto = si.auto !== false;
+  const off = new Set(si.disabled || []), rank = rec.ranking || [], alloc = rec.allocation || {};
+  const stats = (rec.input_stats || {}).strategies || {};
+  const arms = [...new Set([...rank, ...(rec.baseline_ranking || []), ...(si.manifests || []).map(m => m.strategy_id), ...off])].filter(Boolean);
+  const age = rec.timestamp ? Math.max(0, Math.round((Date.now() / 1000 - rec.timestamp) / 60)) : null;
+  card.textContent = 'rynek: ' + (rec.regime || 'nieznany') + ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
+    (age === null ? '' : ' · ranking sprzed ' + age + ' min');
+  card.className = 'hint';
+  const now = !auto ? 'Tryb ręczny: grają strategie, które masz włączone. Ranking niczego nie blokuje.'
+    : SI_STATUS[rec.status] || 'Bot jeszcze nie policzył rankingu.';
+  const rows = arms.map((a, i) => {
+    const on = !off.has(a), st = stats[a] || {}, n = Object.keys(alloc).length;
+    const blocked = auto && (rec.status === 'WAIT' || (rank.length && !rank.includes(a)));
+    const state = !on ? '○ wyłączona' : blocked ? '○ pauza (ranking)' : '● gra';
+    const mult = !on || blocked ? '—' : '×' + (auto && a in alloc ? Math.min(3, Math.max(.1, alloc[a] * n)) : 1).toFixed(1);
+    const has = st.trades > 0;
+    return `<tr><td>${i + 1}</td><td>${esc(a)}</td><td class="${on && !blocked ? 'pos' : ''}">${state}</td><td class="n">${mult}</td>
+      <td class="n">${st.trades ?? 0}</td><td class="n">${has && st.win_rate != null ? Math.round(st.win_rate * 100) + '%' : '—'}</td>
+      <td class="n ${has ? cls(st.mean_net_return_pct) : ''}">${has ? pct(st.mean_net_return_pct) : '—'}</td>
+      <td class="n"><button type="button" data-si-arm="${esc(a)}" aria-label="${on ? 'Wyłącz' : 'Włącz'} ${esc(a)}">${on ? 'Wyłącz' : 'Włącz'}</button></td></tr>`;
+  }).join('');
+  const html = `<p class="si-now">${esc(now)}</p>
+    <div class="si-mode" role="group" aria-label="Kto wybiera strategie">
+      <button type="button" data-si-auto="true" aria-pressed="${auto}">Automat</button>
+      <button type="button" data-si-auto="false" aria-pressed="${!auto}">Ręcznie</button></div>
+    <div class="si-tbl"><table><thead><tr><th>#</th><th>Strategia</th><th>Stan</th><th class="n">Kwota</th><th class="n">Transakcje</th><th class="n">Win%</th><th class="n">Śr. wynik</th><th></th></tr></thead>
+    <tbody>${rows || empty(8, 'brak strategii')}</tbody></table></div>
+    ${siErr ? `<p class="hint neg" role="alert">${esc(siErr)}</p>` : '<p class="hint">Zmiana działa w ciągu kilku sekund, bez restartu. Otwarte pozycje dochodzą do końca. W trybie LIVE panel może strategie tylko wyłączać.</p>'}`;
+  if (html !== siHtml) body.innerHTML = siHtml = html;   // bez zmian nie ruszamy DOM, inaczej odświeżanie zjada kliknięcia
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-si-arm],[data-si-auto]');
+  if (!b || !siData) return;
+  const next = {...siData}, changes = {};
+  if (b.dataset.siAuto) {
+    next.auto = b.dataset.siAuto === 'true';
+    changes.PAPER_ADAPTIVE_MODE = String(next.auto);
+  } else {
+    const off = new Set(siData.disabled || []);
+    if (!off.delete(b.dataset.siArm)) off.add(b.dataset.siArm);
+    next.disabled = [...off].sort();
+    changes.PAPER_DISABLED_ARMS = next.disabled.join(',') || 'none';
+  }
+  try {
+    await adminCall('/api/admin/settings', {changes});
+    siErr = '';
+    siRender(next);
+  } catch (err) {
+    siErr = 'Nie zapisano: ' + err.message;
+    siRender(siData);
+  }
+});
 
 function sortedTrades(rows, table) {
   const {key, direction} = tradeSort[table];
@@ -1451,22 +1529,7 @@ function render(s) {
     ? `migawek on-chain · ${onchain.high_confidence_count ?? 0} z wysoką wiarygodnością`
     : 'moduł niedostępny';
 
-  const si = s.strategy_intelligence || {};
-  const siBox = $('si_card');
-  const siPre = $('strategy_intelligence');
-  if (siBox) {
-    if (!si.available) {
-      siBox.textContent = 'moduł inteligencji strategii niedostępny';
-      siBox.className = 'hint neg';
-      if (siPre) siPre.textContent = '';
-    } else {
-      siBox.textContent = 'reżim: ' + (si.latest_regime && si.latest_regime.regime ? si.latest_regime.regime : 'brak') +
-        ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
-        ' · manifesty: ' + (si.manifests ? si.manifests.length : 0);
-      siBox.className = 'hint pos';
-      if (siPre) siPre.textContent = JSON.stringify(si, null, 2);
-    }
-  }
+  siRender(s.strategy_intelligence || {});
   const scanner = s.scanner || {};
   const sc = scanner.counters || {};
   setHTML('c_scan', scanner.available ? `<div class="scanfun">${[['pools_fetched','Pobrane','pule pobrane ze źródeł w ostatnim cyklu skanu','sc-f'],['evaluated','Ocenione','sprawdzone filtrami','sc-e'],['rejected','Odrzucone','odpadły na filtrach (powody w zakładce Skaner)','sc-r'],['shortlisted','Shortlista','przeszły filtry, kandydaci do wejścia','sc-s'],['entered','Wejścia','otwarte pozycje w tym cyklu','sc-g']].map(([k,l,t,c]) => `<div class="${c}" title="${t}"><b>${sc[k] ?? 0}</b><span>${l}</span></div>`).join('<i>›</i>')}</div>` : '—');
