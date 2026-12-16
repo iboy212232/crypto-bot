@@ -1765,6 +1765,11 @@ class Engine:
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
+        if PHONE:
+            import shadow_wallet as sw
+            with sw.connection(sw.database(os.environ["DEX_STATE_FILE"])) as db:
+                if sw.control(db)[0]["mode"] == "paused":
+                    return
         watch = self.watch.get(pool)
         if watch is not None and self.now() < watch.get("quote_retry_at", 0):
             return

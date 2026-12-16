@@ -32,6 +32,15 @@ def connection(path, write=False):
                          uri=not write, timeout=3)
     db.row_factory = sqlite3.Row
     try:
+        try:
+            db.execute("SELECT json_extract('{}', '$.costs.total')")
+        except sqlite3.OperationalError:
+            def extract(raw, key):
+                obj = json.loads(raw)
+                for component in key.split(".")[1:]:
+                    obj = obj.get(component) if isinstance(obj, dict) else None
+                return obj
+            db.create_function("json_extract", 2, extract)
         with db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db

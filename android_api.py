@@ -25,6 +25,13 @@ def _shadow(data_dir):
     return sw, path
 
 
+def scanner(data_dir, watched_json, selected=""):
+    android_entry.configure(data_dir, trim=False)
+    import android_scanner
+    return json.dumps(dict(ok=True, **android_scanner.snapshot(data_dir, json.loads(watched_json), selected)),
+                      allow_nan=False)
+
+
 def shadow_state(data_dir):
     sw, path = _shadow(data_dir)
     return json.dumps(dict(ok=True, **sw.report(path)), allow_nan=False)
@@ -339,7 +346,7 @@ def state(data_dir):
         # shortcut: tylko 300 najnowszych, stronicowanie gdy historia urośnie
         "configured": bool(app.SETUP.read_env(app.ENV_FILE)),
         "wallet_name": app.config_get("DEMO_WALLET_NAME", "Demo"),
-        "trades": [{k: t[k] for k in ("trade_id", "ts", "name", "reason", "pnl_usd", "pnl_pct")}
+        "trades": [{k: t[k] for k in ("trade_id", "ts", "name", "reason", "pnl_usd", "pnl_pct", "arm")}
                    for t in paper["trades"][:300]],
         "trade_usd": s["trade_usd"],
         "start_usd": paper["start_usd"],
