@@ -21,6 +21,15 @@ class LogEntryTest {
         assertFalse(rows.first().matches(0,today,"rpc",""))
     }
 
+    @Test fun scannerFilterIncludesGenericBotScansAndPreservesSpecificTags() {
+        val line = "2026-12-16 13:59:10,014 INFO [bot] Skan GeckoTerminal: pobrano 20 pul"
+        val scan = parseLogs(listOf(line)).single()
+        assertTrue(scan.matches(0,today,"scanner",""))
+        assertEquals(line,scan.raw)
+        assertEquals("rpc",parseLogs(listOf(line.replace("[bot]", "[rpc]"))).single().module)
+        assertEquals("bot",parseLogs(listOf(line.substringBefore("Skan") + "RAPORT")).single().module)
+    }
+
     @Test fun filtersOlderEntriesByLocalDate() {
         val row = parseLogs(listOf("2026-12-15 01:02:03 INFO Skan GeckoTerminal")).single()
         assertTrue(row.matches(1,today,"scanner",""))

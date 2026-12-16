@@ -23,8 +23,8 @@ private val header = Regex(
         """(INFO|WARN(?:ING)?|ERROR|CRITICAL|DEBUG)\s+(?:\[(scanner|executor|ml|rpc|risk|rugcheck|bot)]\s*)?(.*)$"""
 )
 
-// Older beta logs didn't store logger names. Only infer recognizable prefixes.
-private fun legacyModule(text: String): String {
+// Older logs omit the module and shared bot functions use a generic tag.
+private fun inferModule(text: String): String {
     val prefix = text.trimStart(' ', '[').lowercase()
     return when {
         prefix.startsWith("skan") || prefix.startsWith("scan") -> "scanner"
@@ -59,7 +59,7 @@ internal fun parseLogs(lines: List<String>): List<LogEntry> = buildList {
         }
         val day = match?.get(1)?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val time = match?.get(2).orEmpty().ifEmpty { "—" }
-        val module = match?.get(4).orEmpty().ifEmpty { legacyModule(body) }
+        val module = match?.get(4)?.takeUnless { it.isEmpty() || it == "bot" } ?: inferModule(body)
         add(LogEntry(day,time,level,module,message,lines.subList(start,i).joinToString("\n")))
     }
 }.asReversed()
