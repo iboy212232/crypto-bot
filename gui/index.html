@@ -785,16 +785,21 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
     <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
     <div class="pad" id="copy_status_card">
-      <div id="copy_status_line">Status: — | Tryb: PAPER | Live: LIVE_DISABLED</div>
-      <div id="copy_metrics_line">Metryki: brak danych</div>
+      <div class="cards" id="copy_stat_cards" hidden></div>
+      <div id="copy_status_line" class="hint" role="status"></div>
       <button type="button" data-copy-action="pause_module">Wstrzymaj moduł</button>
       <button type="button" data-copy-action="resume_module">Wznów moduł</button>
       <button type="button" data-copy-action="emergency_stop">Stop awaryjny</button>
       <button type="button" data-copy-action="kill_live">Kill switch Live</button>
       <span class="hint">Live nie może być włączony z GUI.</span>
     </div>
+    <div class="pad" id="copy_stats" hidden>
+      <details open><summary style="cursor:pointer">Dlaczego bot kopiuje albo nie</summary>
+        <div id="copy_reason_rows" style="display:grid;gap:12px;margin-top:12px"></div>
+      </details>
+    </div>
     <div class="sc"><table id="copy_signals_table">
-      <thead><tr><th>Czas</th><th>Portfel</th><th>Token</th><th>Akcja</th><th>Decyzja</th><th>Powód</th></tr></thead>
+      <thead><tr><th>Czas</th><th>Akcja</th><th>Portfel</th><th>Token</th></tr></thead>
       <tbody id="copy_signals_rows"></tbody>
     </table></div>
     <div id="copy_consensus" class="hint"></div>
@@ -1704,34 +1709,62 @@ function render(s) {
   if ($('copy_signals_rows')) {
     $('copy_signals_rows').innerHTML = copyRows.length ? copyRows.map(sig => `<tr>
       <td>${esc(sig.ts ? new Date(sig.ts * 1000).toLocaleTimeString() : '—')}</td>
-      <td class="mono">${esc((sig.address || '').slice(0, 8))}</td>
-      <td class="mono">${esc(sig.token || '—')}</td>
-      <td>${esc(sig.action || '—')}</td>
-      <td>${esc(sig.decision || 'advisory')}</td>
-      <td>${esc(sig.reason || sig.copy_result || '—')}</td>
-    </tr>`).join('') : empty(6, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
+      <td>${copyAction(sig.action)}</td>
+      <td class="mono">${copyLink('https://solscan.io/account/', sig.address)}</td>
+      <td class="mono">${copyLink('https://dexscreener.com/solana/', sig.token)}</td>
+    </tr>`).join('') : empty(4, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
   }
   if ($('copy_consensus')) {
     const c = copy.consensus || [];
-    $('copy_consensus').textContent = c.length
-      ? 'Konsensus: ' + c.map(x => `${x.token} (${x.count} portfeli)`).join(', ')
+    $('copy_consensus').innerHTML = c.length
+      ? 'Kilka portfeli w tym samym tokenie (5 min): ' + c.map(x =>
+        `${copyLink('https://dexscreener.com/solana/', x.token)} (${esc(x.count)})`).join(', ')
       : 'Brak konsensusu';
   }
   if ($('copy_status_line')) {
     const st = copy.module_status || {};
-    $('copy_status_line').textContent =
-      `Status: ${esc(st.status || 'DEGRADED')} | Tryb: ${esc(copy.mode || 'PAPER')} `
-      + `| Live: ${esc(copy.live_status || 'LIVE_DISABLED')}`
-      + (copy.last_event_lag_sec == null ? '' : ` | opóźnienie: ${Number(copy.last_event_lag_sec).toFixed(1)}s`);
+    // brak copy_trading = jeszcze nie pobrane; to nie jest DEGRADED z backendu
+    $('copy_status_line').textContent = !s.copy_trading ? 'Status: ładowanie…'
+      : !st.status ? 'Status: brak danych z backendu' : '';
   }
-  if ($('copy_metrics_line')) {
-    const m = copy.metrics || {};
-    $('copy_metrics_line').textContent = 'Zdarzenia: '
-      + (m.observed_events == null ? '—' : m.observed_events)
-      + ' | Decyzje: ' + Object.values(m.decisions || {}).reduce((a, b) => a + b, 0)
-      + ' | PnL PAPER: ' + ((copy.paper_positions || {}).summary
-        && copy.paper_positions.summary.realized_net_pnl_sol != null
-        ? Number(copy.paper_positions.summary.realized_net_pnl_sol).toFixed(6) : '—');
+  if ($('copy_stats')) {
+    $('copy_stat_cards').hidden = !copy.metrics;
+    const m = copy.metrics, sum = copy.summary || {}, p = (copy.paper_positions || {}).summary || {};
+    $('copy_stats').hidden = !m;
+    if (m) {
+      const d = m.decisions || {}, num = v => v == null ? '—' : Number(v).toLocaleString('pl-PL');
+      const total = Object.values(d).reduce((a, b) => a + b, 0);
+      const pnl = p.realized_net_pnl_sol;
+      const st = copy.module_status || {}, lag = copy.last_event_lag_sec;
+      const info = [`Tryb ${copy.mode || 'PAPER'}`, `Live: ${copy.live_status || 'LIVE_DISABLED'}`,
+        ...(lag == null ? [] : [`opóźnienie ${Number(lag).toFixed(1)} s`])].join(' · ');
+      $('copy_stat_cards').innerHTML = `<div class="card hero${st.status === 'ACTIVE' ? '' : ' broke'}">
+        <div class="k">Status modułu</div><div class="v ${st.status === 'ACTIVE' ? 'pos' : 'neg'}">${esc(st.status || '—')}</div>
+        <div class="s">${esc(info)}</div></div>` + [
+        ['Wynik PAPER · SOL', pnl == null ? '—' : (pnl > 0 ? '+' : '') + Number(pnl).toFixed(4), pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : ''],
+        ['Otwarte pozycje', num(p.open_positions)],
+        ['Skopiowane kupna', num(d.COPY_BUY || 0)],
+        ['Skopiowane sprzedaże', num((d.COPY_SELL || 0) + (d.COPY_PARTIAL_SELL || 0))],
+        ['Decyzje', num(total)],
+        ['Sygnały', num(sum.total_signals)],
+        ['Zdarzenia', num(m.observed_events)],
+        ['Obserwowane portfele', num(sum.watchlist_enabled)],
+      ].map(([k, v, c]) => `<div class="card"><div class="k">${k}</div><div class="v ${c || ''}">${esc(v)}</div></div>`).join('');
+      const reasons = Object.entries(m.decision_reasons || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+      $('copy_reason_rows').innerHTML = reasons.length ? reasons.map(([raw, n]) => {
+        let codes = [raw];
+        try { codes = [...new Set(JSON.parse(raw))]; } catch (e) {}
+        const known = COPY_REASONS.find(([code]) => codes.includes(code));
+        const label = !codes.length ? 'Skopiowano' : known ? known[1] : codes.join(', ');
+        const pct = total ? 100 * n / total : 0;
+        return `<div title="${esc(codes.join(', '))}">
+          <div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(label)}</span>
+            <span class="dim" style="white-space:nowrap">${num(n)} · ${pct.toFixed(1)}%</span></div>
+          <div style="height:6px;margin-top:5px;border-radius:3px;background:var(--line);overflow:hidden">
+            <div style="height:100%;width:${pct.toFixed(1)}%;background:var(--${codes.length ? 'accent' : 'pos'})"></div></div>
+        </div>`;
+      }).join('') : '<span class="dim">brak decyzji</span>';
+    }
   }
   document.querySelectorAll('[data-copy-action]').forEach(button => {
     button.onclick = () => copyControl(button.dataset.copyAction);
@@ -1870,6 +1903,28 @@ async function deposit() {
   }
   setTimeout(() => { $('msg').textContent = ''; }, 5000);
   refresh();
+}
+
+// kolejność = priorytet: pierwszy kod znaleziony w decyzji daje opis
+const COPY_REASONS = [
+  ['STALE_EVENT', 'Za późno, transakcja portfela już nieaktualna'],
+  ['NO_COPY_POSITION', 'Portfel sprzedał token, którego bot nie kupił'],
+  ['UNSUPPORTED_EVENT', 'To nie kupno ani sprzedaż (np. transfer)'],
+  ['MIN_SOL_RESERVE', 'Za mało SOL ponad rezerwę'],
+  ['MAX_OPEN_COPY_POSITIONS', 'Limit otwartych pozycji'],
+  ['MAX_TOTAL_COPY_EXPOSURE', 'Limit łącznej kwoty w pozycjach'],
+  ['PRICE_IMPACT_TOO_HIGH', 'Za duży wpływ na cenę (mała płynność)'],
+  ['HTTP_400', 'Brak wyceny (dostawca odrzucił zapytanie)'],
+  ['NO_QUOTE', 'Brak wyceny'],
+];
+function copyLink(base, addr) {
+  if (!addr) return '—';
+  const a = String(addr), short = a.length > 12 ? a.slice(0, 4) + '…' + a.slice(-4) : a;
+  return `<a href="${base}${encodeURIComponent(a)}" target="_blank" rel="noopener" title="${esc(a)}" style="color:inherit">${esc(short)}</a>`;
+}
+function copyAction(a) {
+  const k = {buy: ['kupno', 'pos'], sell: ['sprzedaż', 'neg'], transfer: ['transfer', 'dim']}[a];
+  return k ? `<span class="${k[1]}">${k[0]}</span>` : esc(a || '—');
 }
 
 async function copyControl(action) {
