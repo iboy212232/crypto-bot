@@ -52,6 +52,32 @@ class ConfigureTests(unittest.TestCase):
         self.assertTrue(log.read_bytes().endswith(b"END\n"))
 
 
+    def test_running_log_bounds_and_redaction(self):
+        path = Path(self.dir, "bot.log")
+        os.environ["AI_ADVISOR_KEY"] = "private-value"
+        log = android_entry.BotLog(path)
+        self.addCleanup(log.stream.close)
+        with mock.patch.object(android_entry, "LOG_MAX_BYTES", 512):
+            for i in range(100):
+                log.write(f"line {i} private-value https://example.org/xyz?token=abc\n")
+        text = path.read_text()
+        self.assertLessEqual(path.stat().st_size, 512)
+        self.assertIn("line 99", text)
+        self.assertNotIn("private-value", text)
+        self.assertNotIn("xyz", text)
+
+    def test_old_log_share_skips_partial_lines_and_masks_keys(self):
+        import android_api
+
+        self.write_env("JUPITER_API_KEY=old-key\n")
+        path = Path(self.dir, "bot.log")
+        path.write_text("a" * 70000 + "partial\nold-key\nAuthorization: Bearer abc\nOK\n")
+        tail = android_api.log_tail(self.dir)
+        self.assertIn("OK", tail)
+        for value in ("partial", "old-key", "abc"):
+            self.assertNotIn(value, tail)
+
+
 class NoSoldersTests(unittest.TestCase):
     def test_paper_mode_executor_imports_without_solders(self):
         code = ("import sys; sys.modules['solders'] = None\n"

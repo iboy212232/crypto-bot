@@ -13,7 +13,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaquo.python.Python
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -134,7 +133,7 @@ private fun Filters(form: Form) {
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.form(content: @Composable ColumnScope.() -> Unit) =
-    item { Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content) }
+    item { Column(verticalArrangement = Arrangement.spacedBy(10.compactDp), content = content) }
 
 @Composable
 internal fun ConfigScreen(activity: MainActivity, back: () -> Unit) {
@@ -213,8 +212,13 @@ internal fun SetupWizard(activity: MainActivity, done: () -> Unit) {
     if (f == null) return
     Screen {
         form {
-            Note("Krok $step z 4")
-            Text(listOf("Połączenie", "Portfel demo", "Filtry", "Praca w tle")[step - 1], fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Note("KROK $step Z 4", Accent)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(4) { index ->
+                    HorizontalDivider(Modifier.weight(1f), thickness = 3.dp, color = if (index < step) Accent else Line)
+                }
+            }
+            Text(listOf("Połączenie", "Portfel demo", "Filtry", "Praca w tle")[step - 1], fontSize = 24.compactSp, fontWeight = FontWeight.Bold)
             when (step) {
                 1 -> {
                     Note("Tryb: papier. Udawane pieniądze, prawdziwe wyceny z Jupitera. Handel na żywo jest niedostępny w wersji testowej.")
@@ -237,7 +241,7 @@ internal fun SetupWizard(activity: MainActivity, done: () -> Unit) {
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
                 if (step > 1) OutlinedButton(onClick = { step-- }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("Wstecz") }
                 if (step < 4) Button(onClick = { step++ }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("Dalej") }
             }

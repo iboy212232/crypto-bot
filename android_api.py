@@ -14,6 +14,7 @@ def _app(data_dir):
     return app
 
 
+
 def _shadow(data_dir):
     android_entry.configure(data_dir, trim=False)
     import shadow_wallet as sw
@@ -45,6 +46,22 @@ def replay(data_dir, options_json):
         return json.dumps(dict(ok=True, **result), allow_nan=False)
     except ValueError as exc:
         return json.dumps(dict(ok=False, message=str(exc)))
+
+def log_tail(data_dir):
+    """Pomiń urwaną linię, która może zaczynać się w środku poufnego adresu."""
+    if os.environ.get("ENV_FILE") != os.path.join(data_dir, ".env"):
+        android_entry.configure(data_dir, trim=False)
+    try:
+        with open(os.path.join(data_dir, "bot.log"), "rb") as stream:
+            start = max(0, stream.seek(0, os.SEEK_END) - 65536)
+            stream.seek(start)
+            tail = stream.read(65536)
+            if start:
+                tail = tail.partition(b"\n")[2]
+    except OSError:
+        return ""
+    return android_entry.redact(tail.decode("utf-8", errors="replace"))
+
 
 
 def _closes(candles):
@@ -125,6 +142,8 @@ def save(data_dir, changes):
     """Zapis przez kreator panelu (ta sama walidacja). ``changes``: JSON tylko ze zmienionymi polami."""
     app = _app(data_dir)
     changes = json.loads(changes)
+    if any(isinstance(value, str) and any(c in value for c in "\r\n\0") for value in changes.values()):
+        return json.dumps({"ok": False, "message": "Ustawienie musi mieścić się w jednym wierszu."})
     data = json.loads(config(data_dir))
     data.update(changes)
     for field in ("trade_usd", "demo_start", "max_position", "min_age", "min_liq", "scan_sec", "risk_mult"):
@@ -152,7 +171,7 @@ def check_rpc(data_dir, url):
     started = time.monotonic()
     ok, why = app.SETUP.valid_rpc(url)
     ms = round((time.monotonic() - started) * 1000)
-    return json.dumps({"ok": ok, "message": f"Połączono, odpowiedź w {ms} ms" if ok else why})
+    return json.dumps({"ok": ok, "message": f"Połączono, odpowiedź w {ms} ms" if ok else android_entry.redact(why.replace(url, "[ukryto]"))})
 
 
 def portfolio(data_dir):

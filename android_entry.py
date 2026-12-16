@@ -5,7 +5,9 @@ configure() musi zadziałać PRZED importem dex_bot: moduły czytają env przy i
 import importlib
 import logging
 import os
+import re
 import sys
+import threading
 
 LOG_MAX_BYTES = 2 * 1024 * 1024
 
@@ -33,15 +35,52 @@ FORCED = {"LIVE_MODE": "quote", "LIVE_CONFIRM": "", "CRYPTOBOT_ANDROID": "1",
           "DATABASE_URL": "", "MARKET_DATA_DATABASE_URL": ""}
 
 
+_SENSITIVE = re.compile(
+    r"https?://[^\s]+|(?:bearer\s+|(?:api[_-]?key|access_token|[?&]token|password|secret|authorization)[\"']?\s*[:=]\s*).+",
+    re.IGNORECASE,
+)
+
+
+def redact(text):
+    for name in ("JUPITER_API_KEY", "DEXSCREENER_API_KEY", "RUGCHECK_API_KEY",
+                 "X_BEARER_TOKEN", "AI_ADVISOR_KEY", "SOLANA_RPC"):
+        value = os.getenv(name)
+        if value:
+            text = text.replace(value, "[ukryto]")
+    return _SENSITIVE.sub("[ukryto]", text)
+
+
+class BotLog:
+    """Jeden strumień dla logging i print. faulthandler potrzebuje stałego deskryptora."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stream = open(path, "a", encoding="utf-8", buffering=1)
+        self.lock = threading.Lock()
+
+    def fileno(self):
+        return self.stream.fileno()
+
+    def flush(self):
+        self.stream.flush()
+
+    def write(self, text):
+        with self.lock:
+            self.stream.write(redact(text))
+            if self.stream.tell() > LOG_MAX_BYTES:
+                self.flush()
+                _trim_log(self.path)
+        return len(text)
+
+
 def _trim_log(path):
-    # shortcut: przycinanie tylko przy starcie bota; rotacja w trakcie pracy przy limicie danych (etap 3)
     if not os.path.exists(path) or os.path.getsize(path) <= LOG_MAX_BYTES:
         return
     with open(path, "rb") as fh:
         fh.seek(-LOG_MAX_BYTES // 2, os.SEEK_END)
         tail = fh.read()
     with open(path, "wb") as fh:
-        fh.write(tail)
+        fh.write(tail if b"\n" not in tail[:-1] else tail.partition(b"\n")[2])
 
 
 def configure(data_dir, trim=True):
@@ -87,7 +126,7 @@ def run_bot(data_dir, service=None):
     log_path = configure(data_dir)
     os.chdir(data_dir)   # ścieżki względne (domyślne w modułach) lądują w danych apki
     # Strumienie Chaquopy nie mają fileno(), a faulthandler w pętli bota go wymaga.
-    sys.stdout = sys.stderr = open(log_path, "a", buffering=1, encoding="utf-8")
+    sys.stdout = sys.stderr = BotLog(log_path)
     # ekran mógł zaimportować dex_bot wcześniej (ten sam proces): przepnij logi na plik
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
     try:

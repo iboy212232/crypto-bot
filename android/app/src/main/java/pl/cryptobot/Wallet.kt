@@ -1,18 +1,16 @@
 package pl.cryptobot
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
@@ -21,13 +19,6 @@ import org.json.JSONObject
 
 private fun day(ts: Double) = SimpleDateFormat("d.MM HH:mm", PL).format(Date((ts * 1000).toLong()))
 private fun usd(v: Double) = "%.2f $".format(PL, v)
-
-@Composable
-internal fun SectionTabs(selected: Int, select: (Int) -> Unit) {
-    Box(Modifier.padding(horizontal = 16.dp).horizontalScroll(rememberScrollState())) {
-        Chips(listOf("Portfel", "Historia", "Podgląd", "Shadow"), selected, select)
-    }
-}
 
 /** Wartość, zmiana w wybranym okresie i wykres z punktów [ts, usd]. */
 @Composable
@@ -63,26 +54,53 @@ internal fun PortfolioScreen(activity: MainActivity, history: () -> Unit, open: 
                 Panel {
                     Pair2(d.getString("name"), "PAPER", Accent, true)
                     Note("ID: ${d.getString("id")}, portfel symulowany")
-                    d.num("sol")?.let { Text("%.3f SOL".format(PL, it), fontSize = 32.sp, fontWeight = FontWeight.Bold) }
-                    Note("≈ ${usd(d.getDouble("total_usd"))}")
+                    val total = usd(d.getDouble("total_usd"))
+                    val sol = d.num("sol")
+                    Text(
+                        sol?.let { "%.3f SOL".format(PL, it) } ?: total,
+                        fontSize = 31.compactSp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
+                    )
+                    if (sol != null) Note("≈ $total")
                 }
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
                     Button(onClick = { open("deposit") }, modifier = Modifier.weight(1f)) { Text("Dopłać") }
                     OutlinedButton(onClick = history, modifier = Modifier.weight(1f)) { Text("Historia") }
                 }
             }
-            item { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { ValueChart(d.getJSONArray("points")) } }
-            item { Note("Zawartość") }
+            val operations = d.getJSONArray("operations").objects()
+            item {
+                // Portfel zawsze zawiera wpłatę startową.
+                if (operations.size <= 1) {
+                    Panel {
+                        SectionTitle("Historia wartości")
+                        Note("Wykres pojawi się po pierwszych operacjach portfela.")
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
+                        SectionTitle("Historia wartości")
+                        ValueChart(d.getJSONArray("points"))
+                    }
+                }
+            }
+            item {
+                Panel {
+                    val available = d.getDouble("cash_usd")
+                    Pair2("Dostępne środki", usd(available), Ink, bold = true)
+                    Pair2("W pozycjach", usd(d.getDouble("total_usd") - available), Ink)
+                }
+            }
+            item { SectionTitle("Zawartość") }
             items(d.getJSONArray("holdings").objects()) { h ->
                 Panel(if (h.has("open")) ({ open(h.getString("open")) }) else null) {
                     Pair2(h.getString("name"), usd(h.getDouble("usd")))
                     h.num("qty")?.let { Note("%.4g szt.".format(PL, it)) }
                 }
             }
-            item { Note("Ostatnie operacje") }
-            items(d.getJSONArray("operations").objects()) { o ->
+            item { SectionTitle("Ostatnie operacje") }
+            if (operations.isEmpty()) item { Panel { Note("Brak operacji portfela.") } }
+            items(operations) { o ->
                 Panel(if (o.has("open")) ({ open(o.getString("open")) }) else null) {
                     val amount = o.getDouble("usd")
                     Pair2(o.getString("title"), money(amount), if (amount < 0) Ink else Plus)
@@ -105,7 +123,7 @@ internal fun DepositScreen(activity: MainActivity, back: () -> Unit) {
     BackHeader("Dopłata", back)
     Screen {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                 cash?.let { Panel { Pair2("Wolne środki", usd(it), bold = true) } }
                 OutlinedTextField(amount, { amount = it }, label = { Text("Kwota dopłaty (USD)") }, singleLine = true,
                     supportingText = { Text("To udawane pieniądze w trybie papierowym.") },
@@ -140,14 +158,20 @@ internal fun WatchListScreen(activity: MainActivity, state: JSONObject?, portfol
                 Note("domyślny")
             }
         }
-        items(data?.optJSONArray("wallets").objects()) { w ->
+        val wallets = data?.optJSONArray("wallets").objects()
+        when {
+            data == null -> item { Panel { Note("Wczytywanie zapisanych adresów…") } }
+            data?.has("error") == true -> item { Panel { Note(data?.optString("error").orEmpty(), Minus) } }
+            wallets.isEmpty() -> item { Panel { Note("Nie ma jeszcze obserwowanych adresów.") } }
+        }
+        items(wallets) { w ->
             Panel({ open(w.getString("address")) }) {
                 Pair2(w.getString("name"), w.num("usd")?.let { "${usd(it)} ›" } ?: "›", bold = true)
                 Note(w.getString("address").let { "${it.take(4)}…${it.takeLast(4)}" })
             }
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                 Note("Dodaj prawdziwy portfel do podglądu")
                 Note("Wystarczy adres publiczny. Apka tylko czyta saldo, nie może nic wysłać. Nie wpisuj klucza ani frazy seed.")
                 OutlinedTextField(address, { address = it }, label = { Text("Adres publiczny") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -183,11 +207,11 @@ internal fun WatchScreen(activity: MainActivity, address: String, back: () -> Un
             item {
                 Panel {
                     Note("${address.take(4)}…${address.takeLast(4)}")
-                    Text(d.num("total_usd")?.let(::usd) ?: "brak danych", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                    Text(d.num("total_usd")?.let(::usd) ?: "brak danych", fontSize = 32.compactSp, fontWeight = FontWeight.Bold)
                 }
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                     ValueChart(d.getJSONArray("points"))
                     Note("Wykres zbiera się od dnia dodania adresu, przy otwarciu i odświeżeniu.")
                 }
