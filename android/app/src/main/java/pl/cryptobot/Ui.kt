@@ -191,6 +191,8 @@ fun App(activity: MainActivity) {
                                 "notifications" -> Inbox(activity,::leave)
                                 "connections" -> Connections(activity,::leave)
                                 "trading" -> TradingRules(activity,::leave)
+                                "copyStats" -> CopyStats(activity,::leave)
+                                "lessons" -> Lessons(snap.data,::leave)
                                 "runtime" -> RuntimeScreen(activity,snap,::leave)
                                 "mode" -> Readiness(shadow,snap.running,::change) { detail = null }
                                 "risk" -> Screen {
@@ -621,6 +623,8 @@ internal fun SettingsScreen(shadow:JSONObject,snap:Snapshot,open:(String)->Unit)
     } }
     item { Panel {
         Jump(bi("AI i uczenie maszynowe","AI & machine learning"),bi("Model, trening i skuteczność","Model, training and accuracy")) { open("model") }
+        Jump(bi("Pamięć bota","Bot memory"),bi("Wzorce i ostrzeżenia","Patterns and warnings")) { open("lessons") }
+        Jump(bi("Kopiuj","Copy trading"),bi("Lokalne sygnały i statystyki","Local signals and statistics"),"PAPER") { open("copyStats") }
         Jump(bi("Doradca AI","AI advisor")) { open("ai") }
         HorizontalDivider(color=Line)
         Jump(bi("Połączenia","Connections"),"Solana RPC · Jupiter · DexScreener · RugCheck") { open("connections") }

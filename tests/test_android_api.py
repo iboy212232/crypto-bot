@@ -77,6 +77,35 @@ assert bot.LIVE_MODE == 'quote'
         self.assertFalse(call(self.dir, "android_api.watch_add(d, 'x' * 88, 'klucz')")["ok"])
         self.assertEqual(call(self.dir, "android_api.watch_list(d)")["wallets"], [])
 
+    def test_native_switches_and_copy(self):
+        def switch(data):
+            return call(self.dir, f"android_api.save_switches(d, {json.dumps(data)!r})")
+        self.assertFalse(switch({"LIVE_MODE": "live"})["ok"])
+        self.assertFalse(switch({"adaptive": "false"})["ok"])
+        self.assertTrue(switch({"adaptive": False, "use_buy_flow": False})["ok"])
+        config = call(self.dir, "android_api.config(d)")
+        self.assertFalse(config["use_buy_flow"])
+        self.assertFalse(config["adaptive"])
+        self.assertTrue(config["use_momentum_fast"])
+        stats = call(self.dir, "android_api.copy_stats(d)")
+        self.assertTrue(stats["available"])
+        self.assertIsNone(stats["status"])
+
+    def test_webui_filters_round_trip(self):
+        import android_settings
+        initial = call(self.dir, "android_api.config(d)")
+        self.assertTrue(all(initial["block_" + flag] for flag in android_settings.RUG_FLAGS))
+        self.assertFalse(call(self.dir, save({"block_top10": "false"}))["ok"])
+        self.assertTrue(call(self.dir, save({"block_top10": False, "adaptive": False}))["ok"])
+        current = call(self.dir, "android_api.config(d)")
+        self.assertFalse(current["adaptive"])
+        self.assertFalse(current["block_top10"])
+        self.assertTrue(current["block_lp_unlocked"])
+        self.assertTrue(call(self.dir, save({"block_top10": True}))["ok"])
+        restored = call(self.dir, "android_api.config(d)")
+        self.assertTrue(restored["block_top10"])
+        self.assertFalse(restored["adaptive"])
+
     def test_setup_saves_and_never_returns_secrets(self):
         self.assertFalse(call(self.dir, "android_api.config(d)")["configured"])
         r = call(self.dir, save({"trade_usd": "12,5", "jupiter": "tajny-klucz"}))

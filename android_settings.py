@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 
 ARMS = ("momentum_fast", "momentum_slow", "dip_after_pump", "buy_flow")
+RUG_FLAGS = ("top10", "single_holder", "high_ownership", "lp_unlocked", "low_liquidity",
+             "creator_history", "symbol_mismatch", "missing_metadata")
 LIMITS = {
     "phone_tp": ("PHONE_TP", 0, 500), "phone_sl": ("PHONE_SL", 0, 99),
     "phone_trail": ("PHONE_TRAIL", 0, 99), "phone_minutes": ("PHONE_MINUTES", 0, 1440),
@@ -15,11 +17,22 @@ def config(app):
     fields = {k: app.config_get(env, str(default)) for k, (env, default, _) in LIMITS.items()}
     off = app.config_get("PAPER_DISABLED_ARMS", "").split(",")
     fields.update({"use_" + arm: arm not in off for arm in ARMS})
+    fields["adaptive"] = app.config_get("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+    ignored = {key.strip() for key in app.config_get("RUGCHECK_IGNORE", "").split(",")}
+    fields.update({"block_" + key: key not in ignored for key in RUG_FLAGS})
     return fields
 
 
 def validated(data, changes):
     updates = {}
+    if "adaptive" in changes:
+        if type(data["adaptive"]) is not bool:
+            raise ValueError("Nieprawidłowy tryb adaptacyjny")
+        updates["PAPER_ADAPTIVE_MODE"] = str(data["adaptive"]).lower()
+    if any("block_" + key in changes for key in RUG_FLAGS):
+        if not all(type(data.get("block_" + key)) is bool for key in RUG_FLAGS):
+            raise ValueError("Nieprawidłowy filtr RugCheck")
+        updates["RUGCHECK_IGNORE"] = ",".join(key for key in RUG_FLAGS if not data["block_" + key])
     for key, (env, default, maximum) in LIMITS.items():
         if key not in changes:
             continue

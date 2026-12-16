@@ -76,7 +76,7 @@ class SettingsPageMarkupTests(unittest.TestCase):
         html = (ROOT / "gui" / "index.html").read_text(encoding="utf-8")
         block = html[html.index("const ST_FIELDS = {"):html.index("const ST_EVENTS")]
         for key in sa.SCHEMA:
-            if key != "NTFY_MUTE":
+            if key not in ("NTFY_MUTE", "PAPER_ADAPTIVE_MODE", "PAPER_DISABLED_ARMS"):   # mają własne przełączniki
                 self.assertIn(f"  {key}: {{", block, key)
 
 

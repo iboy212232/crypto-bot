@@ -201,6 +201,50 @@ def save(data_dir, changes):
     return json.dumps({"ok": ok, "message": message})
 
 
+def save_switches(data_dir, changes):
+    app = _app(data_dir)
+    changes = json.loads(changes)
+    allowed = {"adaptive", *("use_" + arm for arm in android_settings.ARMS)}
+    if not isinstance(changes, dict) or not changes or not changes.keys() <= allowed:
+        return json.dumps({"ok": False, "message": "Nieznany przełącznik"})
+    fields = android_settings.config(app)
+    fields.update(changes)
+    try:
+        updates = android_settings.validated(fields, changes)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "message": str(exc)})
+    with open(app.ENV_FILE, "a"):
+        pass
+    app.SETUP.write_env(updates)
+    os.environ.update(updates)
+    android_entry.settings_changed()
+    return json.dumps({"ok": True})
+
+
+def copy_stats(data_dir):
+    payload = _app(data_dir)._copy_trading_payload()
+    summary = (payload.get("paper_positions") or {}).get("summary") or {}
+    metrics = payload.get("metrics") or {}
+    reasons = metrics.get("decision_reasons") or {}
+    rows = []
+    for raw, count in sorted(reasons.items(), key=lambda pair: -pair[1])[:8]:
+        try:
+            codes = json.loads(raw)
+            if isinstance(codes, list):
+                raw = ", ".join(dict.fromkeys(map(str, codes))) or "OK"
+        except ValueError:
+            pass
+        rows.append(dict(reason=raw, count=count))
+    module = payload.get("module_status") or {}
+    status = None if module.get("detail") == "NO_EXPLICIT_STATUS" else module.get("status")
+    return json.dumps(dict(available=payload.get("available", False),
+                           status=status,
+                           lag=payload.get("last_event_lag_sec"), paper=summary,
+                           summary=payload.get("summary"), events=metrics.get("observed_events"),
+                           decisions=metrics.get("decisions"), reasons=rows,
+                           signals=payload.get("signals", [])[:20]), allow_nan=False)
+
+
 def services(data_dir):
     app = _app(data_dir)
     checks = android_settings.check_services(_current_rpc(app) or app.SETUP.PUBLIC_RPC)
@@ -376,6 +420,7 @@ def state(data_dir):
     return json.dumps({
         "now": s["now"],
         "state_age": s["state_age"],
+        "memory": s.get("memory", []),
         "today_usd": paper["today_pnl_usd"],
         "today_n": len(today),
         "today_wins": sum(t["pnl_usd"] > 0 for t in today),

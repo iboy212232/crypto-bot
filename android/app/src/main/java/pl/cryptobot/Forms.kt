@@ -74,6 +74,7 @@ internal fun Toggle(label: String, note: String, checked: Boolean, change: (Bool
 /** Zapis; gdy bot działa, restart, bo czyta ustawienia tylko przy starcie. */
 @Composable
 private fun SaveButton(activity: MainActivity, form: Form, label: String, done: () -> Unit) {
+    val hot = form.changes.isNotEmpty() && form.changes.keys.all { it == "adaptive" || it.startsWith("use_") }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -84,16 +85,16 @@ private fun SaveButton(activity: MainActivity, form: Form, label: String, done: 
         onClick = {
             busy = true
             scope.launch {
-                val result = python(activity, "save", JSONObject(form.changes.toMap()).toString())
+                val result = python(activity, if (hot) "save_switches" else "save", JSONObject(form.changes.toMap()).toString())
                 busy = false
                 if (!result.optBoolean("ok")) error = result.optString("message")
                 else {
                     done()
-                    if (BotService.running) activity.restartBot()
+                    if (!hot && BotService.running) activity.restartBot()
                 }
             }
         },
-    ) { Text(label) }
+    ) { Text(if (hot) bi("Zastosuj bez restartu","Apply without restart") else label) }
 }
 
 private fun restartLabel(label: String) = if (BotService.running) "$label i zrestartuj bota" else label
@@ -168,12 +169,26 @@ internal fun TradingRules(activity:MainActivity, back:()->Unit) {
                 }
             }
         } }
-        item { Panel {
-            SectionTitle(bi("Strategie","Strategies"))
-            for (name in listOf("momentum_fast","momentum_slow","dip_after_pump","buy_flow")) {
-                val key="use_"+name
-                Toggle(name,bi("Nowe wejścia","New entries"),f.flag(key)) { f.changes[key]=it }
+        if (section == 2) item { Panel {
+            SectionTitle(bi("Zaawansowane · RugCheck","Advanced · RugCheck"))
+            Note(bi("Włączony filtr blokuje wejście PAPER przy fladze danger. Wyłączenie pomija tylko ten sygnał.",
+                "Enabled filters block PAPER entries on danger flags. Turning one off ignores only that signal."))
+            for ((key, title, detail) in listOf(
+                Triple("top10",bi("10 największych portfeli","Top 10 wallets"),bi("Ponad 70% podaży","Over 70% of supply")),
+                Triple("single_holder",bi("Jeden portfel","Single holder"),bi("Około 40% podaży lub więcej","About 40% of supply or more")),
+                Triple("high_ownership",bi("Koncentracja podaży","Concentration"),bi("Największe portfele mają ponad 80%","Largest holders own over 80%")),
+                Triple("lp_unlocked",bi("Odblokowana płynność","Unlocked liquidity"),bi("Ryzyko wycofania płynności","Liquidity can be withdrawn")),
+                Triple("low_liquidity",bi("Niska płynność","Low liquidity"),bi("Niezależnie od minimum USD","Separate from the USD minimum")),
+                Triple("creator_history",bi("Historia twórcy","Creator history"),bi("Wcześniejszy rug pull","Previous rug pull")),
+                Triple("symbol_mismatch",bi("Niezgodny symbol","Symbol mismatch"),bi("Rozbieżność symbolu tokena","Conflicting token symbols")),
+                Triple("missing_metadata",bi("Brak metadanych","Missing metadata"),bi("Brak opisu tokena","Token metadata unavailable"))
+            )) {
+                val field = "block_" + key
+                Toggle(title,detail,f.flag(field)) { f.changes[field]=it }
             }
+        } }
+        item { Panel {
+            StrategyFields(f)
         } }
         item { SaveButton(activity,f,restartLabel(bi("Zapisz","Save")),back) }
     }
@@ -337,6 +352,36 @@ internal fun SetupWizard(activity: MainActivity, shadow: JSONObject, change: (JS
                 if (step < 4) Button(onClick = { step++ }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text(bi("Dalej","Next")) }
             }
             if (step == 4) SaveButton(activity, f, bi("Zapisz i zakończ","Save and finish"), done)
+        }
+    }
+}
+
+@Composable
+private fun StrategyFields(f: Form) {
+    SectionTitle(bi("Strategie","Strategies"))
+    Toggle(bi("Tryb adaptacyjny","Adaptive mode"),bi("Automatyczny dobór strategii PAPER","Automatic PAPER strategy selection"),f.flag("adaptive")) {
+        f.changes["adaptive"]=it
+    }
+    for (name in listOf("momentum_fast","momentum_slow","dip_after_pump","buy_flow")) {
+        val key="use_"+name
+        Toggle(name,bi("Nowe wejścia","New entries"),f.flag(key)) { f.changes[key]=it }
+    }
+}
+
+@Composable
+internal fun StrategySwitches(activity: MainActivity) {
+    var revision by remember { mutableIntStateOf(0) }
+    key(revision) {
+        val form = loadForm(activity)
+        if (form != null) Panel {
+            if (!form.saved.has("adaptive")) {
+                Note(bi("Nie udało się odczytać strategii","Could not load strategies"), Warning)
+            } else {
+                StrategyFields(form)
+                Note(bi("Zmiany dotyczą nowych wejść PAPER. Bot odczytuje je co 5 s.",
+                    "Changes affect new PAPER entries. The bot checks every 5 s."))
+                if (form.changes.isNotEmpty()) SaveButton(activity, form, bi("Zastosuj","Apply")) { revision++ }
+            }
         }
     }
 }

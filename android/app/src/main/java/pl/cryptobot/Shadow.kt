@@ -164,6 +164,7 @@ internal fun Strategies(activity:MainActivity,state: JSONObject) {
     Screen {
         if (selected == null) {
             item { Note(bi("SHADOW · 0,1 SOL na strategię · ranking wg zrealizowanego wyniku netto","SHADOW · 0.1 SOL per strategy · ranked by realized net PnL")) }
+            item { StrategySwitches(activity) }
             if (wallets.isEmpty()) item { Note(state.problem()) }
             item { Panel { SectionTitle(bi("Kapitał według strategii","Equity by strategy"));Curves(wallets) } }
             items(wallets) { w -> Panel({ arm = w.label("arm") }) {

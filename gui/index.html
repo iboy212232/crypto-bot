@@ -308,7 +308,12 @@ input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 
 .board+.board{margin-top:12px}
 section>.hint,section>.pad>.hint:last-child{padding:8px 16px;margin:0}
 td.empty{padding:14px 12px}
-#strategy_intelligence{padding:12px 16px;margin:0}
+#si_body{padding:4px 16px 14px}
+#si_body .si-now{margin:6px 0 4px;font-size:14px}
+#si_body .si-mode{display:flex;gap:6px;margin:12px 0 8px}
+#si_body .si-mode button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-2px}
+#si_body .si-tbl{overflow-x:auto}
+#si_body td.n,#si_body th.n{text-align:right}
 @media (prefers-reduced-motion:reduce){*{transition:none !important}}
 #view-shadow section{margin-bottom:14px}
 #view-shadow .hint{font-size:13px;line-height:1.55;margin:6px 0}
@@ -320,10 +325,119 @@ td.empty{padding:14px 12px}
 #forward_pause{color:#fca5a5;border-color:#a84545}
 #forward_actions [aria-pressed=true]{background:var(--active);border-color:var(--accent)}
 #forward_settings summary{cursor:pointer;padding:12px 0;font-weight:600}
+
+/* ---- design v2: makiety CryptoBot v2 (menu boczne, paleta, karty) ---- */
+:root{--bg:#0B0E14;--panel:#141923;--card:#141923;--elev:#1C2230;--line:#252C3B;--txt:#F3F5FA;--dim:#8B95A7;
+      --pos:#2ED6A1;--neg:#FF647C;--warn:#FFB547;--accent:#8B7CFF;--active:rgba(139,124,255,.15);--active-txt:#F3F5FA;
+      --sidebar:#0E121A;--topbar:#0B0E14;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace}
+body{background:var(--bg);font-family:"Inter","Segoe UI",system-ui,sans-serif;grid-template-columns:220px minmax(0,1fr)}
+.sidebar{background:var(--sidebar);backdrop-filter:none;border-right:1px solid var(--line);align-items:stretch;padding:18px 12px;gap:4px}
+.sidebar .brand{display:flex;align-items:center;gap:10px;padding:0 10px 18px;font-size:18px;font-weight:700}
+.sidebar .brand svg{width:30px;height:30px;stroke:none}
+.sidebar button{width:auto;height:42px;justify-content:flex-start;gap:12px;padding:0 12px;border-radius:12px;font-size:14px;font-weight:500}
+.sidebar button svg{width:20px;height:20px;flex:none}
+.sidebar .nav-label{display:block}
+.sidebar button:hover{background:var(--panel)}
+.sidebar button.active{background:var(--active);color:var(--txt);font-weight:600;box-shadow:none}
+.sidebar button.active svg{color:var(--accent)}
+header{background:var(--bg);backdrop-filter:none;border-bottom:0;padding:10px 24px;min-height:64px}
+h1{font-size:20px;font-weight:700;letter-spacing:0}
+main{padding:0 24px 24px}
+.badge{background:var(--active);border-color:var(--accent);letter-spacing:.04em}
+section,.card,.card.hero{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:none;backdrop-filter:none}
+.card:hover{border-color:var(--line);transform:none}
+.card.hero{border-color:var(--accent);background:linear-gradient(140deg,rgba(139,124,255,.14),transparent),var(--card)}
+.card.hero.broke{border-color:var(--warn);background:linear-gradient(140deg,rgba(255,181,71,.12),transparent),var(--card)}
+.cards,.board,.stack,.lc-grid{gap:16px}
+.cards,.board{margin-bottom:16px}
+.card .k,section>h2{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+section>h2{border-bottom:0;padding:16px 18px 8px}
+section>.pad{padding:8px 18px 18px}
+.card .v,td{font-variant-numeric:tabular-nums}
+.card .v,td.num{font-family:var(--mono)}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+td{border-bottom:1px solid var(--line);height:46px}
+tbody tr:hover{background:var(--elev)}
+tr.paper-row.selected,tr.pos-row.selected{background:var(--active)}
+button{background:var(--elev);border:1px solid var(--line);border-radius:12px;min-height:42px;font-weight:600;box-shadow:none}
+button:hover:not(:disabled){background:var(--elev);border-color:var(--accent);box-shadow:none}
+button.primary,button.primary:hover:not(:disabled){background:var(--accent);border-color:var(--accent);color:#0B0E14}
+button.primary:hover:not(:disabled){filter:brightness(1.1)}
+button.danger,#a_apply,#forward_pause,[data-copy-action=emergency_stop],[data-copy-action=kill_live]{color:var(--neg);background:rgba(255,100,124,.1);border-color:rgba(255,100,124,.4)}
+button.sort-btn{min-height:0;background:transparent;border:0;font-weight:600}
+button.sort-btn:hover:not(:disabled){background:transparent}
+input,select,textarea,.field input,.field select,.st-in,.deposit input,#global_search,.field input[type=search]{background:var(--elev);border:1px solid var(--line);border-radius:12px;color:var(--txt)}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(139,124,255,.18)}
+.st-in input,.st-in select{background:transparent;border:0;border-radius:0}
+.st-in input:focus,.st-in select:focus{box-shadow:none}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+.pill{border:1px solid var(--line);border-radius:999px;min-height:36px;background:transparent}
+.pill.active{background:var(--active);color:var(--accent);border-color:var(--accent)}
+.b.g{background:rgba(46,214,161,.14);color:var(--pos)}.b.r{background:rgba(255,100,124,.14);color:var(--neg)}
+.b.y{background:rgba(255,181,71,.14);color:var(--warn)}.b.p{background:var(--active);color:var(--accent)}.b.x{background:var(--elev);color:var(--dim)}
+.modal{background:rgba(5,7,11,.78)}
+.modal .box{width:min(760px,100%);background:var(--card);border-radius:20px;padding:24px}
+.modal .box h2{font-size:20px;font-weight:700;letter-spacing:0;text-transform:none;color:var(--txt)}
+.steps{border-bottom:0;padding-bottom:0}
+.step{flex:1;text-align:center;border-radius:10px;background:var(--elev);font-weight:600;padding:9px 6px}
+.step.active{color:#0B0E14;background:var(--accent);border-color:var(--accent)}
+.details-block,#s_summary{border-color:var(--line);border-radius:12px}
+#s_summary{background:var(--elev)}
+#s_summary .v{color:var(--txt);font-family:var(--mono)}
+.setup-banner{background:rgba(255,181,71,.1);border-color:rgba(255,181,71,.4)}
+#position_chart{background:var(--card);border-color:var(--line);border-radius:12px;height:clamp(240px,62dvh,620px)}
+#forward_cards .card{background:var(--card)}
+#forward_cards svg{background:linear-gradient(transparent,rgba(139,124,255,.06))}
+.st-bar{background:var(--elev);border-color:var(--line)}
+.lg-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
+.lg-bar .pill{min-height:30px;padding:0 12px;font-size:12px}
+.lg-bar .pill.w{color:var(--warn)}.lg-bar .pill.e{color:var(--neg)}
+.lg-bar .pill[aria-pressed=true]{background:var(--active);border-color:currentColor}
+#lg_q{flex:1 1 220px;min-height:42px;padding:0 14px}
+#lg_box{max-height:calc(100dvh - 160px);min-height:320px;overflow:auto;padding:6px 14px}
+#logs{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+#logs th{text-align:left;padding:10px 8px}
+#logs td{padding:8px;height:auto;vertical-align:top}
+#logs td:nth-child(-n+3){white-space:nowrap}
+#logs td:first-child,#logs td:nth-child(3){color:var(--dim)}
+#logs td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px}
+#logs .INFO{color:#6EA8FE}#logs .WARN{color:var(--warn)}#logs .ERROR{color:var(--neg)}#logs .DEBUG{color:var(--dim)}
+.board .span3{grid-column:1/-1}
+.board .span3 .sc.short{max-height:none}
+.sc.tall{max-height:calc(100dvh - 150px)}
+.stack{display:grid}
+.lc-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start}
+#live_checks{margin:0 !important}
+#view-shl #forward_settings .cards{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+#view-shl .field input{width:100%}
+#view-ai .board{grid-template-columns:minmax(0,1fr)}
+@media (min-width:1280px){
+  #view-st .st-wrap{max-width:none;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  #view-st .st-wrap>:is(.st-head,#st_load,#st_form){grid-column:1/-1}
+  /* kolumny zamiast siatki: sekcje mają bardzo różną wysokość */
+  #view-st #st_form:not([hidden]){display:block;max-width:none;columns:2;column-gap:14px}
+  #view-st #st_form>.st-group{break-inside:avoid;margin-bottom:14px}
+  #view-st #st_form>.st-bar{column-span:all}
+  #view-st .st-row{grid-template-columns:1fr}
+  #view-wl.active{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:16px;align-items:start}
+  #view-wl.active>.board{grid-template-columns:minmax(0,1fr)}
+  #view-wl.active>.board>.span2{grid-column:auto}
+}
+@media (max-width:1100px){.lc-grid{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:900px){
+  body{grid-template-columns:minmax(0,1fr)}
+  .sidebar{flex-direction:row;padding:0 6px;gap:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+  .sidebar .brand{display:none}
+  .sidebar button.nav,.sidebar button{flex:1 0 76px;height:56px;flex-direction:column;justify-content:center;gap:3px;padding:4px}
+  .sidebar .nav-label{font-size:10px}
+  header{padding:10px 12px}
+  main{padding:4px 10px 84px}
+}
 </style>
 </head>
 <body>
 <aside class="sidebar" aria-label="Nawigacja">
+  <div class="brand"><svg viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7" fill="#8B7CFF"/><path d="M8 17V10M13 19V7M18 16v-6" stroke="#0B0E14" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg><span>CryptoBot</span></div>
   <button class="nav active" data-view="ov" aria-label="Przegląd" title="Przegląd"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg><span class="nav-label">Przegląd</span></button>
   <button class="nav" data-view="sc" aria-label="Skaner" title="Skaner"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6-6"/></svg><span class="nav-label">Skaner</span></button>
   <button class="nav" data-view="wl" aria-label="Portfele" title="Portfele"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h5"/></svg><span class="nav-label">Portfele</span></button>
@@ -332,12 +446,15 @@ td.empty{padding:14px 12px}
   <button class="nav" data-view="sr" aria-label="Bezpieczeństwo / on-chain" title="Bezpieczeństwo / on-chain"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span class="nav-label">Ochrona</span></button>
   <button class="nav" data-view="ss" aria-label="Statystyki" title="Statystyki"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="nav-label">Statystyki</span></button>
   <button class="nav" data-view="lg" aria-label="Logi" title="Logi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="nav-label">Logi</span></button>
-  <div class="spacer"></div>
   <button class="nav" data-view="st" aria-label="Ustawienia" title="Ustawienia"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span class="nav-label">Ustawienia</span></button>
+  <button class="nav" data-view="tx" aria-label="Transakcje" title="Transakcje"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg><span class="nav-label">Transakcje</span></button>
+  <button class="nav" data-view="mem" aria-label="Pamięć" title="Pamięć"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 5.8 6.3.8-4.6 4.4 1.2 6.2L12 17.1 6.4 20.2l1.2-6.2L3 9.6l6.3-.8z"/></svg><span class="nav-label">Pamięć</span></button>
+  <button class="nav" data-view="lc" aria-label="Kontrola LIVE" title="Kontrola LIVE"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg><span class="nav-label">Kontrola LIVE</span></button>
+  <button class="nav" data-view="ai" aria-label="AI pomocnik" title="AI pomocnik"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10h8"/></svg><span class="nav-label">AI pomocnik</span></button>
 </aside>
 <header>
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-    <h1>cryptobot</h1>
+    <h1 id="view_title">Przegląd</h1>
     <span id="mode" class="badge">—</span>
     <span id="ai_badge" class="badge" title="AI">AI: —</span>
     <span id="status" class="dim">…</span>
@@ -512,14 +629,6 @@ td.empty{padding:14px 12px}
 </div>
 <main class="view active" id="view-ov">
   <div class="actions"><button type="button" class="primary" onclick="showView('shadow')">SHADOW LIVE · portfele i wyniki</button></div>
-  <details class="card" style="margin-bottom:14px" id="live_checks">
-    <summary style="cursor:pointer;line-height:1.6"><strong>Kontrola LIVE</strong> · <span class="warn" id="live_count">Ładowanie…</span></summary>
-    <ul id="live_issues" style="padding-left:20px;line-height:1.65"></ul>
-    <div id="live_limits" class="s"></div>
-    <div class="s">Przed startem sprawdź saldo, RPC i wyceny przez live_check.py na serwerze.</div>
-    <button type="button" id="preview_live" style="margin-top:12px" disabled>Otwórz podgląd LIVE</button>
-    <button type="button" onclick="showView('wl')">Symuluj w portfelu</button>
-  </details>
   <div id="setup_banner" class="setup-banner" hidden>
     <span>Bot nie jest jeszcze skonfigurowany. Kreator przeprowadzi Cię przez tryb pracy, klucze API i limity.</span>
     <button type="button" class="primary" id="setup_banner_btn">Otwórz kreator</button>
@@ -531,7 +640,6 @@ td.empty{padding:14px 12px}
     <div class="card hero" id="card_wallet"><div class="k">Wolne środki (portfel papierowy)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div>
       <div class="deposit"><input id="dep_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="Kwota w USD" aria-label="Kwota wpłaty w USD"><button class="primary" onclick="deposit()">Wpłać</button></div></div>
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s" id="c_live_s">SOL</div></div>
-    <div class="card"><div class="k">Etap LIVE</div><div class="v" id="c_stage">—</div><div class="s" id="c_stage_s"></div><button id="promote_btn" class="primary" style="display:none" onclick="promoteStage()">Potwierdź awans</button></div>
     <div class="card"><div class="k">Shadow: wycena vs papier</div><div class="v" id="c_shadow">—</div><div class="s" id="c_shadow_s"></div></div>
     <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie adresów</div></div>
     <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki</div></div>
@@ -539,7 +647,7 @@ td.empty{padding:14px 12px}
   </div>
 
   <div class="board">
-  <section class="span2">
+  <section class="span3">
     <h2>Otwarte pozycje</h2>
     <div class="sc short"><table>
       <thead><tr><th>Ramię</th><th>Token</th><th class="num">Wejście</th>
@@ -547,66 +655,7 @@ td.empty{padding:14px 12px}
       <tbody id="positions"></tbody>
     </table></div>
   </section>
-  <section>
-    <h2>Pamięć – aktywne lekcje</h2>
-    <div class="sc short"><table>
-      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
-      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
-      <tbody id="memory"></tbody>
-    </table></div>
-  </section>
-  <section class="span2">
-      <h2>Ostatnie transakcje (papier)</h2>
-      <div class="sc"><table>
-        <thead><tr>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_pct">PnL <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_usd">USD <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="hold_min">Czas <span class="sort-mark">↕</span></button></th>
-        </tr></thead>
-        <tbody id="paper"></tbody>
-      </table></div>
-    </section>
-  <section>
-      <h2>Ostatnie transakcje (LIVE)</h2>
-      <div class="sc"><table>
-        <thead><tr>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_in">SOL in <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_out">SOL out <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="pnl_sol">PnL <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
-        </tr></thead>
-        <tbody id="live"></tbody>
-      </table></div>
-    </section>
   </div>
-  <section class="span2" id="position_chart_card" style="margin-top:12px">
-    <h2>Wykres pozycji (PAPER)</h2>
-    <div class="pad">
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-        <div id="position_chart_status" class="hint" style="flex:1">Kliknij wiersz w Otwarte pozycje lub Ostatnie transakcje (papier).</div>
-        <select id="chart_interval" style="background:#0b0d12;color:#e6e9ef;border:1px solid var(--line);border-radius:6px;padding:4px">
-          <option value="minute">1m</option>
-          <option value="5m">5m</option>
-          <option value="15m">15m</option>
-          <option value="hour">1h</option>
-          <option value="day">1d</option>
-        </select>
-      </div>
-      <div style="position:relative">
-        <div id="position_chart"></div>
-        <div id="position_chart_legend" class="hint" style="position:absolute;top:6px;left:10px;z-index:3;pointer-events:none;font-variant-numeric:tabular-nums"></div>
-        <div id="position_chart_empty" class="hint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none">brak wykresu</div>
-      </div>
-      <div id="position_chart_details" class="hint" style="margin-top:6px"></div>
-    </div>
-  </section>
 </main>
 <main class="view" id="view-sc">
   <div class="cards">
@@ -644,18 +693,11 @@ td.empty{padding:14px 12px}
         <button id="forward_shadow" disabled>SHADOW LIVE</button>
         <button id="forward_live" disabled>LIVE · konfiguracja</button>
         <button id="forward_pause">Wstrzymaj zakupy SHADOW</button>
+        <button type="button" data-go="shl">Limity i model kosztów</button>
         <button id="forward_stop_real" class="neg" hidden>Awaryjnie zatrzymaj zakupy LIVE</button>
       </div>
       <p class="hint">PAPER zatrzymuje nowe wejścia symulacji. SHADOW dodaje wyceny Jupiter w tle do sygnałów PAPER. Oba tryby nadal obsługują otwarte pozycje symulowane. LIVE otwiera kreator i wymaga osobnego zatwierdzenia.</p>
       <div id="forward_msg" role="status"></div>
-      <details id="forward_settings"><summary>Limity portfeli i model kosztów</summary>
-        <form id="forward_form">
-          <div class="cards" id="forward_fields"></div>
-          <p class="hint">100 pb = 1%. Limit cyklu obejmuje drogę do tokena i z powrotem. Priorytet pochodzi z Jupiter lub z 75. percentyla stawek RPC × budżet CU. Przy braku danych stosujemy opłatę zastępczą. Depozyt ATA wraca po sprzedaży. Dla istniejącego konta wybierz 0. Ustawienia kosztów dotyczą nowych pozycji.</p>
-          <div class="actions"><button class="primary" id="forward_save" disabled>Zapisz limity SHADOW</button>
-          <button type="button" id="forward_cancel">Odrzuć zmiany</button></div>
-        </form>
-      </details>
     </div>
   </section>
   <div class="cards" id="forward_cards"></div>
@@ -743,16 +785,21 @@ td.empty{padding:14px 12px}
     <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
     <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
     <div class="pad" id="copy_status_card">
-      <div id="copy_status_line">Status: — | Tryb: PAPER | Live: LIVE_DISABLED</div>
-      <div id="copy_metrics_line">Metryki: brak danych</div>
+      <div class="cards" id="copy_stat_cards" hidden></div>
+      <div id="copy_status_line" class="hint" role="status"></div>
       <button type="button" data-copy-action="pause_module">Wstrzymaj moduł</button>
       <button type="button" data-copy-action="resume_module">Wznów moduł</button>
       <button type="button" data-copy-action="emergency_stop">Stop awaryjny</button>
       <button type="button" data-copy-action="kill_live">Kill switch Live</button>
       <span class="hint">Live nie może być włączony z GUI.</span>
     </div>
+    <div class="pad" id="copy_stats" hidden>
+      <details open><summary style="cursor:pointer">Dlaczego bot kopiuje albo nie</summary>
+        <div id="copy_reason_rows" style="display:grid;gap:12px;margin-top:12px"></div>
+      </details>
+    </div>
     <div class="sc"><table id="copy_signals_table">
-      <thead><tr><th>Czas</th><th>Portfel</th><th>Token</th><th>Akcja</th><th>Decyzja</th><th>Powód</th></tr></thead>
+      <thead><tr><th>Czas</th><th>Akcja</th><th>Portfel</th><th>Token</th></tr></thead>
       <tbody id="copy_signals_rows"></tbody>
     </table></div>
     <div id="copy_consensus" class="hint"></div>
@@ -773,7 +820,7 @@ td.empty{padding:14px 12px}
   <div class="board"><div class="span2"><section>
     <h2>Inteligencja strategii</h2>
     <div id="si_card" class="hint">brak danych</div>
-    <pre id="strategy_intelligence" style="max-height:260px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word"></pre>
+    <div id="si_body"></div>
   </section></div></div>
 </main>
 <main class="view" id="view-ss">
@@ -796,10 +843,22 @@ td.empty{padding:14px 12px}
   </div>
 </main>
 <main class="view" id="view-lg">
-  <div class="board"><div class="span2"><section>
-    <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
-    <pre id="logs" class="pad"></pre>
-  </section></div></div>
+  <div class="lg-bar">
+    <button type="button" class="pill" data-lg="" aria-pressed="true">Wszystkie</button>
+    <button type="button" class="pill" data-lg="INFO" aria-pressed="false">Info</button>
+    <button type="button" class="pill w" data-lg="WARN" aria-pressed="false">Warn</button>
+    <button type="button" class="pill e" data-lg="ERROR" aria-pressed="false">Error</button>
+    <button type="button" class="pill" data-lg="DEBUG" aria-pressed="false">Debug</button>
+    <input id="lg_q" type="search" placeholder="Szukaj w logach" aria-label="Szukaj w logach">
+    <button type="button" id="lg_copy">Kopiuj</button>
+    <button type="button" id="lg_export">Eksport</button>
+  </div>
+  <section id="lg_box">
+    <table id="logs">
+      <thead><tr><th>Czas</th><th>Poziom</th><th>Źródło</th><th>Wiadomość</th></tr></thead>
+      <tbody id="lg_rows"></tbody>
+    </table>
+  </section>
 </main>
 <main class="view" id="view-st">
   <div class="st-wrap">
@@ -816,6 +875,10 @@ td.empty{padding:14px 12px}
     <section class="st-group">
       <h2>Źródła kandydatów <span class="st-tag">po restarcie bota</span></h2>
       <div class="pad" id="st_src"></div>
+    </section>
+    <section class="st-group">
+      <h2>Zaawansowane <span class="st-tag">po restarcie bota</span></h2>
+      <div class="pad" id="st_adv"></div>
     </section>
     <section class="st-group">
       <h2>Doradca AI <span class="st-tag">po restarcie bota</span></h2>
@@ -859,6 +922,104 @@ td.empty{padding:14px 12px}
     </div>
   </section>
   </div>
+</main>
+<main class="view" id="view-tx">
+  <div class="stack">
+  <section>
+      <h2>Ostatnie transakcje (papier)</h2>
+      <div class="sc"><table>
+        <thead><tr>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_pct">PnL <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_usd">USD <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="hold_min">Czas <span class="sort-mark">↕</span></button></th>
+        </tr></thead>
+        <tbody id="paper"></tbody>
+      </table></div>
+    </section>
+  <section>
+      <h2>Ostatnie transakcje (LIVE)</h2>
+      <div class="sc"><table>
+        <thead><tr>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_in">SOL in <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_out">SOL out <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="pnl_sol">PnL <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
+        </tr></thead>
+        <tbody id="live"></tbody>
+      </table></div>
+    </section>
+  </div>
+</main>
+<main class="view" id="view-pos">
+  <div class="actions" style="margin-top:0"><button type="button" data-go="tx">← Wróć do transakcji</button></div>
+  <section id="position_chart_card">
+    <h2>Wykres pozycji (PAPER)</h2>
+    <div class="pad">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+        <div id="position_chart_status" class="hint" style="flex:1">Kliknij pozycję w Przeglądzie albo wiersz w Transakcjach.</div>
+        <select id="chart_interval">
+          <option value="minute">1m</option>
+          <option value="5m">5m</option>
+          <option value="15m">15m</option>
+          <option value="hour">1h</option>
+          <option value="day">1d</option>
+        </select>
+      </div>
+      <div style="position:relative">
+        <div id="position_chart"></div>
+        <div id="position_chart_legend" class="hint" style="position:absolute;top:6px;left:10px;z-index:3;pointer-events:none;font-variant-numeric:tabular-nums"></div>
+        <div id="position_chart_empty" class="hint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none">brak wykresu</div>
+      </div>
+      <div id="position_chart_details" class="hint" style="margin-top:6px"></div>
+    </div>
+  </section>
+</main>
+<main class="view" id="view-mem">
+  <section>
+    <h2>Pamięć – aktywne lekcje</h2>
+    <div class="sc tall"><table>
+      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
+      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
+      <tbody id="memory"></tbody>
+    </table></div>
+  </section>
+</main>
+<main class="view" id="view-lc">
+  <div class="lc-grid">
+  <details class="card" style="margin-bottom:14px" id="live_checks" open>
+    <summary style="cursor:pointer;line-height:1.6"><strong>Kontrola LIVE</strong> · <span class="warn" id="live_count">Ładowanie…</span></summary>
+    <ul id="live_issues" style="padding-left:20px;line-height:1.65"></ul>
+    <div id="live_limits" class="s"></div>
+    <div class="s">Przed startem sprawdź saldo, RPC i wyceny przez live_check.py na serwerze.</div>
+    <button type="button" id="preview_live" style="margin-top:12px" disabled>Otwórz podgląd LIVE</button>
+    <button type="button" onclick="showView('wl')">Symuluj w portfelu</button>
+  </details>
+  <div>
+    <div class="card"><div class="k">Etap LIVE</div><div class="v" id="c_stage">—</div><div class="s" id="c_stage_s"></div><button id="promote_btn" class="primary" style="display:none" onclick="promoteStage()">Potwierdź awans</button></div>
+  </div>
+  </div>
+</main>
+<main class="view" id="view-shl">
+  <div class="actions" style="margin-top:0"><button type="button" data-go="shadow">← Wróć do Shadow</button></div>
+  <section><h2>Limity portfeli i model kosztów</h2><div class="pad">
+      <div id="forward_settings">
+        <form id="forward_form">
+          <div class="cards" id="forward_fields"></div>
+          <p class="hint">100 pb = 1%. Limit cyklu obejmuje drogę do tokena i z powrotem. Priorytet pochodzi z Jupiter lub z 75. percentyla stawek RPC × budżet CU. Przy braku danych stosujemy opłatę zastępczą. Depozyt ATA wraca po sprzedaży. Dla istniejącego konta wybierz 0. Ustawienia kosztów dotyczą nowych pozycji.</p>
+          <div class="actions"><button class="primary" id="forward_save" disabled>Zapisz limity SHADOW</button>
+          <button type="button" id="forward_cancel">Odrzuć zmiany</button></div>
+        </form>
+      </div>
+  </div></section>
+</main>
+<main class="view" id="view-ai">
   <div class="board"><div class="span2"><section>
     <h2>AI pomocnik</h2>
     <div class="pad">
@@ -892,6 +1053,65 @@ const reasonBadge = (r) => { const t = String(r ?? ''); const k = t === 'target'
 const empty = (cols, txt) => `<tr><td colspan="${cols}" class="empty">${txt}</td></tr>`;
 
 let lastLog = null;
+/* ---- Logi: linie bota -> wiersze tabeli ---- */
+function parseLogs(lines) {
+  const rows = [];
+  for (const line of lines) {
+    const m = /^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\S* (DEBUG|INFO|WARNING|ERROR|CRITICAL) (.*)$/.exec(line);
+    if (m) {
+      const tag = /^\[([^\]]+)\]\s*(.*)$/.exec(m[3]) || /^(multi|webhook|copy|ntfy|rpc):\s+(.*)$/.exec(m[3]);
+      rows.push({time: m[1], level: {WARNING: 'WARN', CRITICAL: 'ERROR'}[m[2]] || m[2],
+                 src: tag ? tag[1] : 'bot', msg: tag ? tag[2] : m[3], raw: line});
+    } else if (line.startsWith('GUI:') || !rows.length) {
+      rows.push({time: '', level: 'INFO', src: line.startsWith('GUI:') ? 'panel' : 'bot', msg: line.replace(/^GUI:\s*/, ''), raw: line});
+    } else {                                  // traceback i inne linie bez daty należą do poprzedniego wpisu
+      const last = rows[rows.length - 1];
+      last.msg += '\n' + line; last.raw += '\n' + line;
+    }
+  }
+  return rows;
+}
+let lgRows = [], lgLevel = '';
+function lgShown() {
+  const q = $('lg_q').value.trim().toLowerCase();
+  return lgRows.filter(r => (!lgLevel || r.level === lgLevel) && (!q || r.raw.toLowerCase().includes(q)));
+}
+function lgRender() {
+  const n = {};
+  for (const r of lgRows) n[r.level] = (n[r.level] || 0) + 1;
+  document.querySelectorAll('[data-lg]').forEach(b => {
+    const k = b.dataset.lg;
+    if (k === 'WARN' || k === 'ERROR') b.textContent = (k === 'WARN' ? 'Warn' : 'Error') + (n[k] ? ' · ' + n[k] : '');
+    b.setAttribute('aria-pressed', k === lgLevel);
+  });
+  $('lg_rows').innerHTML = lgShown().reverse().map(r =>
+    `<tr><td>${esc(r.time)}</td><td class="${r.level}">${r.level}</td><td>${esc(r.src)}</td><td>${esc(r.msg)}</td></tr>`
+  ).join('') || empty(4, lgRows.length ? 'nic nie pasuje do filtra' : 'brak logów (pojawią się, gdy bot jest uruchomiony z panelu)');
+}
+$('lg_q').addEventListener('input', lgRender);
+document.querySelector('.lg-bar').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.lg !== undefined) { lgLevel = b.dataset.lg; lgRender(); return; }
+  const text = lgShown().map(r => r.raw).join('\n');
+  if (b.id === 'lg_export') {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+    a.download = 'cryptobot-logi.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href));
+  } else if (b.id === 'lg_copy') {
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) {                               // panel po http w LAN nie ma navigator.clipboard
+      const t = document.createElement('textarea');
+      t.value = text; document.body.appendChild(t); t.select();
+      ok = document.execCommand('copy'); t.remove();
+    }
+    b.textContent = ok ? 'Skopiowano' : 'Nie udało się';
+    setTimeout(() => { b.textContent = 'Kopiuj'; }, 1500);
+  }
+});
 let lastState = null;
 let scannerStage = 'all';
 let scannerQ = '';
@@ -904,6 +1124,79 @@ const tradeSort = {
 };
 
 function setHTML(id, rows) { $(id).innerHTML = rows; }
+
+/* ---- Inteligencja strategii: co bot teraz robi + przełączniki ---- */
+const SI_STATUS = {
+  BASELINE: 'Gra wszystkimi strategiami, bez rankingu.',
+  RECOMMENDED: 'Gra według rankingu: lepsze strategie dostają większą kwotę.',
+  COOLDOWN: 'Trzyma poprzedni ranking, żeby nie skakać między strategiami.',
+  KILL_SWITCH: 'Kill switch rankingu jest włączony: gra w układzie podstawowym.',
+  INSUFFICIENT_DATA: 'Ma za mało transakcji do rankingu: gra w układzie podstawowym.',
+  UNKNOWN_REGIME: 'Nie rozpoznał stanu rynku: gra w układzie podstawowym.',
+  WAIT: 'Czeka i nie otwiera nowych pozycji: za mało strategii ma dość danych.',
+};
+let siData = null, siErr = '', siHtml = null;
+function siRender(si) {
+  siData = si;
+  const card = $('si_card'), body = $('si_body');
+  if (!si.available) {
+    card.textContent = 'moduł inteligencji strategii niedostępny';
+    card.className = 'hint neg';
+    body.innerHTML = ''; siHtml = null;
+    return;
+  }
+  const rec = si.latest_recommendation || {}, auto = si.auto !== false;
+  const off = new Set(si.disabled || []), rank = rec.ranking || [], alloc = rec.allocation || {};
+  const stats = (rec.input_stats || {}).strategies || {};
+  const arms = [...new Set([...rank, ...(rec.baseline_ranking || []), ...(si.manifests || []).map(m => m.strategy_id), ...off])].filter(Boolean);
+  const age = rec.timestamp ? Math.max(0, Math.round((Date.now() / 1000 - rec.timestamp) / 60)) : null;
+  card.textContent = 'rynek: ' + (rec.regime || 'nieznany') + ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
+    (age === null ? '' : ' · ranking sprzed ' + age + ' min');
+  card.className = 'hint';
+  const now = !auto ? 'Tryb ręczny: grają strategie, które masz włączone. Ranking niczego nie blokuje.'
+    : SI_STATUS[rec.status] || 'Bot jeszcze nie policzył rankingu.';
+  const rows = arms.map((a, i) => {
+    const on = !off.has(a), st = stats[a] || {}, n = Object.keys(alloc).length;
+    const blocked = auto && (rec.status === 'WAIT' || (rank.length && !rank.includes(a)));
+    const state = !on ? '○ wyłączona' : blocked ? '○ pauza (ranking)' : '● gra';
+    const mult = !on || blocked ? '—' : '×' + (auto && a in alloc ? Math.min(3, Math.max(.1, alloc[a] * n)) : 1).toFixed(1);
+    const has = st.trades > 0;
+    return `<tr><td>${i + 1}</td><td>${esc(a)}</td><td class="${on && !blocked ? 'pos' : ''}">${state}</td><td class="n">${mult}</td>
+      <td class="n">${st.trades ?? 0}</td><td class="n">${has && st.win_rate != null ? Math.round(st.win_rate * 100) + '%' : '—'}</td>
+      <td class="n ${has ? cls(st.mean_net_return_pct) : ''}">${has ? pct(st.mean_net_return_pct) : '—'}</td>
+      <td class="n"><button type="button" data-si-arm="${esc(a)}" aria-label="${on ? 'Wyłącz' : 'Włącz'} ${esc(a)}">${on ? 'Wyłącz' : 'Włącz'}</button></td></tr>`;
+  }).join('');
+  const html = `<p class="si-now">${esc(now)}</p>
+    <div class="si-mode" role="group" aria-label="Kto wybiera strategie">
+      <button type="button" data-si-auto="true" aria-pressed="${auto}">Automat</button>
+      <button type="button" data-si-auto="false" aria-pressed="${!auto}">Ręcznie</button></div>
+    <div class="si-tbl"><table><thead><tr><th>#</th><th>Strategia</th><th>Stan</th><th class="n">Kwota</th><th class="n">Transakcje</th><th class="n">Win%</th><th class="n">Śr. wynik</th><th></th></tr></thead>
+    <tbody>${rows || empty(8, 'brak strategii')}</tbody></table></div>
+    ${siErr ? `<p class="hint neg" role="alert">${esc(siErr)}</p>` : '<p class="hint">Zmiana działa w ciągu kilku sekund, bez restartu. Otwarte pozycje dochodzą do końca. W trybie LIVE panel może strategie tylko wyłączać.</p>'}`;
+  if (html !== siHtml) body.innerHTML = siHtml = html;   // bez zmian nie ruszamy DOM, inaczej odświeżanie zjada kliknięcia
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-si-arm],[data-si-auto]');
+  if (!b || !siData) return;
+  const next = {...siData}, changes = {};
+  if (b.dataset.siAuto) {
+    next.auto = b.dataset.siAuto === 'true';
+    changes.PAPER_ADAPTIVE_MODE = String(next.auto);
+  } else {
+    const off = new Set(siData.disabled || []);
+    if (!off.delete(b.dataset.siArm)) off.add(b.dataset.siArm);
+    next.disabled = [...off].sort();
+    changes.PAPER_DISABLED_ARMS = next.disabled.join(',') || 'none';
+  }
+  try {
+    await adminCall('/api/admin/settings', {changes});
+    siErr = '';
+    siRender(next);
+  } catch (err) {
+    siErr = 'Nie zapisano: ' + err.message;
+    siRender(siData);
+  }
+});
 
 function sortedTrades(rows, table) {
   const {key, direction} = tradeSort[table];
@@ -1328,22 +1621,7 @@ function render(s) {
     ? `migawek on-chain · ${onchain.high_confidence_count ?? 0} z wysoką wiarygodnością`
     : 'moduł niedostępny';
 
-  const si = s.strategy_intelligence || {};
-  const siBox = $('si_card');
-  const siPre = $('strategy_intelligence');
-  if (siBox) {
-    if (!si.available) {
-      siBox.textContent = 'moduł inteligencji strategii niedostępny';
-      siBox.className = 'hint neg';
-      if (siPre) siPre.textContent = '';
-    } else {
-      siBox.textContent = 'reżim: ' + (si.latest_regime && si.latest_regime.regime ? si.latest_regime.regime : 'brak') +
-        ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
-        ' · manifesty: ' + (si.manifests ? si.manifests.length : 0);
-      siBox.className = 'hint pos';
-      if (siPre) siPre.textContent = JSON.stringify(si, null, 2);
-    }
-  }
+  siRender(s.strategy_intelligence || {});
   const scanner = s.scanner || {};
   const sc = scanner.counters || {};
   setHTML('c_scan', scanner.available ? `<div class="scanfun">${[['pools_fetched','Pobrane','pule pobrane ze źródeł w ostatnim cyklu skanu','sc-f'],['evaluated','Ocenione','sprawdzone filtrami','sc-e'],['rejected','Odrzucone','odpadły na filtrach (powody w zakładce Skaner)','sc-r'],['shortlisted','Shortlista','przeszły filtry, kandydaci do wejścia','sc-s'],['entered','Wejścia','otwarte pozycje w tym cyklu','sc-g']].map(([k,l,t,c]) => `<div class="${c}" title="${t}"><b>${sc[k] ?? 0}</b><span>${l}</span></div>`).join('<i>›</i>')}</div>` : '—');
@@ -1369,7 +1647,7 @@ function render(s) {
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
   pcLiveUpdate(s.positions);
   document.querySelectorAll('#positions .pos-row').forEach(row => {
-    row.onclick = () => loadPositionChart(row.dataset.pkey);
+    row.onclick = () => { showView('pos'); loadPositionChart(row.dataset.pkey); };
   });
 
   const paperTrades = sortedTrades(s.paper.trades, 'paper');
@@ -1387,6 +1665,7 @@ function render(s) {
     row.onclick = () => {
       document.querySelectorAll('#paper .paper-row').forEach(r => r.classList.remove('selected'));
       row.classList.add('selected');
+      showView('pos');
       loadTradeChart(row.dataset.tradeId, $('chart_interval') ? $('chart_interval').value : 'minute');
     };
   });
@@ -1434,34 +1713,62 @@ function render(s) {
   if ($('copy_signals_rows')) {
     $('copy_signals_rows').innerHTML = copyRows.length ? copyRows.map(sig => `<tr>
       <td>${esc(sig.ts ? new Date(sig.ts * 1000).toLocaleTimeString() : '—')}</td>
-      <td class="mono">${esc((sig.address || '').slice(0, 8))}</td>
-      <td class="mono">${esc(sig.token || '—')}</td>
-      <td>${esc(sig.action || '—')}</td>
-      <td>${esc(sig.decision || 'advisory')}</td>
-      <td>${esc(sig.reason || sig.copy_result || '—')}</td>
-    </tr>`).join('') : empty(6, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
+      <td>${copyAction(sig.action)}</td>
+      <td class="mono">${copyLink('https://solscan.io/account/', sig.address)}</td>
+      <td class="mono">${copyLink('https://dexscreener.com/solana/', sig.token)}</td>
+    </tr>`).join('') : empty(4, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
   }
   if ($('copy_consensus')) {
     const c = copy.consensus || [];
-    $('copy_consensus').textContent = c.length
-      ? 'Konsensus: ' + c.map(x => `${x.token} (${x.count} portfeli)`).join(', ')
+    $('copy_consensus').innerHTML = c.length
+      ? 'Kilka portfeli w tym samym tokenie (5 min): ' + c.map(x =>
+        `${copyLink('https://dexscreener.com/solana/', x.token)} (${esc(x.count)})`).join(', ')
       : 'Brak konsensusu';
   }
   if ($('copy_status_line')) {
     const st = copy.module_status || {};
-    $('copy_status_line').textContent =
-      `Status: ${esc(st.status || 'DEGRADED')} | Tryb: ${esc(copy.mode || 'PAPER')} `
-      + `| Live: ${esc(copy.live_status || 'LIVE_DISABLED')}`
-      + (copy.last_event_lag_sec == null ? '' : ` | opóźnienie: ${Number(copy.last_event_lag_sec).toFixed(1)}s`);
+    // brak copy_trading = jeszcze nie pobrane; to nie jest DEGRADED z backendu
+    $('copy_status_line').textContent = !s.copy_trading ? 'Status: ładowanie…'
+      : !st.status ? 'Status: brak danych z backendu' : '';
   }
-  if ($('copy_metrics_line')) {
-    const m = copy.metrics || {};
-    $('copy_metrics_line').textContent = 'Zdarzenia: '
-      + (m.observed_events == null ? '—' : m.observed_events)
-      + ' | Decyzje: ' + Object.values(m.decisions || {}).reduce((a, b) => a + b, 0)
-      + ' | PnL PAPER: ' + ((copy.paper_positions || {}).summary
-        && copy.paper_positions.summary.realized_net_pnl_sol != null
-        ? Number(copy.paper_positions.summary.realized_net_pnl_sol).toFixed(6) : '—');
+  if ($('copy_stats')) {
+    $('copy_stat_cards').hidden = !copy.metrics;
+    const m = copy.metrics, sum = copy.summary || {}, p = (copy.paper_positions || {}).summary || {};
+    $('copy_stats').hidden = !m;
+    if (m) {
+      const d = m.decisions || {}, num = v => v == null ? '—' : Number(v).toLocaleString('pl-PL');
+      const total = Object.values(d).reduce((a, b) => a + b, 0);
+      const pnl = p.realized_net_pnl_sol;
+      const st = copy.module_status || {}, lag = copy.last_event_lag_sec;
+      const info = [`Tryb ${copy.mode || 'PAPER'}`, `Live: ${copy.live_status || 'LIVE_DISABLED'}`,
+        ...(lag == null ? [] : [`opóźnienie ${Number(lag).toFixed(1)} s`])].join(' · ');
+      $('copy_stat_cards').innerHTML = `<div class="card hero${st.status === 'ACTIVE' ? '' : ' broke'}">
+        <div class="k">Status modułu</div><div class="v ${st.status === 'ACTIVE' ? 'pos' : 'neg'}">${esc(st.status || '—')}</div>
+        <div class="s">${esc(info)}</div></div>` + [
+        ['Wynik PAPER · SOL', pnl == null ? '—' : (pnl > 0 ? '+' : '') + Number(pnl).toFixed(4), pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : ''],
+        ['Otwarte pozycje', num(p.open_positions)],
+        ['Skopiowane kupna', num(d.COPY_BUY || 0)],
+        ['Skopiowane sprzedaże', num((d.COPY_SELL || 0) + (d.COPY_PARTIAL_SELL || 0))],
+        ['Decyzje', num(total)],
+        ['Sygnały', num(sum.total_signals)],
+        ['Zdarzenia', num(m.observed_events)],
+        ['Obserwowane portfele', num(sum.watchlist_enabled)],
+      ].map(([k, v, c]) => `<div class="card"><div class="k">${k}</div><div class="v ${c || ''}">${esc(v)}</div></div>`).join('');
+      const reasons = Object.entries(m.decision_reasons || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+      $('copy_reason_rows').innerHTML = reasons.length ? reasons.map(([raw, n]) => {
+        let codes = [raw];
+        try { codes = [...new Set(JSON.parse(raw))]; } catch (e) {}
+        const known = COPY_REASONS.find(([code]) => codes.includes(code));
+        const label = !codes.length ? 'Skopiowano' : known ? known[1] : codes.join(', ');
+        const pct = total ? 100 * n / total : 0;
+        return `<div title="${esc(codes.join(', '))}">
+          <div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(label)}</span>
+            <span class="dim" style="white-space:nowrap">${num(n)} · ${pct.toFixed(1)}%</span></div>
+          <div style="height:6px;margin-top:5px;border-radius:3px;background:var(--line);overflow:hidden">
+            <div style="height:100%;width:${pct.toFixed(1)}%;background:var(--${codes.length ? 'accent' : 'pos'})"></div></div>
+        </div>`;
+      }).join('') : '<span class="dim">brak decyzji</span>';
+    }
   }
   document.querySelectorAll('[data-copy-action]').forEach(button => {
     button.onclick = () => copyControl(button.dataset.copyAction);
@@ -1525,13 +1832,7 @@ function render(s) {
   // strategy intelligence rendered above
 
   const logs = s.logs.join("\n");
-  if (logs !== lastLog) {
-    const box = $('logs');
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-    box.textContent = logs || 'brak logów';
-    if (atBottom) box.scrollTop = box.scrollHeight;
-    lastLog = logs;
-  }
+  if (logs !== lastLog) { lastLog = logs; lgRows = parseLogs(s.logs); lgRender(); }
 
   $('setup_banner').hidden = !!s.configured;   // kreator otwiera się dopiero na kliknięcie
   updateTradeSortHeaders();
@@ -1606,6 +1907,28 @@ async function deposit() {
   }
   setTimeout(() => { $('msg').textContent = ''; }, 5000);
   refresh();
+}
+
+// kolejność = priorytet: pierwszy kod znaleziony w decyzji daje opis
+const COPY_REASONS = [
+  ['STALE_EVENT', 'Za późno, transakcja portfela już nieaktualna'],
+  ['NO_COPY_POSITION', 'Portfel sprzedał token, którego bot nie kupił'],
+  ['UNSUPPORTED_EVENT', 'To nie kupno ani sprzedaż (np. transfer)'],
+  ['MIN_SOL_RESERVE', 'Za mało SOL ponad rezerwę'],
+  ['MAX_OPEN_COPY_POSITIONS', 'Limit otwartych pozycji'],
+  ['MAX_TOTAL_COPY_EXPOSURE', 'Limit łącznej kwoty w pozycjach'],
+  ['PRICE_IMPACT_TOO_HIGH', 'Za duży wpływ na cenę (mała płynność)'],
+  ['HTTP_400', 'Brak wyceny (dostawca odrzucił zapytanie)'],
+  ['NO_QUOTE', 'Brak wyceny'],
+];
+function copyLink(base, addr) {
+  if (!addr) return '—';
+  const a = String(addr), short = a.length > 12 ? a.slice(0, 4) + '…' + a.slice(-4) : a;
+  return `<a href="${base}${encodeURIComponent(a)}" target="_blank" rel="noopener" title="${esc(a)}" style="color:inherit">${esc(short)}</a>`;
+}
+function copyAction(a) {
+  const k = {buy: ['kupno', 'pos'], sell: ['sprzedaż', 'neg'], transfer: ['transfer', 'dim']}[a];
+  return k ? `<span class="${k[1]}">${k[0]}</span>` : esc(a || '—');
 }
 
 async function copyControl(action) {
@@ -1698,6 +2021,18 @@ const ST_FIELDS = {
       pumpportal_migration: ['PumpPortal: migracje z pump.fun', 'Token właśnie przeszedł na PumpSwap, więc ma realną płynność. Darmowy strumień, bez klucza.'],
       pumpportal_new_token: ['PumpPortal: nowe tokeny pump.fun', 'Każdy świeżo wypuszczony token, trafia do bota po osiągnięciu minimalnego wieku. Darmowy strumień, bez klucza.']},
     warn: v => /pumpportal_new_token/.test(v) ? 'Wczesne tokeny pump.fun to większość rug pulli i honeypotów; filtry je odsiewają, ale ryzyko jest wyższe.' : (/pumpportal_migration/.test(v) ? 'Tokeny po migracji bywają pompowane i szybko spadają; filtry nadal obowiązują.' : '')},
+  RUGCHECK_IGNORE: {group: 'st_adv', label: 'Zdejmij limity RugCheck', kind: 'checks',
+    help: 'Zaznaczone ryzyko przestaje blokować wejście. Token z kilkoma flagami przejdzie dopiero, gdy zaznaczysz je wszystkie. Działa w PAPER i w LIVE. Mint authority, freeze authority i brak sprzedaży (honeypot) blokują zawsze.',
+    options: {
+      top10: ['Top 10 portfeli ma za dużo', 'Blokuje, gdy top 10 portfeli ma ponad 70% podaży.'],
+      single_holder: ['Jeden portfel ma za dużo', 'Blokuje, gdy jeden portfel ma około 40% podaży lub więcej.'],
+      high_ownership: ['Wysoka koncentracja', 'Blokuje, gdy największe portfele mają ponad 80% podaży.'],
+      lp_unlocked: ['Płynność niezablokowana', 'RugCheck nie podaje progu; sprawdzone zablokowane tokeny miały 100% niezablokowane. Twórca może ją wyciągnąć.'],
+      low_liquidity: ['Niska płynność wg RugCheck', 'RugCheck nie podaje progu; sprawdzone zablokowane tokeny miały od $0 do $431. Osobny próg „Minimalna płynność puli” nadal obowiązuje.'],
+      creator_history: ['Twórca robił już rug pulle', 'Bez liczby: wystarczy, że twórca już kiedyś zrobił rug pull.'],
+      symbol_mismatch: ['Niezgodny symbol', 'Bez liczby, tak albo nie.'],
+      missing_metadata: ['Brak metadanych', 'Bez liczby, tak albo nie.']},
+    warn: v => v ? 'Bot zacznie kupować tokeny, które RugCheck oznacza jako niebezpieczne. W LIVE to prawdziwe pieniądze.' : ''},
   AI_MODE: {group: 'st_ai', label: 'Tryb doradcy AI', kind: 'radio',
     options: {off: ['Wyłączony', 'AI nie jest używane.'],
               shadow: ['Shadow (test)', 'AI tylko zapisuje swoje werdykty do porównania; nie wpływa na bota.'],
@@ -1837,7 +2172,7 @@ function stUpdate() {
 
 function stRender() {
   const st = stData.settings;
-  for (const g of ['st_trade', 'st_src', 'st_ai', 'st_ntfy']) {
+  for (const g of ['st_trade', 'st_src', 'st_adv', 'st_ai', 'st_ntfy']) {
     $(g).innerHTML = Object.keys(ST_FIELDS).filter(k => ST_FIELDS[k].group === g && st[k]).map(k => stFieldHtml(k, st[k])).join('');
   }
   const nt = stData.ntfy, muted = new Set(nt.muted || []);
@@ -2043,7 +2378,7 @@ function pcEnsure() {
   if (!L || !el) return false;
   PC.chart = L.createChart(el, {
     autoSize: true,
-    layout: {background: {type: L.ColorType.Solid, color: '#0b0d12'}, textColor: '#8b93a5', fontSize: 11},
+    layout: {background: {type: L.ColorType.Solid, color: '#141923'}, textColor: '#8B95A7', fontSize: 11},
     grid: {vertLines: {color: '#151922'}, horzLines: {color: '#151922'}},
     rightPriceScale: {borderColor: '#262b36', scaleMargins: {top: 0.12, bottom: 0.22}},
     timeScale: {borderColor: '#262b36', timeVisible: true, secondsVisible: false, rightOffset: 3},
@@ -2616,20 +2951,22 @@ $('forward_live').onclick = () => {
   $('s_mode').value='live';
   toggleSetup();
 };
-setInterval(()=>{if (!document.hidden && $('view-shadow').classList.contains('active')) forwardLoad();},10000);
+setInterval(()=>{if (!document.hidden && ['view-shadow','view-shl'].some(id => $(id).classList.contains('active'))) forwardLoad();},10000);
 
 function showView(name) {
   const target = $('view-' + name) ? name : 'ov';
+  const navTarget = {pos: 'tx', shl: 'shadow'}[target] || target;
   document.querySelectorAll('main.view').forEach(m => m.classList.toggle('active', m.id === 'view-' + target));
   document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
-    const on = b.dataset.view === target;
+    const on = b.dataset.view === navTarget;
+    if (on) { $('view_title').textContent = b.title; b.scrollIntoView?.({block: 'nearest', inline: 'nearest'}); }
     b.classList.toggle('active', on);
     if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   try { history.replaceState(null, '', '#' + target); } catch (e) {}
   window.scrollTo(0, 0);
   if (target === 'sc') loadScanner(true);
-  if (target === 'shadow') forwardLoad();
+  if (target === 'shadow' || target === 'shl') forwardLoad();
   if (target === 'ss') ssLoad();
   if (target === 'cp' && typeof refresh === 'function') refresh();
   if (target === 'st' && !($('st_save') && !$('st_save').disabled)) stLoad();   // nie nadpisuj niezapisanych zmian
@@ -2637,6 +2974,7 @@ function showView(name) {
 document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
   b.addEventListener('click', () => showView(b.dataset.view));
 });
+document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => showView(b.dataset.go)));
 if ($('open_setup')) $('open_setup').addEventListener('click', () => openSetup());
 $('setup_banner_btn').addEventListener('click', () => openSetup());
 showView(location.hash.replace('#', '') || 'ov');

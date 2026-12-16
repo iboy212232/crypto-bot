@@ -59,6 +59,9 @@ from ml.ml_base.trade_repository import (
 
 import envfile
 envfile.load()
+# sprzed nadpisań z panelu: punkt odniesienia dla refresh_strategy_switches
+_ENV_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true")
+_ENV_DISABLED_ARMS = os.getenv("PAPER_DISABLED_ARMS", "")
 
 try:
     import settings_admin
@@ -134,6 +137,41 @@ PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() i
 PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 # Ramiona wyłączone z nowych wejść (po przecinku), np. PAPER_DISABLED_ARMS=dip_after_pump; otwarte pozycje dochodzą do końca.
 PAPER_DISABLED_ARMS = {a.strip() for a in os.getenv("PAPER_DISABLED_ARMS", "").split(",") if a.strip()}
+_STARTUP_ADAPTIVE_MODE = _ENV_ADAPTIVE_MODE.strip().lower() in ("1", "true", "yes", "on")
+_STARTUP_DISABLED_ARMS = {a.strip() for a in _ENV_DISABLED_ARMS.split(",") if a.strip()}
+
+
+def _reset_live_switches():
+    """W LIVE punktem startu jest .env: nieudany odczyt panelu nie może zostawić poluzowanych wartości."""
+    global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    if LIVE_MODE == "live":
+        PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS = _STARTUP_ADAPTIVE_MODE, _STARTUP_DISABLED_ARMS
+
+
+def refresh_strategy_switches():
+    """Przełączniki strategii z panelu, czytane w locie. W LIVE panel może tylko wyłączać ramiona."""
+    global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    if PHONE and LIVE_MODE == "quote":
+        # The Android form persists to .env and updates this process after a successful write.
+        PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+        PAPER_DISABLED_ARMS = {a.strip() for a in os.getenv("PAPER_DISABLED_ARMS", "").split(",") if a.strip()}
+        return
+    try:
+        if not settings_admin.settings_path().is_file():
+            return
+        stored = settings_admin.export()
+    except Exception:
+        return                      # zostają ostatnie znane wartości
+    disabled = stored.get("PAPER_DISABLED_ARMS")
+    disabled = (_STARTUP_DISABLED_ARMS if disabled is None
+                else {a for a in disabled.split(",") if a})
+    mode = stored.get("PAPER_ADAPTIVE_MODE")
+    mode = _STARTUP_ADAPTIVE_MODE if mode is None else mode == "true"
+    if LIVE_MODE == "live":
+        disabled, mode = disabled | _STARTUP_DISABLED_ARMS, _STARTUP_ADAPTIVE_MODE
+    PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS = mode, disabled
+
+
 PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
 # Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
 # Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
@@ -196,6 +234,7 @@ MIN_ENTRY_USD = 1.0                                           # poniżej tego ni
 LIVE_MODE = os.getenv("LIVE_MODE", "quote").strip().lower()
 if LIVE_MODE == "off":  # stary tryb demo usunięty - stare .env działają dalej jako quote
     LIVE_MODE = "quote"
+_reset_live_switches()
 if LIVE_MODE not in ("quote", "live"):
     raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
@@ -627,6 +666,16 @@ def parse_ds_pair(it):
         _source="dexscreener", _flow_window="m5",
     )
 
+# klucz z ustawień -> nazwa ryzyka "danger" w odpowiedzi RugCheck
+RUGCHECK_RISKS = {
+    "top10": "top 10 holders high ownership", "single_holder": "single holder ownership",
+    "high_ownership": "high ownership", "lp_unlocked": "large amount of lp unlocked",
+    "low_liquidity": "low liquidity", "creator_history": "creator history of rugged tokens",
+    "symbol_mismatch": "symbol mismatch", "missing_metadata": "missing metadata",
+}
+RUGCHECK_IGNORE = {RUGCHECK_RISKS[k.strip()] for k in os.getenv("RUGCHECK_IGNORE", "").split(",")
+                   if k.strip() in RUGCHECK_RISKS}
+
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
 class LiveSource:
@@ -870,7 +919,8 @@ class LiveSource:
                      headers=headers, timeout=SAFE_HTTP_TIMEOUT, tries=1)
         if j is None:
             return (not REQUIRE_RUGCHECK), "RugCheck niedostępny", 60.0
-        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"]
+        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"
+               and str(r.get("name", "")).lower() not in RUGCHECK_IGNORE]
         if bad:
             return False, f"RugCheck danger: {bad}", SAFE_TTL_SEC
         return True, "ok", SAFE_TTL_SEC
@@ -3684,7 +3734,7 @@ def _run_engine(eng, src):
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
     next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
-    next_retention = 0.0
+    next_retention = next_switches = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
@@ -3695,6 +3745,9 @@ def _run_engine(eng, src):
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
+            if t >= next_switches:
+                next_switches = t + 5.0
+                refresh_strategy_switches()
             # Termin ustawiany przed wywołaniem: po błędzie krok nie rusza co sekundę.
             if t >= next_retention:
                 next_retention = t + 86400.0
