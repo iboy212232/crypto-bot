@@ -22,15 +22,15 @@ private fun usd(v: Double) = "%.2f $".format(PL, v)
 
 /** Wartość, zmiana w wybranym okresie i wykres z punktów [ts, usd]. */
 @Composable
-private fun ValueChart(points: JSONArray) {
+internal fun ValueChart(points: JSONArray) {
     var range by rememberSaveable { mutableStateOf(1) }
-    val from = System.currentTimeMillis() / 1000.0 - listOf(1, 7, 30)[range] * 86400
+    val from = System.currentTimeMillis() / 1000.0 - listOf(1, 7, 30, 100000)[range] * 86400
     val all = (0 until points.length()).map { points.getJSONArray(it) }
     val shown = JSONArray()
     // wartość sprzed okresu jako punkt startowy, inaczej krótki okres wyglądałby na pusty
     all.lastOrNull { it.getDouble(0) < from }?.let { shown.put(JSONArray().put(from).put(it.getDouble(1))) }
     all.filter { it.getDouble(0) >= from }.forEach { shown.put(it) }
-    Chips(listOf("24 h", "7 dni", "30 dni"), range) { range = it }
+    Chips(listOf("24 h", "7 dni", "30 dni", "Całość"), range) { range = it }
     Panel {
         if (shown.length() > 1) {
             val start = shown.getJSONArray(0).getDouble(1)

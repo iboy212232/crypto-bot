@@ -76,6 +76,7 @@ class BotService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
         val channel = if (event == "shadow_trade" || event == "position_closed") "trades" else "warnings"
+        if (!MainActivity.prefs(this).getBoolean(channel,true)) return
         manager.createNotificationChannel(NotificationChannel(channel,
             if (channel == "trades") "Transakcje symulowane" else "Problemy i limity",
             if (channel == "trades") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT))

@@ -51,6 +51,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -70,15 +71,16 @@ private val Paper = Color(0xFF69B8FF)
 
 private enum class Tab(val label: String, val icon: String) {
     START("Start", "M4 11l8-7 8 7v9h-5v-6H9v6H4z"),
+    SCANNER("Skaner", "M3 12a9 9 0 1 0 9-9M7 12a5 5 0 1 0 5-5M12 12L21 3"),
     ACTIVITY("Aktywność", "M4 20V10M10 20V4M16 20v-8M22 20H2"),
     WALLET("Portfel", "M3 6h18v13H3zM3 10h18M16 15h2"),
     SETTINGS("Ustawienia", "M4 7h10M18 7h2M4 17h4M12 17h8M14 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"),
 }
 
-private enum class ActivitySection(val label: String) { POSITIONS("Pozycje"), HISTORY("Historia"), LOG("Log") }
-private enum class WalletSection(val label: String) { OVERVIEW("Podsumowanie"), WATCHED("Obserwowane") }
+private enum class ActivitySection(val label: String) { POSITIONS("Pozycje"), HISTORY("Historia"), EVENTS("Zdarzenia") }
+private enum class WalletSection(val label: String) { OVERVIEW("Saldo"), STRATEGIES("Strategie"), REPLAY("Replay"), WATCHED("Adresy") }
 
-private class Snapshot(val running: Boolean, val data: JSONObject?, val error: String?, val log: List<String>)
+internal class Snapshot(val running: Boolean, val data: JSONObject?, val error: String?, val log: List<String>)
 
 @Composable
 fun App(activity: MainActivity) {
@@ -94,7 +96,38 @@ fun App(activity: MainActivity) {
         offeredSetup = true
         detail = "setup"
     }
+    val scope = rememberCoroutineScope()
+    var shadow by remember { mutableStateOf(JSONObject()) }
+    var syncing by remember { mutableStateOf(false) }
+    var generation by remember { mutableIntStateOf(0) }
+    fun change(payload: JSONObject) {
+        if (syncing) return
+        syncing = true
+        generation++
+        scope.launch {
+            val reply = python(activity,"shadow_update",payload.toString())
+            if (reply.optBoolean("ok")) {
+                shadow = reply
+                if (detail == "risk") detail = null
+            }
+            val msg = if (reply.optBoolean("ok")) "Zapisano" else reply.optString("message","Błąd zapisu")
+            android.widget.Toast.makeText(activity,msg,android.widget.Toast.LENGTH_LONG).show()
+            syncing = false
+        }
+    }
     val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val request = generation
+                if (!syncing) {
+                    val response = python(activity,"shadow_state")
+                    if (generation == request) shadow = response
+                }
+                delay(10000)
+            }
+        }
+    }
     // odświeżamy tylko, gdy ekran jest widoczny
     LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -145,7 +178,7 @@ fun App(activity: MainActivity) {
                 Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
                     Column(Modifier.fillMaxSize()) {
                         val route = detail
-                        if (route == null) Header(tab)
+                        if (route == null) Header(tab, shadow.optJSONObject("config")?.label("mode") ?: "—") { detail = "mode" }
                         snap.error?.let {
                             Box(Modifier.padding(horizontal = 16.compactDp, vertical = 6.dp)) {
                                 Panel { Note("Nie można odczytać danych: $it", Minus) }
@@ -154,6 +187,19 @@ fun App(activity: MainActivity) {
                         if (route != null) {
                             val id = route.substringAfter(':')
                             when (route.substringBefore(':')) {
+                                "mode" -> Readiness(shadow,snap.running,::change) { detail = null }
+                                "risk" -> Screen {
+                                    item { BackHeader("Ryzyko i wykonanie") { detail = null } }
+                                    item { Panel {
+                                        Note("Tylko SHADOW · 100 pb = 1% · nowe ustawienia dotyczą kolejnych wejść")
+                                        val config = shadow.optJSONObject("config")
+                                        if (config == null) Note(shadow.problem()) else {
+                                            AmountForm(JSONObject(config.toString()).put("revision",shadow.getLong("revision")), false, syncing, ::change)
+                                        }
+                                    } }
+                                }
+                                "log" -> Column { BackHeader("Log") { detail = null }; LogScreen(activity, snap.log) }
+                                "app" -> AppOptions(activity, snap) { detail = null }
                                 "pos" -> PositionScreen(activity, snap.data, id) { detail = null }
                                 "trade" -> TradeScreen(activity, id) { detail = null }
                                 "setup" -> SetupWizard(activity) { detail = null }
@@ -167,8 +213,9 @@ fun App(activity: MainActivity) {
                                 "watch" -> WatchScreen(activity, id) { detail = null }
                             }
                         } else when (tab) {
+                            Tab.SCANNER -> Scanner(activity,snap.data?.optInt("scan_sec") ?: 150)
                             Tab.START -> StartScreen(
-                                activity, snap,
+                                activity, snap, shadow, ::change, { activitySection = ActivitySection.EVENTS; tab = Tab.ACTIVITY },
                                 openWallet = { walletSection = WalletSection.OVERVIEW; tab = Tab.WALLET },
                                 openPosition = { detail = "pos:$it" },
                             )
@@ -179,7 +226,7 @@ fun App(activity: MainActivity) {
                                 when (activitySection) {
                                     ActivitySection.POSITIONS -> PositionsScreen(snap) { detail = "pos:$it" }
                                     ActivitySection.HISTORY -> TradesScreen(snap.data) { detail = "trade:$it" }
-                                    ActivitySection.LOG -> LogScreen(activity, snap.log)
+                                    ActivitySection.EVENTS -> Events(activity,snap.data,shadow)
                                 }
                             }
                             Tab.WALLET -> {
@@ -188,6 +235,8 @@ fun App(activity: MainActivity) {
                                 }
                                 when (walletSection) {
                                     WalletSection.OVERVIEW -> PortfolioScreen(activity, ::showHistory) { detail = it }
+                                    WalletSection.STRATEGIES -> Strategies(shadow)
+                                    WalletSection.REPLAY -> Replay(activity,shadow)
                                     WalletSection.WATCHED -> WatchListScreen(
                                         activity, snap.data, { walletSection = WalletSection.OVERVIEW },
                                     ) { detail = "watch:$it" }
@@ -195,7 +244,7 @@ fun App(activity: MainActivity) {
                             }
                             Tab.SETTINGS -> SettingsScreen(
                                 activity, snap.data,
-                                openLog = { activitySection = ActivitySection.LOG; tab = Tab.ACTIVITY },
+                                openLog = { detail = "log" },
                             ) { if (it == "tour") tour = 0 else detail = it }
                         }
                     }
@@ -215,11 +264,12 @@ private data class TourStep(
 )
 
 private val TOUR = listOf(
-    TourStep(Tab.START, "Start", "Tu sprawdzisz stan bota, dzisiejszy wynik i otwarte pozycje. Zatrzymany bot nie pilnuje pozycji."),
-    TourStep(Tab.ACTIVITY, "Aktywność", "Przejdź do otwartych pozycji lub historii. Dotknij transakcji, żeby zobaczyć wykres.", ActivitySection.POSITIONS),
-    TourStep(Tab.ACTIVITY, "Log", "Wyszukaj wpisy, przefiltruj błędy albo udostępnij log.", ActivitySection.LOG),
-    TourStep(Tab.WALLET, "Portfel", "Sprawdź saldo demo i wykres albo dodaj publiczny adres do obserwowanych."),
-    TourStep(Tab.SETTINGS, "Ustawienia", "Zmień parametry, uruchom doradcę AI, zarządzaj modelem ML lub przenieś dane."),
+    TourStep(Tab.START, "Twój portfel", "Sprawdź kapitał PAPER, wynik dnia i historię wartości."),
+    TourStep(Tab.START, "Tryb handlu", "Dotknij trybu u góry ekranu po zakończeniu samouczka. SHADOW testuje koszty, LIVE jest zablokowany."),
+    TourStep(Tab.SCANNER, "Skaner", "Sprawdź decyzje, powody odrzuceń i dodaj token do obserwowanych."),
+    TourStep(Tab.ACTIVITY, "Pozycje", "Pasek przedstawia odległość od SL i TP. Dotknij pozycji, aby otworzyć jej wykres.", ActivitySection.POSITIONS),
+    TourStep(Tab.START, "Kontrola", "Pauza blokuje wejścia. Zatrzymanie bota przerywa także monitorowanie pozycji."),
+
 )
 
 @Composable
@@ -240,7 +290,7 @@ private fun BoxScope.TourCard(step: Int, skip: () -> Unit, next: () -> Unit) {
 }
 
 @Composable
-private fun Header(tab: Tab) {
+private fun Header(tab: Tab, mode: String, open: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.compactDp, vertical = 12.compactDp),
         horizontalArrangement = Arrangement.spacedBy(8.compactDp),
@@ -257,8 +307,8 @@ private fun Header(tab: Tab) {
             fontSize = 21.compactSp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
         )
         Text(
-            "PAPIER", color = Paper, fontSize = 12.compactSp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.border(1.dp, Paper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 5.dp),
+            mode.uppercase(), color = if (mode == "shadow") Accent else Paper, fontSize = 12.compactSp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable(onClick = open).border(1.dp, Paper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }
@@ -412,10 +462,12 @@ internal fun Chips(options: List<String>, selected: Int, select: (Int) -> Unit) 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StartScreen(
-    activity: MainActivity, snap: Snapshot, openWallet: () -> Unit, openPosition: (String) -> Unit,
+    activity: MainActivity, snap: Snapshot, shadow: JSONObject, change: (JSONObject) -> Unit, events: () -> Unit, openWallet: () -> Unit, openPosition: (String) -> Unit,
 ) = Screen {
+    item { ModePanel(shadow,snap.running,change) }
     val data = snap.data
     val positions = data?.getJSONArray("positions").objects()
+    item { Dashboard(activity, data, events) }
     item {
         Panel {
             val statusColor = if (snap.running) Plus else Warning
@@ -496,6 +548,12 @@ private fun PositionsScreen(snap: Snapshot, open: (String) -> Unit) {
             item {
                 Panel {
                     Pair2("Otwarte pozycje", positions.size.toString(), Ink, bold = true)
+                    val exposure = positions.sumOf { it.optDouble("usd",0.0) }
+                    Pair2("Ekspozycja PAPER","%.2f USD".format(PL,exposure))
+                    if (positions.all { !it.isNull("pnl_pct") }) {
+                        val net = positions.sumOf { it.optDouble("usd") * it.optDouble("pnl_pct") / 100 }
+                        Pair2("Niezrealizowany wynik",money(net),tint(net))
+                    }
                     if (positions.isEmpty()) {
                         Note("Brak otwartych pozycji.")
                     } else if (!snap.running) {
@@ -538,15 +596,23 @@ private fun TradesScreen(d: JSONObject?, open: (String) -> Unit) {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
         add(Calendar.DAY_OF_MONTH, -listOf(0, 6, 29)[range])
     }.timeInMillis / 1000
-    val trades = d?.getJSONArray("trades").objects().filter { it.getDouble("ts") >= from }
+    var result by rememberSaveable { mutableStateOf(0) }
+    var arm by rememberSaveable { mutableStateOf("Wszystkie") }
+    val all = d?.getJSONArray("trades").objects()
+    val arms = listOf("Wszystkie") + all.map { it.label("arm") }.distinct().sorted()
+    val trades = all.filter { it.getDouble("ts") >= from && (arm == arms.first() || arm == it.label("arm")) &&
+        (result == 0 || if (result == 1) it.getDouble("pnl_usd") > 0 else it.getDouble("pnl_usd") < 0) }
     Screen {
         if (d == null) {
             item { Panel { Note("Wczytywanie historii…") } }
             return@Screen
         }
+        item { Chips(listOf("Wynik","Zyski","Straty"),result) { result = it } }
+        item { Chips(arms,arms.indexOf(arm)) { arm = arms[it] } }
         item { Chips(listOf("Dziś", "7 dni", "30 dni"), range) { range = it } }
         item {
             Panel {
+                if (trades.isNotEmpty()) Pair2("Skuteczność","%.1f%%".format(PL,100.0*trades.count { it.optDouble("pnl_usd") > 0 } / trades.size))
                 val sum = trades.sumOf { it.getDouble("pnl_usd") }
                 Pair2("transakcje: ${trades.size}, na plus: ${trades.count { it.getDouble("pnl_usd") > 0 }}", money(sum), tint(sum), true)
             }
@@ -575,12 +641,15 @@ private fun LogScreen(activity: MainActivity, lines: List<String>) {
     val shown = lines.filter {
         when (filter) {
             1 -> " ERROR " in it || " WARNING " in it || "błęd" in it
+            3 -> " INFO " in it
+            4 -> " WARNING " in it
+            5 -> " DEBUG " in it
             2 -> "WEJŚCIE" in it || "WYJŚCIE" in it
             else -> true
         } && it.contains(query, ignoreCase = true)
     }
     Column(Modifier.fillMaxSize().padding(16.compactDp, 4.dp), verticalArrangement = Arrangement.spacedBy(8.compactDp)) {
-        Chips(listOf("Wszystko", "Błędy", "Transakcje"), filter) { filter = it }
+        Chips(listOf("Wszystko", "Problemy", "Transakcje", "Info", "Warn", "Debug"), filter) { filter = it }
         OutlinedTextField(query, { query = it }, label = { Text("Szukaj w logu") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true) {
             items(shown.asReversed()) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
@@ -600,6 +669,10 @@ private fun LogScreen(activity: MainActivity, lines: List<String>) {
 
 @Composable
 private fun SettingsScreen(activity: MainActivity, data: JSONObject?, openLog: () -> Unit, open: (String) -> Unit) = Screen {
+    item { SectionTitle("Handel") }
+    item { SettingsRow("Tryb i gotowość LIVE") { open("mode") } }
+    item { SettingsRow("Ryzyko i wykonanie", "Limity, opłaty i poślizg SHADOW") { open("risk") } }
+    item { SettingsRow("Aplikacja", "Powiadomienia, diagnostyka i wersja") { open("app") } }
     item { SectionTitle("Bot i połączenia") }
     item {
         SettingsRow("Konfiguracja bota", data?.let { "Papier · %.0f $ na transakcję".format(PL, it.getDouble("trade_usd")) }) {
