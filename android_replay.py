@@ -1,5 +1,6 @@
 """Replay local PAPER closes in integer lamports. Never writes to either wallet."""
 import math
+import time
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -56,6 +57,10 @@ def simulate(rows, balance, reserve, amount, cost_bps):
 def run(data_dir, options):
     if not isinstance(options, dict) or not options.get("arm"):
         raise ValueError("Wybierz strategię")
+    days = options.get("days",0)
+    if type(days) is not int or days not in (0, 1, 7, 30):
+        raise ValueError("Nieznany okres")
+    after = time.time()-days*86400 if days else 0
     path = Path(data_dir) / "trades.sqlite3"
     rows = []
     if path.is_file():
@@ -64,6 +69,13 @@ def run(data_dir, options):
             rows = db.execute("""SELECT arm,name,entry_ts,exit_ts,pnl_pct FROM trades
                 WHERE mode='PAPER' AND source!='transfer'
                 ORDER BY exit_ts DESC,seq DESC LIMIT 200""").fetchall()
-    return simulate([r for r in rows if r["arm"] == options["arm"]],
+    selected = [r for r in rows if r["arm"] == options["arm"] and (not days or (r["exit_ts"] or 0)>=after)]
+    result = simulate(selected,
                     options.get("balance",50_000_000), options.get("reserve",20_000_000),
                     options.get("amount",5_000_000), options.get("cost_bps",0))
+    amount = options.get("amount",5_000_000)
+    fee = options.get("cost_bps",0)
+    baseline = simulate(selected,options.get("balance",50_000_000),options.get("reserve",20_000_000),amount,0)
+    result.update(baseline=baseline["net"],costs=result["executed"]*((amount*fee+5000)//10000),
+                  arm=options["arm"],days=days,bps=fee,amount=amount)
+    return result

@@ -6,6 +6,7 @@ import time
 
 import android_entry
 import android_wallet
+import android_settings
 
 
 def _app(data_dir):
@@ -30,6 +31,11 @@ def scanner(data_dir, watched_json, selected=""):
     import android_scanner
     return json.dumps(dict(ok=True, **android_scanner.snapshot(data_dir, json.loads(watched_json), selected)),
                       allow_nan=False)
+
+
+def performance(data_dir):
+    import android_metrics
+    return json.dumps(dict(ok=True, arms=android_metrics.performance(data_dir)), allow_nan=False)
 
 
 def shadow_state(data_dir):
@@ -101,6 +107,8 @@ def trade(data_dir, trade_id):
     d = _app(data_dir)._trade_chart_payload(trade_id=trade_id)
     if not d.get("available"):
         return json.dumps({"error": d.get("msg") or "brak transakcji"})
+    import android_metrics
+    paired = android_metrics.paired(data_dir, trade_id)
     t = d["trade"]
     candles = (d["chart"] or {}).get("candles") or []
     start, end, entry = t["entry_time"], t["exit_time"], t["entry_price"]
@@ -108,7 +116,7 @@ def trade(data_dir, trade_id):
     held = [c[2] for c in candles if start and end and start - 60 < c[0] <= end]
     levels = d["levels"] or {}
     return json.dumps({
-        "name": t["name"], "arm": t["arm"], "reason": t["reason"], "usd": t["size_usd"],
+        "shadow": paired, "name": t["name"], "arm": t["arm"], "reason": t["reason"], "usd": t["size_usd"],
         "pnl_usd": t["realized_pnl"], "pnl_pct": t["realized_pnl_pct"], "hold_min": t["hold_min"],
         "entry_ts": start, "exit_ts": end, "entry": entry, "exit": t["exit_price"],
         "peak_pct": (max(held) / entry - 1) * 100 if held and entry else None,
@@ -139,6 +147,7 @@ def config(data_dir):
     """Wartości formularzy. Sekretów nie zwracamy, tylko informację, że są zapisane."""
     app = _app(data_dir)
     out = {field: app.config_get(env, default) for field, (env, default) in FIELDS.items()}
+    out.update(android_settings.config(app))
     out["configured"] = bool(app.SETUP.read_env(app.ENV_FILE))
     out["own_rpc"] = bool(_current_rpc(app))
     out["keys"] = {field: bool(app.config_get(env, "")) for field, env in KEYS.items()}
@@ -156,7 +165,10 @@ def save(data_dir, changes):
     data.update(changes)
     for field in ("trade_usd", "demo_start", "max_position", "min_age", "min_liq", "scan_sec", "risk_mult"):
         data[field] = str(data[field]).replace(",", ".").strip()
-    advanced = {}
+    try:
+        advanced = android_settings.validated(data, changes)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "message": str(exc)})
     for key, maximum in (("max_age_h", 8760), ("max_open_arm", 100)):
         if key in changes:
             text = str(changes[key]).strip()
@@ -189,6 +201,12 @@ def save(data_dir, changes):
     return json.dumps({"ok": ok, "message": message})
 
 
+def services(data_dir):
+    app = _app(data_dir)
+    checks = android_settings.check_services(_current_rpc(app) or app.SETUP.PUBLIC_RPC)
+    return json.dumps(dict(ok=True, checks=checks, ts=time.time()))
+
+
 def check_rpc(data_dir, url):
     app = _app(data_dir)
     url = url.strip() or _current_rpc(app) or app.SETUP.PUBLIC_RPC
@@ -216,7 +234,7 @@ def portfolio(data_dir):
               "usd": android_wallet.open_value([p]), "open": f"pos:{p['id']}"} for p in positions]
     return json.dumps({
         "name": app.config_get("DEMO_WALLET_NAME", "Demo"), "id": me["id"],
-        "total_usd": total, "cash_usd": paper["cash_usd"], "sol": total / rate if rate else None,
+        "sol_usd": rate, "total_usd": total, "cash_usd": paper["cash_usd"], "sol": total / rate if rate else None,
         "closed_pnl": sum(t["pnl_usd"] for t in own),
         "open_pnl": (sum(p["usd"] * p["pnl_pct"] / 100 for p in positions)
                      if all(p["pnl_pct"] is not None for p in positions) else None),

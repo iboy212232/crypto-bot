@@ -75,7 +75,8 @@ def _notify(event, key, title, body):
     try:
         if PHONE:
             if mobile_notify is not None:
-                mobile_notify(event, key, title, body)
+                import android_entry
+                mobile_notify(event, key, android_entry.redact(str(title)), android_entry.redact(str(body)))
             return
         from settings_admin import notify
         notify.emit(event, key, title, body)
@@ -436,6 +437,13 @@ ARMS = {
     "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.08, trail=0.04, sl=0.10, max_min=15),
     "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.10, trail=0.05, sl=0.10, max_min=15),
 }
+
+if PHONE:
+    import android_settings
+    android_settings.apply_rules(ARMS, os.environ)
+    MIN_SELLS_M5 = int(os.getenv("PHONE_MIN_SELLS", "3"))
+    MIN_BUYERS_M5 = int(os.getenv("PHONE_MIN_BUYERS", "5"))
+
 
 def entry_signal(c, p):
     """Return True when pool *p* matches the entry rules of strategy arm *c*.
@@ -1771,7 +1779,11 @@ class Engine:
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
         if PHONE:
+            import android_settings
             import shadow_wallet as sw
+            if not android_settings.active(time.localtime().tm_hour, int(os.getenv("PHONE_HOUR_FROM", "0")),
+                                           int(os.getenv("PHONE_HOUR_UNTIL", "24"))):
+                return
             with sw.connection(sw.database(os.environ["DEX_STATE_FILE"])) as db:
                 if sw.control(db)[0]["mode"] == "paused":
                     return
@@ -1969,6 +1981,8 @@ class Engine:
                 position["proposed_usd"] = hypothetical if hypothetical >= MIN_ENTRY_USD else 0.0
             if LIVE_MODE == "quote" and PAPER_TAKE_PROFIT_PCT > 0:
                 position["paper_tp"] = PAPER_TAKE_PROFIT_PCT / 100
+            if PHONE:
+                position["phone_rules"] = dict(c)
             self.pos[key] = position
             self.done.add(key)
             self._record_ml_decision(self.pos[key], p)
@@ -2344,7 +2358,7 @@ class Engine:
         del trail[:-600]
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60
-        arm = ARMS[pos["arm"]]
+        arm = pos.get("phone_rules") or ARMS[pos["arm"]]
         target = pos["ref"] * (1 + pos.get("paper_tp", arm["tp"]))
         reason = None
         # limit czasu na końcu: spadek poniżej stopu ma być policzony jako stop, nie "czas"
