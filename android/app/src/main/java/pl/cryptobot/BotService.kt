@@ -72,13 +72,19 @@ class BotService : Service() {
 
     // Called by the embedded Python worker. Android deduplicates by tag and id.
     fun onBotEvent(event: String, key: String, title: String, body: String) {
-        if (event !in setOf("shadow_trade", "shadow_problem", "position_closed", "bot_stalled", "kill_switch")) return
+        if (event !in setOf("candidate", "shadow_trade", "shadow_problem", "position_closed", "bot_stalled", "kill_switch")) return
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
-        val channel = if (event == "shadow_trade" || event == "position_closed") "trades" else "warnings"
+        val prefs = MainActivity.prefs(this)
+        if (event == "candidate" && key !in prefs.getStringSet("tokens", emptySet()).orEmpty()) return
+        val channel = when (event) {
+            "candidate" -> "scanner"
+            "shadow_trade", "position_closed" -> "trades"
+            else -> "warnings"
+        }
         if (!MainActivity.prefs(this).getBoolean(channel,true)) return
         manager.createNotificationChannel(NotificationChannel(channel,
-            if (channel == "trades") "Transakcje symulowane" else "Problemy i limity",
+            when (channel) { "trades" -> "Transakcje symulowane"; "scanner" -> "Obserwowane tokeny"; else -> "Problemy i limity" },
             if (channel == "trades") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val item = Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_dialog_info)

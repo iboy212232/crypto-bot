@@ -21,12 +21,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 
 @Composable
-internal fun Dashboard(activity: MainActivity, data: JSONObject?, events: () -> Unit) {
+internal fun Dashboard(activity: MainActivity, data: JSONObject?, events: () -> Unit, openWallet: () -> Unit) {
     val portfolio = phoneData(activity,"portfolio")
     val points = portfolio.optJSONArray("points")
     val scan = phoneData(activity,"scanner","[]")
     Panel {
         Pair2("Kapitał PAPER",data?.num("equity_usd")?.let { "%.2f USD".format(PL,it) } ?: "—",Ink,true)
+        data?.num("today_usd")?.let { Pair2("Wynik dziś", money(it), tint(it),true) }
+        Pair2("Transakcje dziś",data?.label("today_n") ?: "—")
+        Pair2("Otwarte pozycje",data?.optJSONArray("positions").objects().size.toString())
+        TextButton(onClick=openWallet) { Text("Portfel ›") }
         val count = data?.optInt("today_n") ?: 0
         if (count > 0) Pair2("Skuteczność dziś","%.1f%%".format(PL,100.0*data!!.optInt("today_wins")/count))
         if (points != null && points.length()>0) {
@@ -67,13 +71,17 @@ internal fun Events(activity: MainActivity, data: JSONObject?, shadow: JSONObjec
 }
 
 @Composable
-internal fun AppOptions(activity: MainActivity, snap: Snapshot, back: () -> Unit) {
+internal fun AppOptions(activity: MainActivity, snap: Snapshot, theme: Int, setTheme: (Int) -> Unit, back: () -> Unit) {
     val prefs = MainActivity.prefs(activity)
     Screen {
         item { BackHeader("Aplikacja", back) }
         item { Panel {
+            SectionTitle("Motyw")
+            Chips(listOf("Ciemny","Jasny","Systemowy"),theme,setTheme)
+        } }
+        item { Panel {
             SectionTitle("Powiadomienia")
-            for ((key,title) in listOf("trades" to "Transakcje", "warnings" to "Ostrzeżenia")) {
+            for ((key,title) in listOf("trades" to "Transakcje", "warnings" to "Ostrzeżenia", "scanner" to "Obserwowane tokeny")) {
                 var checked by remember { mutableStateOf(prefs.getBoolean(key,true)) }
                 Toggle(title,"Powiadomienia lokalne",checked) {
                     prefs.edit().putBoolean(key,it).apply()

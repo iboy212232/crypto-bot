@@ -56,18 +56,18 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal val Bg = Color(0xFF0B0E14)
-internal val CardBg = Color(0xFF141923)
-internal val Raised = Color(0xFF1C2230)
-internal val Line = Color(0xFF232B3B)
-internal val Ink = Color(0xFFF3F5FA)
-internal val Muted = Color(0xFF9AA5B7)
-internal val Accent = Color(0xFF9D8FFF)
-internal val AccentBg = Color(0xFF292442)
-internal val Plus = Color(0xFF2ED6A1)
-internal val Minus = Color(0xFFFF647C)
-internal val Warning = Color(0xFFFFB547)
-private val Paper = Color(0xFF69B8FF)
+internal val Bg: Color @Composable get() = if (LocalLight.current) Color(0xFFF5F7FB) else Color(0xFF0B0E14)
+internal val CardBg: Color @Composable get() = if (LocalLight.current) Color(0xFFFFFFFF) else Color(0xFF141923)
+internal val Raised: Color @Composable get() = if (LocalLight.current) Color(0xFFE7EBF4) else Color(0xFF1C2230)
+internal val Line: Color @Composable get() = if (LocalLight.current) Color(0xFFCFD6E4) else Color(0xFF232B3B)
+internal val Ink: Color @Composable get() = if (LocalLight.current) Color(0xFF151B2B) else Color(0xFFF3F5FA)
+internal val Muted: Color @Composable get() = if (LocalLight.current) Color(0xFF4C596F) else Color(0xFF9AA5B7)
+internal val Accent: Color @Composable get() = if (LocalLight.current) Color(0xFF5A3CC6) else Color(0xFF9D8FFF)
+internal val AccentBg: Color @Composable get() = if (LocalLight.current) Color(0xFFE7DFFF) else Color(0xFF292442)
+internal val Plus: Color @Composable get() = if (LocalLight.current) Color(0xFF006B4C) else Color(0xFF2ED6A1)
+internal val Minus: Color @Composable get() = if (LocalLight.current) Color(0xFFB71B3F) else Color(0xFFFF647C)
+internal val Warning: Color @Composable get() = if (LocalLight.current) Color(0xFF8B5100) else Color(0xFFFFB547)
+private val Paper: Color @Composable get() = if (LocalLight.current) Color(0xFF185CAD) else Color(0xFF69B8FF)
 
 private enum class Tab(val label: String, val icon: String) {
     START("Start", "M4 11l8-7 8 7v9h-5v-6H9v6H4z"),
@@ -172,7 +172,10 @@ fun App(activity: MainActivity) {
         activitySection = ActivitySection.HISTORY
         tab = Tab.ACTIVITY
     }
-    CryptoBotTheme {
+    val prefs = MainActivity.prefs(activity)
+    var theme by remember { mutableStateOf(prefs.getInt("theme",0)) }
+    val light = theme == 1 || (theme == 2 && !androidx.compose.foundation.isSystemInDarkTheme())
+    CryptoBotTheme(light) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
@@ -199,10 +202,21 @@ fun App(activity: MainActivity) {
                                     } }
                                 }
                                 "log" -> Column { BackHeader("Log") { detail = null }; LogScreen(activity, snap.log) }
-                                "app" -> AppOptions(activity, snap) { detail = null }
+                                "tutorial" -> Screen {
+                                    item { BackHeader("Samouczek") { detail = null } }
+                                    item { Button(onClick = { detail = null; tour = 0 }) { Text("Rozpocznij przewodnik") } }
+                                    items(TOUR.size) { i -> Panel({ detail = null; tour = i }) {
+                                        SectionTitle(TOUR[i].title)
+                                        Note(TOUR[i].message)
+                                    } }
+                                }
+                                "app" -> AppOptions(activity, snap, theme, {
+                                    theme = it
+                                    prefs.edit().putInt("theme",it).apply()
+                                }) { detail = null }
                                 "pos" -> PositionScreen(activity, snap.data, id) { detail = null }
                                 "trade" -> TradeScreen(activity, id) { detail = null }
-                                "setup" -> SetupWizard(activity) { detail = null }
+                                "setup" -> SetupWizard(activity,shadow,::change) { detail = null }
                                 "config" -> ConfigScreen(activity) { detail = null }
                                 "keys" -> KeysScreen(activity) { detail = null }
                                 "ai" -> AiScreen(activity) { detail = null }
@@ -245,10 +259,10 @@ fun App(activity: MainActivity) {
                             Tab.SETTINGS -> SettingsScreen(
                                 activity, snap.data,
                                 openLog = { detail = "log" },
-                            ) { if (it == "tour") tour = 0 else detail = it }
+                            ) { detail = it }
                         }
                     }
-                    if (touring) TourCard(tour, ::endTour) { if (tour < TOUR.lastIndex) tour++ else endTour() }
+                    if (touring) TourCard(tour, ::endTour, { tour-- }) { if (tour < TOUR.lastIndex) tour++ else endTour() }
                 }
                 if (detail != "setup") NavBar(tab, enabled = !touring) { tab = it; detail = null }
             }
@@ -273,7 +287,7 @@ private val TOUR = listOf(
 )
 
 @Composable
-private fun BoxScope.TourCard(step: Int, skip: () -> Unit, next: () -> Unit) {
+private fun BoxScope.TourCard(step: Int, skip: () -> Unit, previous: () -> Unit, next: () -> Unit) {
     // przyciemnienie łapie dotknięcia, żeby nie klikać w ekran pod spodem
     Box(Modifier.matchParentSize().background(Color(0xB3000000)).clickable(remember { MutableInteractionSource() }, null) {})
     Column(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
@@ -282,6 +296,7 @@ private fun BoxScope.TourCard(step: Int, skip: () -> Unit, next: () -> Unit) {
             Text(TOUR[step].title, fontSize = 20.compactSp, fontWeight = FontWeight.Bold)
             Text(TOUR[step].message, modifier = Modifier.padding(vertical = 8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (step > 0) TextButton(onClick = previous) { Text("Wstecz") }
                 TextButton(onClick = skip) { Text("Pomiń") }
                 Button(onClick = next) { Text(if (step == TOUR.lastIndex) "Gotowe" else "Dalej") }
             }
@@ -464,10 +479,8 @@ internal fun Chips(options: List<String>, selected: Int, select: (Int) -> Unit) 
 private fun StartScreen(
     activity: MainActivity, snap: Snapshot, shadow: JSONObject, change: (JSONObject) -> Unit, events: () -> Unit, openWallet: () -> Unit, openPosition: (String) -> Unit,
 ) = Screen {
-    item { ModePanel(shadow,snap.running,change) }
     val data = snap.data
     val positions = data?.getJSONArray("positions").objects()
-    item { Dashboard(activity, data, events) }
     item {
         Panel {
             val statusColor = if (snap.running) Plus else Warning
@@ -512,28 +525,8 @@ private fun StartScreen(
     if (data == null) {
         if (snap.error == null) item { Panel { Note("Wczytywanie danych bota…") } }
     } else {
-        item {
-            Panel(openWallet) {
-                Note("Wartość portfela demo")
-                Text(
-                    "%.2f $".format(PL, data.getDouble("equity_usd")),
-                    fontSize = 32.compactSp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
-                )
-                Spacer(Modifier.height(8.compactDp))
-                HorizontalDivider(color = Line)
-                Spacer(Modifier.height(8.compactDp))
-                val today = data.getDouble("today_usd")
-                Pair2("Wynik dzisiaj", money(today), tint(today), bold = true)
-                Note("Otwórz portfel ›", Accent)
-            }
-        }
-        item {
-            Panel {
-                Pair2("Transakcje dzisiaj", data.getInt("today_n").toString(), Ink)
-                Pair2("Transakcje na plusie", data.getInt("today_wins").toString(), Ink)
-                Pair2("Otwarte pozycje", positions.size.toString(), Ink)
-            }
-        }
+        item { Dashboard(activity, data, events, openWallet) }
+        item { ModePanel(shadow,snap.running,change) }
         item { SectionTitle("Otwarte pozycje") }
         if (positions.isEmpty()) item { Panel { Note("Brak otwartych pozycji.") } }
         items(positions) { position -> PositionCard(position) { openPosition(position.getString("id")) } }
@@ -576,7 +569,7 @@ private fun PositionCard(position: JSONObject, showLevels: Boolean = false, open
         val pnl = position.num("pnl_pct")
         Pair2(
             position.getString("name"), pnl?.let { "%+.1f%%".format(PL, it) } ?: "Brak ceny",
-            pnl?.let(::tint) ?: Muted, bold = true,
+            pnl?.let { tint(it) } ?: Muted, bold = true,
         )
         val age = position.num("age_min")?.let { "otwarta ${ago((it * 60).toLong())} temu" }
         Note(listOfNotNull(position.optString("arm").takeIf { it.isNotBlank() }, age).joinToString(" · "))
@@ -697,7 +690,7 @@ private fun SettingsScreen(activity: MainActivity, data: JSONObject?, openLog: (
     item { SettingsRow("Model ML") { open("model") } }
     item { SectionTitle("Pomoc") }
     item { SettingsRow("Kreator od początku", "4 kroki") { open("setup") } }
-    item { SettingsRow("Samouczek", "5 kroków") { open("tour") } }
+    item { SettingsRow("Samouczek", "5 kroków") { open("tutorial") } }
 }
 
 @Composable
@@ -710,6 +703,7 @@ private fun SettingsRow(title: String, subtitle: String? = null, open: () -> Uni
 
 internal val PL = Locale("pl", "PL")
 internal fun money(v: Double) = (if (v < 0) "−" else "+") + "%.2f $".format(PL, abs(v))
+@Composable
 internal fun tint(v: Double) = if (v < 0) Minus else Plus
 internal fun ago(seconds: Long) = when {
     seconds < 90 -> "$seconds s"

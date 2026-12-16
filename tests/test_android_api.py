@@ -89,6 +89,13 @@ assert bot.LIVE_MODE == 'quote'
         bad = call(self.dir, save({"min_liq": "abc"}))
         self.assertFalse(bad["ok"])
 
+    def test_mobile_limits_persist_and_invalid_changes_do_not_overwrite(self):
+        self.assertTrue(call(self.dir, save({"max_open_arm": "3", "max_age_h": "12"}))["ok"])
+        self.assertFalse(call(self.dir, save({"max_open_arm": "0"}))["ok"])
+        self.assertFalse(call(self.dir, save({"max_age_h": "2", "min_age": "180"}))["ok"])
+        config = call(self.dir, "android_api.config(d)")
+        self.assertEqual((config["max_open_arm"], config["max_age_h"]), ("3", "12"))
+
     def test_position_and_trade_reach_the_screens(self):
         now = time.time()
         with open(os.path.join(self.dir, "dex_state.json"), "w") as fh:

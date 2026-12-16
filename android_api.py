@@ -121,6 +121,7 @@ KEYS = {"jupiter": "JUPITER_API_KEY", "dexscreener_api_key": "DEXSCREENER_API_KE
         "rugcheck_api_key": "RUGCHECK_API_KEY", "x_bearer_token": "X_BEARER_TOKEN", "ai_key": "AI_ADVISOR_KEY"}
 # pole formularza -> (zmienna .env, domyślna)
 FIELDS = {
+    "max_age_h": ("MAX_AGE_H", "6"), "max_open_arm": ("MAX_OPEN_PER_ARM", "10"),
     "trade_usd": ("TRADE_USD", "10"), "demo_start": ("DEMO_START_USD", "1000"),
     "max_position": ("MAX_POSITION_USD", "100"), "min_age": ("MIN_AGE_MIN", "10"),
     "min_liq": ("MIN_LIQ", "15000"), "scan_sec": ("SCAN_SEC", "150"), "risk_mult": ("MAX_RISK_MULT", "2.0"),
@@ -155,6 +156,19 @@ def save(data_dir, changes):
     data.update(changes)
     for field in ("trade_usd", "demo_start", "max_position", "min_age", "min_liq", "scan_sec", "risk_mult"):
         data[field] = str(data[field]).replace(",", ".").strip()
+    advanced = {}
+    for key, maximum in (("max_age_h", 8760), ("max_open_arm", 100)):
+        if key in changes:
+            text = str(changes[key]).strip()
+            if not text.isascii() or not text.isdigit() or len(text) > 5 or not 1 <= int(text) <= maximum:
+                return json.dumps({"ok": False, "message": f"{key} wymaga liczby od 1 do {maximum}"})
+            advanced[FIELDS[key][0]] = text
+    if "max_age_h" in changes or "min_age" in changes:
+        try:
+            if float(data["min_age"]) > 60 * float(data["max_age_h"]):
+                raise ValueError
+        except ValueError:
+            return json.dumps({"ok": False, "message": "Sprawdź zakres wieku tokena"})
     rpc = (changes.get("rpc_url") or "").strip()
     if not changes.get("public_rpc"):
         rpc = rpc or _current_rpc(app)
@@ -165,6 +179,9 @@ def save(data_dir, changes):
         open(app.ENV_FILE, "a").close()   # bez pliku zapis szukałby .env.example, którego nie ma w APK
     ok, message, extra = app.save_setup(data)
     if ok:
+        if advanced:
+            app.SETUP.write_env(advanced)
+            os.environ.update(advanced)
         app.SETUP.write_env({"DEMO_WALLET_NAME": str(data["wallet_name"]).strip()[:40] or "Demo"})
         os.environ["DEMO_WALLET_NAME"] = str(data["wallet_name"]).strip()[:40] or "Demo"
         android_entry.settings_changed()
@@ -200,6 +217,9 @@ def portfolio(data_dir):
     return json.dumps({
         "name": app.config_get("DEMO_WALLET_NAME", "Demo"), "id": me["id"],
         "total_usd": total, "cash_usd": paper["cash_usd"], "sol": total / rate if rate else None,
+        "closed_pnl": sum(t["pnl_usd"] for t in own),
+        "open_pnl": (sum(p["usd"] * p["pnl_pct"] / 100 for p in positions)
+                     if all(p["pnl_pct"] is not None for p in positions) else None),
         "holdings": held, "operations": ops[:30], "points": curve + [[s["now"], total]],
     }, allow_nan=False)
 
@@ -346,7 +366,7 @@ def state(data_dir):
         # shortcut: tylko 300 najnowszych, stronicowanie gdy historia urośnie
         "configured": bool(app.SETUP.read_env(app.ENV_FILE)),
         "wallet_name": app.config_get("DEMO_WALLET_NAME", "Demo"),
-        "trades": [{k: t[k] for k in ("trade_id", "ts", "name", "reason", "pnl_usd", "pnl_pct", "arm")}
+        "trades": [{k: t.get(k) for k in ("trade_id", "ts", "name", "reason", "pnl_usd", "pnl_pct", "arm")}
                    for t in paper["trades"][:300]],
         "trade_usd": s["trade_usd"],
         "start_usd": paper["start_usd"],

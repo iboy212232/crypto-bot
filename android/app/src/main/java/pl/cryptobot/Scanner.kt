@@ -42,7 +42,7 @@ internal fun Scanner(activity: MainActivity, interval: Int) {
     var section by rememberSaveable { mutableStateOf(0) }
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = detail?.let { JSONObject(it) }
-    val mint = selected?.optString("mint").orEmpty()
+    val mint = selected?.takeUnless { it.isNull("mint") }?.getString("mint").orEmpty()
     val data = phoneData(activity, "scanner", JSONArray(watched.toList()).toString(), mint)
     val summary = data.optJSONObject("summary")
     val counters = summary?.optJSONObject("counters")
@@ -52,7 +52,7 @@ internal fun Scanner(activity: MainActivity, interval: Int) {
         0 -> events.filter { it.optString("stage") in listOf("shortlisted", "entered") }
         1 -> rejected
         else -> events.filter { it.optString("mint") in watched }
-    }.distinctBy { it.optString("mint") }
+    }.distinctBy { if (it.isNull("mint")) it.label("pool") else it.label("mint") }
     androidx.activity.compose.BackHandler(detail != null) { detail = null }
     if (selected != null) {
         Screen {
@@ -82,7 +82,7 @@ internal fun Scanner(activity: MainActivity, interval: Int) {
             } }
             item { Panel {
                 SectionTitle("Ceny z lokalnych skanów")
-                PriceChart(data.optJSONArray("prices") ?: JSONArray(), emptyList(), emptyList())
+                ScanCandles(data.optJSONArray("prices") ?: JSONArray())
             } }
             item { SectionTitle("Decyzje dla tokena") }
             items(events.filter { it.optString("mint") == mint }) { Panel { ScanRow(it) } }

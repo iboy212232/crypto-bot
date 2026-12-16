@@ -87,6 +87,8 @@ internal fun PortfolioScreen(activity: MainActivity, history: () -> Unit, open: 
             item {
                 Panel {
                     val available = d.getDouble("cash_usd")
+                    d.num("closed_pnl")?.let { Pair2("Zamknięte · lokalna historia",money(it),tint(it)) }
+                    d.num("open_pnl")?.let { Pair2("Niezrealizowany wynik",money(it),tint(it)) }
                     Pair2("Dostępne środki", usd(available), Ink, bold = true)
                     Pair2("W pozycjach", usd(d.getDouble("total_usd") - available), Ink)
                 }

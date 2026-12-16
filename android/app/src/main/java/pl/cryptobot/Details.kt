@@ -48,12 +48,15 @@ internal fun PriceChart(
     val near = levels.filter { it.first in (lo0 - (hi0 - lo0) * 2)..(hi0 + (hi0 - lo0) * 2) }
     val lo = minOf(lo0, near.minOfOrNull { it.first } ?: lo0)
     val hi = maxOf(hi0, near.maxOfOrNull { it.first } ?: hi0).let { if (it > lo) it else lo + 1 }
+    val chartAccent = Accent
+    val chartLine = Line
+    val chartMuted = Muted
     Canvas(Modifier.fillMaxWidth().height(180.compactDp)) {
         fun x(t: Double) = ((t - t0) / maxOf(t1 - t0, 1.0) * size.width).toFloat()
         fun y(v: Double) = (size.height - (v - lo) / (hi - lo) * size.height).toFloat()
         for (row in 1..3) {
             val grid = size.height * row / 4
-            drawLine(Line, Offset(0f, grid), Offset(size.width, grid), 1.dp.toPx())
+            drawLine(chartLine, Offset(0f, grid), Offset(size.width, grid), 1.dp.toPx())
         }
         val line = Path()
         data.forEachIndexed { index, (t, value) ->
@@ -65,11 +68,11 @@ internal fun PriceChart(
             lineTo(x(t0), size.height)
             close()
         }
-        drawPath(area, Brush.verticalGradient(listOf(Accent.copy(alpha = 0.22f), Accent.copy(alpha = 0f))))
+        drawPath(area, Brush.verticalGradient(listOf(chartAccent.copy(alpha = 0.22f), chartAccent.copy(alpha = 0f))))
         val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
         near.forEach { (v, color) -> drawLine(color, Offset(0f, y(v)), Offset(size.width, y(v)), 2f, pathEffect = dash) }
-        marks.filter { it in t0..t1 }.forEach { drawLine(Muted, Offset(x(it), 0f), Offset(x(it), size.height), 2f) }
-        drawPath(line, Accent, style = Stroke(2.dp.toPx()))
+        marks.filter { it in t0..t1 }.forEach { drawLine(chartMuted, Offset(x(it), 0f), Offset(x(it), size.height), 2f) }
+        drawPath(line, chartAccent, style = Stroke(2.dp.toPx()))
     }
     Row(Modifier.fillMaxWidth()) {
         Box(Modifier.weight(1f)) { Note(time(t0)) }
@@ -104,15 +107,20 @@ internal fun PositionLevels(position: JSONObject) {
     if (entry == null || current == null || stop == null || target == null || entry <= 0 ||
         stop >= entry || target <= entry
     ) return
+    val chartRaised = Raised
+    val chartPlus = Plus
+    val chartMinus = Minus
+    val chartMuted = Muted
+    val chartInk = Ink
     Canvas(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 5.dp).height(12.dp)) {
         fun x(value: Double) = ((value - stop) / (target - stop)).coerceIn(0.0, 1.0).toFloat() * size.width
         val y = size.height / 2
         val start = Offset(x(entry), y)
         val now = Offset(x(current), y)
-        drawLine(Raised, Offset(0f, y), Offset(size.width, y), 6.dp.toPx())
-        drawLine(if (current >= entry) Plus else Minus, start, now, 6.dp.toPx())
-        drawLine(Muted, Offset(start.x, 0f), Offset(start.x, size.height), 1.dp.toPx())
-        drawCircle(Ink, radius = 4.dp.toPx(), center = now)
+        drawLine(chartRaised, Offset(0f, y), Offset(size.width, y), 6.dp.toPx())
+        drawLine(if (current >= entry) chartPlus else chartMinus, start, now, 6.dp.toPx())
+        drawLine(chartMuted, Offset(start.x, 0f), Offset(start.x, size.height), 1.dp.toPx())
+        drawCircle(chartInk, radius = 4.dp.toPx(), center = now)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Note("SL %+.0f%%".format(PL, (stop / entry - 1) * 100), Minus)
@@ -144,7 +152,7 @@ internal fun PositionScreen(activity: MainActivity, d: JSONObject?, id: String, 
     Screen {
         item {
             Panel {
-                Text(pnl?.let { "%+.1f%%".format(PL, it) } ?: "brak ceny", fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = pnl?.let(::tint) ?: Muted)
+                Text(pnl?.let { "%+.1f%%".format(PL, it) } ?: "brak ceny", fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = pnl?.let { tint(it) } ?: Muted)
                 if (pnl != null) Note("${money(usd * pnl / 100)} na %.0f $, niezrealizowane".format(PL, usd))
             }
         }

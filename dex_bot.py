@@ -1592,6 +1592,11 @@ class Engine:
             return
         try:
             scan_events.record_scan_events(events)
+            if PHONE:
+                for event in events:
+                    if event.get("stage") == "shortlisted" and event.get("mint"):
+                        _notify("candidate", event["mint"], "Obserwowany kandydat",
+                                str(event.get("symbol") or event["mint"])[:48])
         except Exception as e:
             if not self._scan_event_error_logged:
                 log.warning(f"scanner events not recorded: {e}")

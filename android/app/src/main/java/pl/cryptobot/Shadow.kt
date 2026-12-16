@@ -17,10 +17,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-import java.math.BigDecimal
-
-internal fun sol(value: Long) = BigDecimal.valueOf(value, 9).stripTrailingZeros().toPlainString() + " SOL"
-
 private val limits = linkedMapOf(
     "amount" to "Kwota zakupu", "reserve" to "Rezerwa", "daily" to "Dzienna strata",
     "loss" to "Łączna strata", "drawdown" to "Spadek od szczytu", "position_loss" to "Strata na pozycji",
@@ -50,9 +46,7 @@ internal fun AmountForm(config: JSONObject, replay: Boolean, busy: Boolean, subm
         if (!replay) payload.put("revision", values.getLong("revision"))
         for ((key,title) in fields) {
             val value = if (!values.has("edit_" + key)) values.optLong(key) else {
-                val text = values.getString("edit_" + key).trim().replace(',', '.')
-                if (!text.matches(Regex("[0-9]+([.][0-9]{1,9})?"))) null
-                else runCatching { BigDecimal(text).movePointRight(if (key in units) 0 else 9).longValueExact() }.getOrNull()
+                parseAmount(values.getString("edit_" + key), key in units)
             }
             if (value == null) {
                 error = "Sprawdź pole „" + title + "”"
@@ -92,12 +86,12 @@ internal fun Readiness(state: JSONObject, running: Boolean, change: (JSONObject)
     item { ModePanel(state, running, change) }
     item { Note("Czas testu SHADOW · " + state.optLong("seconds") / 3600 + " h") }
     items(state.optJSONArray("wallets").objects()) { w ->
-        itemChecks(w, running)
+        ReadinessCard(w, running)
     }
 }
 
 @Composable
-private fun itemChecks(w: JSONObject, running: Boolean) = Panel {
+private fun ReadinessCard(w: JSONObject, running: Boolean) = Panel {
     SectionTitle(w.label("arm"))
     val checks = w.getJSONObject("checks")
     for ((key,title) in listOf("week" to "7 dni", "sample" to "100 zamknięć", "profit" to "Dodatni wynik",

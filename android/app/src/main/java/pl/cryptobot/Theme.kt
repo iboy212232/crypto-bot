@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
+internal val LocalLight = staticCompositionLocalOf { false }
 private val LocalTextScale = staticCompositionLocalOf { 1f }
 private val LocalSpacingScale = staticCompositionLocalOf { 1f }
 private val StandardTypography = Typography()
@@ -27,7 +28,7 @@ internal val Int.compactDp: Dp
 private fun Float.scaledFont(scale: Float) = (this * scale).coerceAtLeast(minOf(this, 12f))
 
 @Composable
-internal fun CryptoBotTheme(content: @Composable () -> Unit) {
+internal fun CryptoBotTheme(light: Boolean, content: @Composable () -> Unit) {
     val screen = LocalConfiguration.current
     val width = screen.screenWidthDp.takeIf { it > 0 } ?: 480
     val height = screen.screenHeightDp.takeIf { it > 0 } ?: 900
@@ -63,10 +64,10 @@ internal fun CryptoBotTheme(content: @Composable () -> Unit) {
         }
     }
 
-    CompositionLocalProvider(LocalTextScale provides scale, LocalSpacingScale provides spacing) {
+    CompositionLocalProvider(LocalLight provides light, LocalTextScale provides scale, LocalSpacingScale provides spacing) {
         MaterialTheme(
             typography = typography,
-            colorScheme = darkColorScheme(
+            colorScheme = (if (LocalLight.current) androidx.compose.material3.lightColorScheme() else darkColorScheme()).copy(
                 primary = Accent, onPrimary = Bg, primaryContainer = AccentBg, onPrimaryContainer = Ink,
                 secondaryContainer = AccentBg, onSecondaryContainer = Ink, background = Bg, onBackground = Ink,
                 surface = Bg, surfaceVariant = Raised, onSurface = Ink, onSurfaceVariant = Muted,

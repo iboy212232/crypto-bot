@@ -127,6 +127,8 @@ private fun Amounts(form: Form) {
 @Composable
 private fun Filters(form: Form) {
     Field(form, "min_age", "Min. wiek tokena (min)", number = true)
+    Field(form, "max_age_h", "Maks. wiek tokena (godz.)", number = true)
+    Field(form, "max_open_arm", "Limit pozycji na strategię (1–100)", number = true)
     Field(form, "min_liq", "Min. płynność (USD)", number = true)
     Field(form, "scan_sec", "Skan nowych pul co (s)", number = true)
     Field(form, "risk_mult", "Max mnożnik ryzyka", number = true)
@@ -204,7 +206,7 @@ internal fun AiScreen(activity: MainActivity, back: () -> Unit) {
 }
 
 @Composable
-internal fun SetupWizard(activity: MainActivity, done: () -> Unit) {
+internal fun SetupWizard(activity: MainActivity, shadow: JSONObject, change: (JSONObject) -> Unit, done: () -> Unit) {
     val f = loadForm(activity)
     var step by remember { mutableStateOf(1) }
     // przy pierwszym uruchomieniu nie ma dokąd wrócić
@@ -221,11 +223,12 @@ internal fun SetupWizard(activity: MainActivity, done: () -> Unit) {
             Text(listOf("Połączenie", "Portfel demo", "Filtry", "Praca w tle")[step - 1], fontSize = 24.compactSp, fontWeight = FontWeight.Bold)
             when (step) {
                 1 -> {
-                    Note("Tryb: papier. Udawane pieniądze, prawdziwe wyceny z Jupitera. Handel na żywo jest niedostępny w wersji testowej.")
+                    Note("Połączenie do wycen. Handel rzeczywistymi środkami jest zablokowany.")
                     RpcFields(activity, f)
                 }
                 2 -> {
-                    Note("Apka tworzy go sama. Działa jak prawdziwy, tylko pieniądze są udawane.")
+                    ModePanel(shadow,BotService.running,change)
+                    Note("Zmiana trybu zapisuje się natychmiast. Kwoty niżej dotyczą PAPER.")
                     Field(f, "wallet_name", "Nazwa portfela")
                     Amounts(f)
                 }
