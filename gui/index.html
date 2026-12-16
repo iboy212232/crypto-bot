@@ -877,6 +877,10 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       <div class="pad" id="st_src"></div>
     </section>
     <section class="st-group">
+      <h2>Zaawansowane <span class="st-tag">po restarcie bota</span></h2>
+      <div class="pad" id="st_adv"></div>
+    </section>
+    <section class="st-group">
       <h2>Doradca AI <span class="st-tag">po restarcie bota</span></h2>
       <div class="pad" id="st_ai"></div>
     </section>
@@ -2017,6 +2021,18 @@ const ST_FIELDS = {
       pumpportal_migration: ['PumpPortal: migracje z pump.fun', 'Token właśnie przeszedł na PumpSwap, więc ma realną płynność. Darmowy strumień, bez klucza.'],
       pumpportal_new_token: ['PumpPortal: nowe tokeny pump.fun', 'Każdy świeżo wypuszczony token, trafia do bota po osiągnięciu minimalnego wieku. Darmowy strumień, bez klucza.']},
     warn: v => /pumpportal_new_token/.test(v) ? 'Wczesne tokeny pump.fun to większość rug pulli i honeypotów; filtry je odsiewają, ale ryzyko jest wyższe.' : (/pumpportal_migration/.test(v) ? 'Tokeny po migracji bywają pompowane i szybko spadają; filtry nadal obowiązują.' : '')},
+  RUGCHECK_IGNORE: {group: 'st_adv', label: 'Zdejmij limity RugCheck', kind: 'checks',
+    help: 'Zaznaczone ryzyko przestaje blokować wejście. Token z kilkoma flagami przejdzie dopiero, gdy zaznaczysz je wszystkie. Działa w PAPER i w LIVE. Mint authority, freeze authority i brak sprzedaży (honeypot) blokują zawsze.',
+    options: {
+      top10: ['Top 10 portfeli ma za dużo', 'Top 10 holders high ownership'],
+      single_holder: ['Jeden portfel ma za dużo', 'Single holder ownership'],
+      high_ownership: ['Wysoka koncentracja', 'High ownership'],
+      lp_unlocked: ['Płynność niezablokowana', 'Large Amount of LP Unlocked: twórca może ją wyciągnąć.'],
+      low_liquidity: ['Niska płynność wg RugCheck', 'Low Liquidity. Osobny próg „Minimalna płynność puli” nadal obowiązuje.'],
+      creator_history: ['Twórca robił już rug pulle', 'Creator history of rugged tokens'],
+      symbol_mismatch: ['Niezgodny symbol', 'Symbol Mismatch'],
+      missing_metadata: ['Brak metadanych', 'Missing metadata']},
+    warn: v => v ? 'Bot zacznie kupować tokeny, które RugCheck oznacza jako niebezpieczne. W LIVE to prawdziwe pieniądze.' : ''},
   AI_MODE: {group: 'st_ai', label: 'Tryb doradcy AI', kind: 'radio',
     options: {off: ['Wyłączony', 'AI nie jest używane.'],
               shadow: ['Shadow (test)', 'AI tylko zapisuje swoje werdykty do porównania; nie wpływa na bota.'],
@@ -2156,7 +2172,7 @@ function stUpdate() {
 
 function stRender() {
   const st = stData.settings;
-  for (const g of ['st_trade', 'st_src', 'st_ai', 'st_ntfy']) {
+  for (const g of ['st_trade', 'st_src', 'st_adv', 'st_ai', 'st_ntfy']) {
     $(g).innerHTML = Object.keys(ST_FIELDS).filter(k => ST_FIELDS[k].group === g && st[k]).map(k => stFieldHtml(k, st[k])).join('');
   }
   const nt = stData.ntfy, muted = new Set(nt.muted || []);

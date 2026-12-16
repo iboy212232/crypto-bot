@@ -645,6 +645,16 @@ def parse_ds_pair(it):
         _source="dexscreener", _flow_window="m5",
     )
 
+# klucz z ustawień -> nazwa ryzyka "danger" w odpowiedzi RugCheck
+RUGCHECK_RISKS = {
+    "top10": "top 10 holders high ownership", "single_holder": "single holder ownership",
+    "high_ownership": "high ownership", "lp_unlocked": "large amount of lp unlocked",
+    "low_liquidity": "low liquidity", "creator_history": "creator history of rugged tokens",
+    "symbol_mismatch": "symbol mismatch", "missing_metadata": "missing metadata",
+}
+RUGCHECK_IGNORE = {RUGCHECK_RISKS[k.strip()] for k in os.getenv("RUGCHECK_IGNORE", "").split(",")
+                   if k.strip() in RUGCHECK_RISKS}
+
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
 class LiveSource:
@@ -888,7 +898,8 @@ class LiveSource:
                      headers=headers, timeout=SAFE_HTTP_TIMEOUT, tries=1)
         if j is None:
             return (not REQUIRE_RUGCHECK), "RugCheck niedostępny", 60.0
-        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"]
+        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"
+               and str(r.get("name", "")).lower() not in RUGCHECK_IGNORE]
         if bad:
             return False, f"RugCheck danger: {bad}", SAFE_TTL_SEC
         return True, "ok", SAFE_TTL_SEC
