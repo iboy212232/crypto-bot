@@ -132,6 +132,13 @@ _STARTUP_ADAPTIVE_MODE = _ENV_ADAPTIVE_MODE.strip().lower() in ("1", "true", "ye
 _STARTUP_DISABLED_ARMS = {a.strip() for a in _ENV_DISABLED_ARMS.split(",") if a.strip()}
 
 
+def _reset_live_switches():
+    """W LIVE punktem startu jest .env: nieudany odczyt panelu nie może zostawić poluzowanych wartości."""
+    global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    if LIVE_MODE == "live":
+        PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS = _STARTUP_ADAPTIVE_MODE, _STARTUP_DISABLED_ARMS
+
+
 def refresh_strategy_switches():
     """Przełączniki strategii z panelu, czytane w locie. W LIVE panel może tylko wyłączać ramiona."""
     global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
@@ -213,6 +220,7 @@ MIN_ENTRY_USD = 1.0                                           # poniżej tego ni
 LIVE_MODE = os.getenv("LIVE_MODE", "quote").strip().lower()
 if LIVE_MODE == "off":  # stary tryb demo usunięty - stare .env działają dalej jako quote
     LIVE_MODE = "quote"
+_reset_live_switches()
 if LIVE_MODE not in ("quote", "live"):
     raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))

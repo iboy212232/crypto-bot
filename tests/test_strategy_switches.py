@@ -40,6 +40,13 @@ class SwitchTests(unittest.TestCase):
         with patch.object(dex_bot, "LIVE_MODE", "live"):
             self.assertEqual(self.read(), (True, {"a", "b"}))
 
+    def test_live_start_drops_panel_values_even_if_settings_are_unreadable(self):
+        with patch.multiple(dex_bot, LIVE_MODE="live", PAPER_ADAPTIVE_MODE=False,
+                            PAPER_DISABLED_ARMS=set()):   # tak zostawia je apply_to_environ
+            dex_bot._reset_live_switches()
+            with patch.object(sa, "export", side_effect=OSError):
+                self.assertEqual(self.read(), (True, {"a"}))
+
 
 if __name__ == "__main__":
     unittest.main()
