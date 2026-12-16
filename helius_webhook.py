@@ -243,3 +243,29 @@ def snapshots(tx: dict, watched: set[str]) -> list[tuple[dict, dict]]:
     except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError) as e:  # never the payload
         log.warning(f"webhook: nie można sparsować transakcji: {type(e).__name__}")
         return []
+
+
+def sync_addresses(webhook_id, key, secret, addresses):
+    """Explicit replacement on the user's dedicated raw hook. Never log request data."""
+    if not (key and secret and addresses and re.fullmatch(r"[A-Za-z0-9-]+", webhook_id)):
+        return False
+    url = f"https://mainnet.helius-rpc.com/v0/webhooks/{webhook_id}"
+    opts = dict(params={"api-key": key}, timeout=10, allow_redirects=False)
+    try:
+        current = requests.get(url, **opts)
+        if current.status_code != 200:
+            return False
+        hook = current.json()
+        if (not isinstance(hook, dict) or hook.get("webhookType") != "raw"
+                or hook.get("authHeader") != secret or not hook.get("webhookURL")):
+            return False
+        target = sorted(set(addresses))
+        if sorted(hook.get("accountAddresses") or []) == target:
+            return True
+        body = {k: hook[k] for k in ("webhookURL", "webhookType", "transactionTypes",
+                "authHeader", "encoding", "txnStatus", "active") if k in hook}
+        body["accountAddresses"] = target
+        response = requests.put(url, json=body, **opts)
+        return response.status_code == 200 and sorted(response.json()["accountAddresses"]) == target
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return False

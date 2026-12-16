@@ -25,11 +25,14 @@ SCHEMA = {
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True, default="2.0"),
     # skąd bot bierze kandydatów (lista po przecinku, min. jedno); pumpportal_* domyślnie wyłączone
     "SCAN_SOURCES": dict(type=str, restart=True, default="geckoterminal,dexscreener_boosts",
-                         regex=r"(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
-                               r"(,(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
+                         regex=r"(wallets|geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
+                               r"(,(wallets|geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
     # przełączniki z tabelki „Inteligencja strategii”; bot czyta je co kilka sekund. "none" = żadna wyłączona.
     "PAPER_ADAPTIVE_MODE": dict(type=str, choices=("true", "false"), restart=False, default="true"),
     "PAPER_DISABLED_ARMS": dict(type=str, restart=False, regex=r"[a-z0-9_]+(,[a-z0-9_]+)*"),
+    # flagi "danger" z RugCheck, których bot ma nie traktować jako powodu odrzucenia; puste = blokują wszystkie
+    "RUGCHECK_IGNORE": dict(type=str, restart=True, default="",
+                            regex=r"|(top10|single_holder|high_ownership|lp_unlocked|low_liquidity|creator_history|symbol_mismatch|missing_metadata)(,(top10|single_holder|high_ownership|lp_unlocked|low_liquidity|creator_history|symbol_mismatch|missing_metadata))*"),
     "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True,
                     default="off"),
     # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera

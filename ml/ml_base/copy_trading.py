@@ -385,6 +385,23 @@ class CopyWatchlist:
             con.close()
         return wid
 
+    def import_accounts(self, accounts):
+        """One transaction, preserving existing labels, notes and pause settings."""
+        con = self._con()
+        try:
+            _ensure_copy_tables(con)
+            now = time.time()
+            rows = [(str(uuid.uuid4()), a, kind, int(kind == "wallet"), now)
+                    for a, kind in accounts.items()]
+            cur = con.executemany(
+                f"INSERT INTO {COPY_WATCHLIST_TABLE} (id,address,label,enabled,added_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(address) DO NOTHING", rows)
+            count = cur.rowcount
+            con.commit()
+            return count
+        finally:
+            con.close()
+
     def remove(self, address: str) -> bool:
         con = self._con()
         try:
@@ -426,7 +443,11 @@ class CopyWatchlist:
             con.close()
 
     def addresses(self, enabled_only: bool = True) -> list[str]:
-        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)]
+        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)
+                if not enabled_only or r["label"] != "wallet"]
+
+    def discovery_addresses(self):
+        return [r["address"] for r in self.get_entries(enabled_only=True)]
 
 
 # ---------------------------------------------------------------------------

@@ -442,7 +442,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   <button class="nav" data-view="sc" aria-label="Skaner" title="Skaner"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6-6"/></svg><span class="nav-label">Skaner</span></button>
   <button class="nav" data-view="wl" aria-label="Portfele" title="Portfele"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h5"/></svg><span class="nav-label">Portfele</span></button>
   <button class="nav" data-view="shadow" aria-label="Shadow LIVE" title="Shadow LIVE"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M3 15l5-6 4 4 8-9M15 4h5v5"/></svg><span class="nav-label">Shadow</span></button>
-  <button class="nav" data-view="cp" aria-label="Kopiowanie transakcji" title="Kopiowanie transakcji"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 012-2h10"/></svg><span class="nav-label">Kopiuj</span></button>
+  <button class="nav" data-view="cp" aria-label="Skaner portfeli" title="Skaner portfeli"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 012-2h10"/></svg><span class="nav-label">Portfele</span></button>
   <button class="nav" data-view="sr" aria-label="Bezpieczeństwo / on-chain" title="Bezpieczeństwo / on-chain"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span class="nav-label">Ochrona</span></button>
   <button class="nav" data-view="ss" aria-label="Statystyki" title="Statystyki"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="nav-label">Statystyki</span></button>
   <button class="nav" data-view="lg" aria-label="Logi" title="Logi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="nav-label">Logi</span></button>
@@ -748,26 +748,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     </div>
   </section>
   <div class="board"><div class="span2"><section>
-    <h2>Portfel — śledzone adresy</h2>
-    <div class="pad">
-    <div class="field">
-      <label for="watch_addresses">Dodaj portfele do obserwowania (po jednym adresie w wierszu; można też wkleić listę rozdzieloną przecinkami)</label>
-      <textarea id="watch_addresses" rows="3" placeholder="Adresy publiczne Solana — nigdy nie wklejaj kluczy prywatnych"></textarea>
-    </div>
-    <div class="actions">
-      <select id="watch_label" aria-label="Etykieta portfeli">
-        <option value="smart_money">Smart money</option>
-        <option value="kol">KOL</option>
-        <option value="whale">Whale</option>
-      </select>
-      <button id="watch_import" class="primary">Importuj do obserwowanych</button>
-      <span id="watch_msg" class="hint"></span>
-    </div>
-    <div class="hint">Import dodaje adresy do lokalnej listy obserwowanych. To nie pobiera ich automatycznie i nie kopiuje transakcji.</div>
-    <div class="sc"><table>
-      <thead><tr><th>Adres</th><th>Etykieta</th><th>Status</th><th></th></tr></thead>
-      <tbody id="watchlist_rows"></tbody>
-    </table></div>
+    <h2>Mój portfel</h2><div class="pad">
     <div id="wallet_card" class="hint">brak skonfigurowanego adresu (ustaw WALLET_ADDRESS w .env)</div>
     <div class="sc"><table id="wallet_table">
       <thead><tr><th>Pole</th><th class="num">Wartość</th></tr></thead>
@@ -781,6 +762,45 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   </section></div></div>
 </main>
 <main class="view" id="view-cp">
+  <section>
+    <h2>Skaner portfeli <span class="badge paper">PAPER</span></h2>
+    <div class="pad">
+      <div id="wd_status" role="status"></div>
+      <p class="hint">Zakupy na obserwowanych adresach wskazują tokeny do analizy. Strategie bota decydują o wejściu. Tryb wymaga webhooka Helius raw i trybu quote.</p>
+      <div class="actions">
+        <button id="wd_enable">Ustaw tylko portfele</button>
+        <button id="wd_sync">Synchronizuj z Helius</button>
+        <button onclick="showView('st')">Inne źródła</button>
+      </div>
+      <p class="hint">Po zmianie źródeł uruchom bota ponownie. Po każdej zmianie listy zsynchronizuj aktywne adresy z dedykowanym webhookiem.</p>
+      <div class="field">
+        <label for="watch_addresses">Publiczne adresy Solana · do 1000 na import</label>
+        <textarea id="watch_addresses" rows="4" placeholder="Wklej adres lub listę rozdzieloną przecinkami albo wierszami. Nigdy nie podawaj kluczy prywatnych."></textarea>
+      </div>
+      <div class="actions">
+        <input type="file" id="wd_file" accept=".txt,.csv,.json" aria-label="Plik z adresami">
+        <button class="primary" id="watch_import">Importuj do obserwowanych</button>
+      </div>
+      <div class="hint">TXT, jednokolumnowy CSV lub JSON z listą adresów albo obiektów z polem address. Typ konta sprawdzamy w Solana RPC. Tylko zwykłe portfele są włączane automatycznie.</div>
+      <p id="watch_msg" role="status" class="hint"></p>
+      <div class="actions"><strong id="wd_count"></strong>
+        <input type="search" placeholder="Szukaj adresu lub typu" aria-label="Filtr portfeli" id="wd_search">
+      </div>
+      <p class="hint">Aktywność od uruchomienia bota, maksymalnie ostatnia godzina. Liczymy wykryte zakupy na obsługiwanych DEX-ach. Kreska oznacza brak obserwacji.</p>
+      <div class="sc" style="max-height:360px"><table>
+        <thead><tr><th>Adres</th><th>Typ / etykieta</th><th>Zakupy · do 1 h</th><th>Status lokalny</th><th>Akcje</th></tr></thead>
+        <tbody id="watchlist_rows"></tbody>
+      </table></div>
+    </div>
+  </section>
+  <section>
+    <h2>Ostatni kandydaci z portfeli</h2>
+    <div class="sc" style="max-height:320px"><table>
+      <thead><tr><th>Czas</th><th>Portfel</th><th>Token przed filtrami</th></tr></thead>
+      <tbody id="wd_recent"></tbody>
+    </table></div>
+  </section>
+  <details id="wd_legacy"><summary>Poprzedni moduł kopiowania PAPER · osobne ustawienia i historia</summary>
   <section>
     <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
     <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
@@ -804,6 +824,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     </table></div>
     <div id="copy_consensus" class="hint"></div>
   </section>
+  </details>
 </main>
 <main class="view" id="view-sr">
   <div class="board"><div class="span2"><section>
@@ -875,6 +896,10 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <section class="st-group">
       <h2>Źródła kandydatów <span class="st-tag">po restarcie bota</span></h2>
       <div class="pad" id="st_src"></div>
+    </section>
+    <section class="st-group">
+      <h2>Zaawansowane <span class="st-tag">po restarcie bota</span></h2>
+      <div class="pad" id="st_adv"></div>
     </section>
     <section class="st-group">
       <h2>Doradca AI <span class="st-tag">po restarcie bota</span></h2>
@@ -1688,20 +1713,7 @@ function render(s) {
   </tr>`).join('') : empty(7, 'brak aktywnych lekcji'));
 
   // --- portfel (Stage 10) ---
-  const watchlist = s.watched_wallets || {};
-  const watchRows = watchlist.wallets || [];
-  $('watchlist_rows').innerHTML = watchRows.length ? watchRows.map(w => `<tr>
-    <td class="mono">${esc(w.address)}</td>
-    <td>${esc(w.label)}</td>
-    <td>${w.enabled ? 'aktywny' : 'wyłączony'}</td>
-    <td><button class="watch-remove" data-address="${esc(w.address)}">Usuń</button></td>
-  </tr>`).join('') : empty(4, watchlist.available
-    ? 'brak obserwowanych portfeli' : 'lista portfeli niedostępna');
-  document.querySelectorAll('.watch-remove').forEach(button => {
-    button.onclick = () => manageWatchlist({
-      action: 'remove', address: button.dataset.address
-    });
-  });
+  renderWalletDiscovery(s.watched_wallets || {});
 
   // --- copy trading (paper) ---
   const copy = s.copy_trading || {};
@@ -1842,7 +1854,7 @@ async function refresh() {
   const timer = setTimeout(() => ctl.abort(), 20000);
   try {
     // Dane Copy Trading są ciężkie (setki kB): dociągamy je tylko, gdy ta karta jest otwarta.
-    const copy = $('view-cp') && $('view-cp').classList.contains('active') ? '?copy=1' : '';
+    const copy = $('wd_legacy').open && $('view-cp').classList.contains('active') ? '?copy=1' : '';
     const r = await fetch('/api/state' + copy, {cache: 'no-store', signal: ctl.signal});
     if (!r.ok) throw new Error();
     const j = await r.json();
@@ -1957,7 +1969,10 @@ async function manageWatchlist(payload) {
     msg.textContent = result.msg || (result.ok ? 'ok' : 'błąd');
     msg.className = 'hint ' + (result.ok ? 'pos' : 'neg');
     if (result.ok) {
-      $('watch_addresses').value = '';
+      if (payload.action === 'discover') {
+        $('watch_addresses').value = '';
+        $('wd_file').value = '';
+      }
       refresh();
     }
   } catch (e) {
@@ -1966,11 +1981,59 @@ async function manageWatchlist(payload) {
   }
 }
 
-$('watch_import').onclick = () => manageWatchlist({
-  action: 'import',
-  addresses: $('watch_addresses').value,
-  label: $('watch_label').value,
-});
+let walletRows = [], walletActivity = {};
+const walletKinds = {wallet:'Portfel Solana', token:'Konto SPL / mint', program:'Program', unknown:'Nieznane konto', off_curve:'Poza krzywą (np. PDA)', other:'Inne konto'};
+function renderWalletDiscovery(data) {
+  walletRows = data.wallets || [];
+  const d = data.discovery || {};
+  walletActivity = d.activity || {};
+  const status = {webhook:'Odbiornik uruchomiony', missing_webhook:'Brak webhooka', unavailable:'Wymagany tryb quote i moduł portfeli'};
+  $('wd_status').textContent = 'Ustawione źródła: ' + (data.sources || '—') + ' · Ostatni zapis bota: ' + (status[d.status] || 'skaner portfeli wyłączony');
+  $('wd_count').textContent = data.available ? walletRows.filter(w=>w.enabled).length + ' aktywnych / ' + walletRows.length + ' adresów' : 'Lista niedostępna';
+  $('wd_recent').innerHTML = (d.recent || []).map(e => `<tr><td>${esc(new Date(e.ts*1000).toLocaleString())}</td>
+    <td>${copyLink('https://solscan.io/account/', e.address)}</td><td>${copyLink('https://dexscreener.com/solana/', e.mint)}</td></tr>`).join('') || empty(3,'Brak kandydatów w ostatnim zapisie bota');
+  drawWalletRows();
+}
+function drawWalletRows() {
+  const q = $('wd_search').value.trim().toLowerCase();
+  const html = walletRows.filter(w => (w.address+' '+(walletKinds[w.label] || w.label)).toLowerCase().includes(q)).map(w => `<tr>
+    <td class="mono">${esc(w.address)}</td><td>${esc(walletKinds[w.label] || w.label)}</td>
+    <td>${walletActivity[w.address] ? esc(walletActivity[w.address]) : '—'}</td>
+    <td>${w.enabled ? 'aktywny' : 'wyłączony'}</td>
+    <td>${['wallet','kol','smart_money','whale'].includes(w.label) ? '<button data-action="toggle">'+(w.enabled?'Wstrzymaj':'Włącz')+'</button>' : ''}
+    <button data-action="remove">Usuń</button></td></tr>`).join('') || empty(5,'Brak adresów do wyświetlenia');
+  const target = $('watchlist_rows');
+  if (target.lastHtml !== html) { target.innerHTML = html; target.lastHtml = html; }
+}
+$('wd_search').oninput = drawWalletRows;
+$('watchlist_rows').onclick = e => {
+  const action = e.target.dataset.action;
+  if (action) manageWatchlist({action, address:e.target.closest('tr').cells[0].textContent});
+};
+$('wd_file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (file.size > 60000) { $('watch_msg').textContent = 'Plik przekracza 60 kB. Podziel listę.'; return; }
+  $('watch_addresses').value = await file.text();
+};
+$('watch_import').onclick = async function() {
+  this.disabled = true;
+  try { await manageWatchlist({action:'discover', addresses:$('watch_addresses').value}); }
+  finally { this.disabled = false; }
+};
+$('wd_sync').onclick = () => {
+  const addresses = walletRows.filter(w=>w.enabled).map(w=>w.address).sort();
+  if (!addresses.length) { $('watch_msg').textContent = 'Brak aktywnych adresów.'; return; }
+  if (confirm('Zastąpić całą listę dedykowanego webhooka Helius? Prześlesz '+addresses.length+' aktywnych adresów.')) manageWatchlist({action:'sync',addresses});
+};
+$('wd_enable').onclick = async () => {
+  if (!confirm('Wyłączyć pozostałe źródła po restarcie? Bez webhooka Helius nie pojawią się nowi kandydaci.')) return;
+  try {
+    await adminCall('/api/admin/settings',{changes:{SCAN_SOURCES:'wallets'}});
+    $('watch_msg').textContent = 'Zapisano. Uruchom bota ponownie w trybie quote.';
+    refresh();
+  } catch(e) { $('watch_msg').textContent = e.message; }
+};
 $('start').onclick = () => action('/api/start');
 $('stop').onclick = () => action('/api/stop');
 
@@ -2012,11 +2075,24 @@ const ST_FIELDS = {
   SCAN_SOURCES: {group: 'st_src', label: 'Skąd bot bierze kandydatów', kind: 'checks',
     help: 'Zaznacz źródła. Każdy kandydat i tak przechodzi wszystkie filtry (płynność, wiek, RugCheck, ryzyka). Zmiana po restarcie bota.',
     options: {
+      wallets: ['Zakupy portfeli (PAPER)', 'Webhook Helius raw. Wyłącza moduł kopiowania. Odznacz pozostałe źródła, aby analizować tylko tokeny z portfeli.'],
       geckoterminal: ['GeckoTerminal: nowe pule', 'Obecne, domyślne źródło: najnowsze pule Solany.'],
       dexscreener_boosts: ['DexScreener: tokeny z boostami', 'Obecne, domyślne źródło: tokeny, za które ktoś zapłacił reklamę.'],
       pumpportal_migration: ['PumpPortal: migracje z pump.fun', 'Token właśnie przeszedł na PumpSwap, więc ma realną płynność. Darmowy strumień, bez klucza.'],
       pumpportal_new_token: ['PumpPortal: nowe tokeny pump.fun', 'Każdy świeżo wypuszczony token, trafia do bota po osiągnięciu minimalnego wieku. Darmowy strumień, bez klucza.']},
     warn: v => /pumpportal_new_token/.test(v) ? 'Wczesne tokeny pump.fun to większość rug pulli i honeypotów; filtry je odsiewają, ale ryzyko jest wyższe.' : (/pumpportal_migration/.test(v) ? 'Tokeny po migracji bywają pompowane i szybko spadają; filtry nadal obowiązują.' : '')},
+  RUGCHECK_IGNORE: {group: 'st_adv', label: 'Zdejmij limity RugCheck', kind: 'checks',
+    help: 'Zaznaczone ryzyko przestaje blokować wejście. Token z kilkoma flagami przejdzie dopiero, gdy zaznaczysz je wszystkie. Działa w PAPER i w LIVE. Mint authority, freeze authority i brak sprzedaży (honeypot) blokują zawsze.',
+    options: {
+      top10: ['Top 10 portfeli ma za dużo', 'Blokuje, gdy top 10 portfeli ma ponad 70% podaży.'],
+      single_holder: ['Jeden portfel ma za dużo', 'Blokuje, gdy jeden portfel ma około 40% podaży lub więcej.'],
+      high_ownership: ['Wysoka koncentracja', 'Blokuje, gdy największe portfele mają ponad 80% podaży.'],
+      lp_unlocked: ['Płynność niezablokowana', 'RugCheck nie podaje progu; sprawdzone zablokowane tokeny miały 100% niezablokowane. Twórca może ją wyciągnąć.'],
+      low_liquidity: ['Niska płynność wg RugCheck', 'RugCheck nie podaje progu; sprawdzone zablokowane tokeny miały od $0 do $431. Osobny próg „Minimalna płynność puli” nadal obowiązuje.'],
+      creator_history: ['Twórca robił już rug pulle', 'Bez liczby: wystarczy, że twórca już kiedyś zrobił rug pull.'],
+      symbol_mismatch: ['Niezgodny symbol', 'Bez liczby, tak albo nie.'],
+      missing_metadata: ['Brak metadanych', 'Bez liczby, tak albo nie.']},
+    warn: v => v ? 'Bot zacznie kupować tokeny, które RugCheck oznacza jako niebezpieczne. W LIVE to prawdziwe pieniądze.' : ''},
   AI_MODE: {group: 'st_ai', label: 'Tryb doradcy AI', kind: 'radio',
     options: {off: ['Wyłączony', 'AI nie jest używane.'],
               shadow: ['Shadow (test)', 'AI tylko zapisuje swoje werdykty do porównania; nie wpływa na bota.'],
@@ -2156,7 +2232,7 @@ function stUpdate() {
 
 function stRender() {
   const st = stData.settings;
-  for (const g of ['st_trade', 'st_src', 'st_ai', 'st_ntfy']) {
+  for (const g of ['st_trade', 'st_src', 'st_adv', 'st_ai', 'st_ntfy']) {
     $(g).innerHTML = Object.keys(ST_FIELDS).filter(k => ST_FIELDS[k].group === g && st[k]).map(k => stFieldHtml(k, st[k])).join('');
   }
   const nt = stData.ntfy, muted = new Set(nt.muted || []);

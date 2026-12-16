@@ -52,6 +52,7 @@ import paper_wallet
 import price_trail
 import trade_retention
 import helius_webhook
+import wallet_discovery
 import token_intel
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
@@ -182,7 +183,7 @@ MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka 
 MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
 if MAX_POSITION_USD <= 0:
     MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
-SCAN_SOURCES_ALL = ("geckoterminal", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
+SCAN_SOURCES_ALL = ("wallets", "geckoterminal", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
 SCAN_SOURCES_DEFAULT = "geckoterminal,dexscreener_boosts"   # dotychczasowe zachowanie
 SCAN_SOURCES = [x for x in (s.strip() for s in os.getenv("SCAN_SOURCES", "geckoterminal,dexscreener_boosts").split(","))
                 if x in SCAN_SOURCES_ALL] or SCAN_SOURCES_DEFAULT.split(",")
@@ -645,6 +646,16 @@ def parse_ds_pair(it):
         _source="dexscreener", _flow_window="m5",
     )
 
+# klucz z ustawień -> nazwa ryzyka "danger" w odpowiedzi RugCheck
+RUGCHECK_RISKS = {
+    "top10": "top 10 holders high ownership", "single_holder": "single holder ownership",
+    "high_ownership": "high ownership", "lp_unlocked": "large amount of lp unlocked",
+    "low_liquidity": "low liquidity", "creator_history": "creator history of rugged tokens",
+    "symbol_mismatch": "symbol mismatch", "missing_metadata": "missing metadata",
+}
+RUGCHECK_IGNORE = {RUGCHECK_RISKS[k.strip()] for k in os.getenv("RUGCHECK_IGNORE", "").split(",")
+                   if k.strip() in RUGCHECK_RISKS}
+
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
 class LiveSource:
@@ -681,7 +692,8 @@ class LiveSource:
             ds_headers["X-API-Key"] = DS_API_KEY
         j = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
                      None, ds_headers, tries=2, timeout=15) or {}
-        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])]
+        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])
+                 if via != "wallets" or p.get("chainId") == "solana"]
         if via:
             pairs = sorted(pairs, key=lambda p: -(p["liq"] or 0))   # główna pula tokenu pierwsza
             for p in pairs:
@@ -709,7 +721,7 @@ class LiveSource:
                     "pumpportal_migration": lambda: self._pump_pools("pumpportal_migration"),
                     "pumpportal_new_token": lambda: self._pump_pools("pumpportal_new_token")}
         allp = []
-        for name in SCAN_SOURCES_ALL:
+        for name in fetchers:
             if name not in SCAN_SOURCES:
                 continue
             try:
@@ -727,7 +739,7 @@ class LiveSource:
             out.append(p)
             if p.get("_source") == "dexscreener":
                 self._ds_pools.add(p["pool"])
-        if not out:
+        if not out and SCAN_SOURCES != ["wallets"]:
             log.warning(f"Skan: brak pul ({'+'.join(SCAN_SOURCES)})")
         return out
 
@@ -888,7 +900,8 @@ class LiveSource:
                      headers=headers, timeout=SAFE_HTTP_TIMEOUT, tries=1)
         if j is None:
             return (not REQUIRE_RUGCHECK), "RugCheck niedostępny", 60.0
-        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"]
+        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"
+               and str(r.get("name", "")).lower() not in RUGCHECK_IGNORE]
         if bad:
             return False, f"RugCheck danger: {bad}", SAFE_TTL_SEC
         return True, "ok", SAFE_TTL_SEC
@@ -1138,6 +1151,9 @@ class Engine:
         self.live_review = {}
         self._state_unreadable = False
         self._live_wait_seen = {}
+        self.discovery = wallet_discovery.Discovery()
+        self._watched_until = 0.0
+        self._watched_addresses = set()
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_decider = CopyDecisionEngine(
             risk_authorizer=self.authorize_copy_trade,
@@ -1296,7 +1312,7 @@ class Engine:
         if len(done) > 5000:                        # stan nie może rosnąć bez końca; wypadają najstarsze
             done = done[-5000:]
             self.done = OrderedSet.fromkeys(done)
-        payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
+        payload = {"wallet_discovery": self.discovery.snapshot(), "pos": self.pos, "done": done, "live_net": self.live_net,
                    "live_peak": self.live_peak, "day_loss": self.day_loss,
                    "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
                    "day": self.day.isoformat(),
@@ -1385,8 +1401,26 @@ class Engine:
     # --- skan nowych pul
     def scan(self, src):
         """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
+        self._add_pools(src.new_pools() or [])
+
+    def scan_wallets(self, src):
+        if LIVE_MODE != "quote":
+            return
+        known = {w["p"].get("mint") for w in self.watch.values()}
+        batch = [m for m in self.discovery.take() if m not in known]
+        if not batch:
+            return
+        pools = {}
+        for pair in src._ds_tokens(batch, via="wallets"):
+            if pair["mint"] in batch and pair["pool"] and pair["price"] > 0:
+                pools.setdefault(pair["mint"], pair)  # sorted by liquidity
+        src._ds_pools.update(p["pool"] for p in pools.values())
+        self._add_pools(pools.values())
+        if not self.watch:
+            self._save()  # tick skips the save without open pools
+
+    def _add_pools(self, pools):
         done = self.done_pools()
-        pools = src.new_pools() or []
         events = []
         for p in pools:
             if p.get("pool") and p["pool"] not in self.watch and p["pool"] not in done:
@@ -3373,13 +3407,22 @@ class Engine:
         """Sygnały kopiowania z jednej transakcji `raw` webhooka Helius."""
         if self._copy_trader is None:
             return []
-        self._copy_trader.auto_copy = COPY_AUTO_COPY
-        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
         try:
-            watched = set(self._copy_trader.watchlist.addresses(enabled_only=True))
+            watchlist = self._copy_trader.watchlist
+            if "wallets" in SCAN_SOURCES:
+                if time.monotonic() >= self._watched_until:
+                    self._watched_addresses = set(watchlist.discovery_addresses())
+                    self._watched_until = time.monotonic() + 3
+                watched = self._watched_addresses
+            else:
+                watched = set(watchlist.addresses(enabled_only=True))
         except Exception as e:
             log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
             return []
+        if "wallets" in SCAN_SOURCES:
+            return self.discovery.receive(tx, watched) if LIVE_MODE == "quote" else []
+        self._copy_trader.auto_copy = COPY_AUTO_COPY
+        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
         sig, out = helius_webhook.signature(tx), []
         for prev, cur in helius_webhook.snapshots(tx, watched):
             addr = cur["address"]
@@ -3531,6 +3574,10 @@ def _watch_webhook(webhook_id: str, key: str):
 
 def _start_copy_source(eng) -> str:
     """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
+    discovery = "wallets" in SCAN_SOURCES
+    if discovery and (LIVE_MODE != "quote" or eng._copy_trader is None):
+        eng.discovery.status = "unavailable"
+        return "unavailable"
     secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
     if secret:
         def handle(tx):
@@ -3555,7 +3602,13 @@ def _start_copy_source(eng) -> str:
                                      daemon=True, name="webhook-watch").start()
                 else:
                     log.warning("webhook: brak klucza Helius w SOLANA_RPC; bez ponownego włączania")
+            if discovery:
+                eng.discovery.status = "webhook"
             return "webhook"
+    if discovery:
+        eng.discovery.status = "missing_webhook"
+        log.error("Skaner portfeli wymaga webhooka Helius. Odpytywanie wyłączone.")
+        return "missing_webhook"
     _start_copy_thread(eng)
     return "polling"
 
@@ -3670,12 +3723,14 @@ def main():
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
+    next_wallet = next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
     next_retention = next_switches = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
+    log.info(f"Źródło zdarzeń portfeli: {_start_copy_source(eng)}")
+    if "wallets" in SCAN_SOURCES and LIVE_MODE == "quote":
+        eng._save()
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
@@ -3688,7 +3743,10 @@ def main():
             if t >= next_retention:
                 next_retention = t + 86400.0
                 _loop_step("retention", lambda: daily_retention(eng))
-            if t >= next_scan:
+            if "wallets" in SCAN_SOURCES and t >= next_wallet:
+                next_wallet = t + 5.0
+                _loop_step("wallets", lambda: eng.scan_wallets(src))
+            if SCAN_SOURCES != ["wallets"] and t >= next_scan:
                 next_scan = t + SCAN_SEC
                 _loop_step("scan", lambda: eng.scan(src))
             if t >= next_tick:                  # wejścia + papierowe wyjścia

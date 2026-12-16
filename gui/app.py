@@ -881,6 +881,8 @@ def snapshot(include_copy=True):
     onchain = _onchain_payload()
     wallet = _wallet_payload()
     watched_wallets = _watchlist_payload()
+    watched_wallets["discovery"] = state.get("wallet_discovery") or {}
+    watched_wallets["sources"] = config_get("SCAN_SOURCES", "geckoterminal,dexscreener_boosts")
     copy_trading = _copy_trading_payload() if include_copy else None
     rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
         "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
@@ -1876,11 +1878,44 @@ def _strategy_intelligence_payload() -> dict:
 
 
 def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
-    """Add/import or remove watched addresses; never fetches or trades."""
+    """Manage public watch addresses. No signing or order execution."""
     if not _HAVE_WATCHLIST:
         return False, "moduł listy portfeli niedostępny", {}
     action = str(payload.get("action") or "import")
     watchlist = CopyWatchlist()
+    if action == "discover":
+        import wallet_discovery
+        raw = payload.get("addresses")
+        try:
+            addresses = wallet_discovery.parse_addresses(raw if isinstance(raw, str) else "")
+        except (ValueError, RecursionError):
+            return False, "Nieprawidłowy adres lub format. Podaj do 1000 publicznych adresów Solana.", {}
+        try:
+            accounts = wallet_discovery.inspect_accounts(addresses, config_get("SOLANA_RPC", SETUP.PUBLIC_RPC))
+        except ValueError:
+            return False, "Nie udało się sprawdzić kont w RPC. Nic nie zapisano.", {}
+        count = watchlist.import_accounts(accounts)
+        valid = sum(kind == "wallet" for kind in accounts.values())
+        return True, (f"Dodano {count} nowych adresów. Rozpoznane portfele: {valid}/{len(accounts)}. "
+                      "Pozostałe nowe konta są wyłączone. Zaktualizuj listę w Helius."), {"imported": count}
+    if action == "toggle":
+        address = str(payload.get("address", ""))
+        row = next((r for r in watchlist.get_entries() if r["address"] == address), None)
+        if not row or row["label"] not in ("wallet", LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE):
+            return False, "To konto nie jest rozpoznanym portfelem.", {}
+        ok = watchlist.set_enabled(address, not row["enabled"])
+        return ok, "Zmieniono status. Zaktualizuj listę w Helius.", {}
+    if action == "sync":
+        import helius_webhook
+        addresses = watchlist.discovery_addresses()
+        if not addresses or payload.get("addresses") != sorted(addresses):
+            return False, "Lista jest pusta lub zmieniona. Odśwież panel.", {}
+        ok = helius_webhook.sync_addresses(
+            config_get("HELIUS_WEBHOOK_ID"), helius_webhook.api_key(config_get("SOLANA_RPC")),
+            config_get("HELIUS_WEBHOOK_SECRET"), addresses)
+        if not ok:
+            return False, "Brak potwierdzenia synchronizacji. Sprawdź webhook raw, ID, sekret i klucz Helius.", {}
+        return True, f"Helius potwierdził listę {len(addresses)} adresów.", {}
     if action == "remove":
         address = str(payload.get("address") or "").strip()
         if not address:
@@ -2733,6 +2768,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not isinstance(payload, dict):
                 self._json({"ok": False, "msg": "oczekiwano obiektu JSON"}, 400)
+                return
+            if payload.get("action") == "sync" and not self._admin_ok():
                 return
             ok, msg, extra = _manage_watchlist(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
