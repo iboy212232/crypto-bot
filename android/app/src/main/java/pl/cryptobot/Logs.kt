@@ -64,8 +64,9 @@ internal fun LogScreen(activity: MainActivity, snap: Snapshot, back: () -> Unit)
     var module by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     val today = LocalDate.now()
-    val entries by produceState(emptyList<LogEntry>(), snap.log) {
-        value = withContext(Dispatchers.Default) { parseLogs(snap.log) }
+    var entries by remember { mutableStateOf(emptyList<LogEntry>()) }
+    LaunchedEffect(snap.log) {
+        entries = withContext(Dispatchers.Default) { parseLogs(snap.log) }
     }
     val matches = remember(entries, day, today, module, query) {
         entries.filter { it.matches(day,today,module,query) }
