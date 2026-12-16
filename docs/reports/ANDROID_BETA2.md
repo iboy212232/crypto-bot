@@ -30,7 +30,7 @@ Porównanie z plikami w `design/cryptobot-v2` z commitu `e76ff88`. Bazą UI jest
 | 24 | Connections | Test RPC i ustawienia kluczy API | Brak równoczesnego pomiaru opóźnień wszystkich dostawców |
 | 25 | AIML | Doradca AI, model ML, trening, walidacja i mnożniki | Brak przebiegu accuracy i feature importance |
 | 26 | DataManagement | Eksport, podgląd importu, przywracanie danych, diagnostyka | Brak przycisku czyszczenia cache i pełnego transferu SHADOW |
-| 27 | Logs | Dziennik techniczny, filtrowanie, wyszukiwanie i udostępnienie | Brak filtrów po wszystkich modułach |
+| 27 | Logs | Logi z godziną, poziomem i modułem, liczniki, filtry daty i źródła, wyszukiwanie, kopiowanie i eksport TXT | Widok obejmuje ostatnie 64 KiB, bez gwarancji siedmiu dni. Starsze wpisy mają moduł ustalany z prefiksu |
 | 28 | Notifications | Aplikacja, lokalne kanały transakcji, ostrzeżeń i obserwowanych tokenów | Brak skrzynki i godzin ciszy |
 | 29 | Appearance | Aplikacja, motyw ciemny, jasny i systemowy | Brak wyboru waluty i kolorów wykresów |
 | 30 | Language | Interfejs po polsku | Brak przełączania PL/EN/System |
@@ -46,7 +46,7 @@ Porównanie z plikami w `design/cryptobot-v2` z commitu `e76ff88`. Bazą UI jest
 ## Weryfikacja
 
 - `python -m pytest -q tests ml/tests/test_copy_stage2.py` — 751 zaliczonych, 6 pominiętych, 185 zaliczonych podtestów.
-- `gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug` — 4 testy Kotlin, kompilacja zakończona, 0 błędów i 5 ostrzeżeń. Ostrzeżenia dotyczą dwóch wersji zależności, obsługi ChromeOS x86_64, synchronicznego zapisu preferencji przed restartem i blokady uśpienia bez limitu czasu.
+- `gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug` — 7 testów Kotlin, kompilacja zakończona, 0 błędów i 5 ostrzeżeń. Ostrzeżenia dotyczą dwóch wersji zależności, obsługi ChromeOS x86_64, synchronicznego zapisu preferencji przed restartem i blokady uśpienia bez limitu czasu.
 - Aplikacja testowa ma osobny pakiet `pl.cryptobot.beta.debug`. Wymaga Androida od API 26 i arm64-v8a. Nie przejmuje ustawień ani historii poprzedniej instalacji.
 
 ## Do sprawdzenia na urządzeniu

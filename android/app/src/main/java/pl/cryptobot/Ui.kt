@@ -1,8 +1,5 @@
 package pl.cryptobot
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Intent
 import android.os.PowerManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -201,7 +198,7 @@ fun App(activity: MainActivity) {
                                         }
                                     } }
                                 }
-                                "log" -> Column { BackHeader("Log") { detail = null }; LogScreen(activity, snap.log) }
+                                "log" -> LogScreen(activity, snap) { detail = null }
                                 "tutorial" -> Screen {
                                     item { BackHeader("Samouczek") { detail = null } }
                                     item { Button(onClick = { detail = null; tour = 0 }) { Text("Rozpocznij przewodnik") } }
@@ -329,9 +326,9 @@ private fun Header(tab: Tab, mode: String, open: () -> Unit) {
 }
 
 @Composable
-private fun AppIcon(icon: String, color: Color) {
+internal fun AppIcon(icon: String, color: Color, sizeDp: Int = 22) {
     val path = remember(icon) { PathParser().parsePathString(icon).toPath() }
-    Canvas(Modifier.size(22.dp)) {
+    Canvas(Modifier.size(sizeDp.dp)) {
         scale(size.width / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
             drawPath(path, color, style = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
@@ -628,39 +625,6 @@ private fun TradesScreen(d: JSONObject?, open: (String) -> Unit) {
 }
 
 @Composable
-private fun LogScreen(activity: MainActivity, lines: List<String>) {
-    var filter by rememberSaveable { mutableStateOf(0) }
-    var query by rememberSaveable { mutableStateOf("") }
-    val shown = lines.filter {
-        when (filter) {
-            1 -> " ERROR " in it || " WARNING " in it || "błęd" in it
-            3 -> " INFO " in it
-            4 -> " WARNING " in it
-            5 -> " DEBUG " in it
-            2 -> "WEJŚCIE" in it || "WYJŚCIE" in it
-            else -> true
-        } && it.contains(query, ignoreCase = true)
-    }
-    Column(Modifier.fillMaxSize().padding(16.compactDp, 4.dp), verticalArrangement = Arrangement.spacedBy(8.compactDp)) {
-        Chips(listOf("Wszystko", "Problemy", "Transakcje", "Info", "Warn", "Debug"), filter) { filter = it }
-        OutlinedTextField(query, { query = it }, label = { Text("Szukaj w logu") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true) {
-            items(shown.asReversed()) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
-            OutlinedButton(onClick = {
-                activity.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("log", shown.joinToString("\n")))
-            }, modifier = Modifier.weight(1f)) { Text("Kopiuj") }
-            OutlinedButton(onClick = {
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shown.joinToString("\n"))
-                activity.startActivity(Intent.createChooser(send, "Udostępnij log"))
-            }, modifier = Modifier.weight(1f)) { Text("Udostępnij") }
-        }
-    }
-}
-
-@Composable
 private fun SettingsScreen(activity: MainActivity, data: JSONObject?, openLog: () -> Unit, open: (String) -> Unit) = Screen {
     item { SectionTitle("Handel") }
     item { SettingsRow("Tryb i gotowość LIVE") { open("mode") } }
@@ -682,7 +646,7 @@ private fun SettingsScreen(activity: MainActivity, data: JSONObject?, openLog: (
         }
     }
     item { SectionTitle("Dane i diagnostyka") }
-    item { SettingsRow("Log", "Wyszukiwanie i udostępnianie wpisów", openLog) }
+    item { SettingsRow("Logi", "Poziomy, moduły i eksport do pliku", openLog) }
     item { SettingsRow("Eksport danych") { open("export") } }
     item { SettingsRow("Import danych", "Podgląd pliku przed zatwierdzeniem") { open("import") } }
     item { SectionTitle("AI i uczenie maszynowe") }

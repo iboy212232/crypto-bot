@@ -50,6 +50,28 @@ def redact(text):
     return _SENSITIVE.sub("[ukryto]", text)
 
 
+class PhoneLogFormatter(logging.Formatter):
+    """Tag Android entries at their source. Keep third-party logger names out of the UI."""
+
+    def format(self, record):
+        origin = f"{record.name}.{record.module}.{record.funcName}".lower()
+        for module, signals in (
+            ("rugcheck", ("rugcheck",)),
+            ("rpc", ("rpc",)),
+            ("risk", ("risk", "hard_limit", "kill_switch", "drawdown")),
+            ("scanner", ("scan", "gecko", "dexscreener", "fetch_pools")),
+            ("executor", ("shadow_wallet", "jupiter", "_entries", "_entry", "_sell",
+                          "_buy", "_close_position", "execution", "_exit")),
+            ("ml", ("ml_base", "strategy_learner", "predict", "ai_advisor")),
+        ):
+            if any(signal in origin for signal in signals):
+                break
+        else:
+            module = "bot"
+        record.phone_module = module
+        return super().format(record)
+
+
 class BotLog:
     """Jeden strumień dla logging i print. faulthandler potrzebuje stałego deskryptora."""
 
@@ -128,7 +150,9 @@ def run_bot(data_dir, service=None):
     # Strumienie Chaquopy nie mają fileno(), a faulthandler w pętli bota go wymaga.
     sys.stdout = sys.stderr = BotLog(log_path)
     # ekran mógł zaimportować dex_bot wcześniej (ten sam proces): przepnij logi na plik
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
+    handler = logging.StreamHandler()
+    handler.setFormatter(PhoneLogFormatter("%(asctime)s %(levelname)s [%(phone_module)s] %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     try:
         import numpy, pandas, sklearn   # noqa: E401,F401 - sprawdzenie bibliotek ML na telefonie
         print(f"ML: numpy {numpy.__version__}, pandas {pandas.__version__}, sklearn {sklearn.__version__}")

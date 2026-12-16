@@ -1,3 +1,4 @@
+import logging
 import os
 import subprocess
 import sys
@@ -89,3 +90,12 @@ class NoSoldersTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_phone_log_formatter_tags_sources():
+    fmt = android_entry.PhoneLogFormatter("%(levelname)s [%(phone_module)s] %(message)s")
+    for func, module in (("scan","scanner"), ("_rpc_hard","rpc"), ("_risk_mult","risk"),
+                         ("_entries","executor"), ("_rugcheck","rugcheck"), ("main","bot")):
+        record = logging.LogRecord("dexbot", logging.WARNING, "dex_bot.py", 1,
+                                   "test %d", (4,), None, func)
+        assert fmt.format(record) == f"WARNING [{module}] test 4"
