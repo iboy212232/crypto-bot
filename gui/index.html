@@ -395,8 +395,12 @@ pre#logs{max-height:calc(100dvh - 160px);min-height:320px;font-family:var(--mono
 #view-shl .field input{width:100%}
 #view-ai .board{grid-template-columns:minmax(0,1fr)}
 @media (min-width:1280px){
-  #view-st .st-wrap,#view-st #st_form{max-width:none;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
-  #view-st .st-wrap>:is(.st-head,#st_load,#st_form),#view-st #st_form>.st-bar{grid-column:1/-1}
+  #view-st .st-wrap{max-width:none;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  #view-st .st-wrap>:is(.st-head,#st_load,#st_form){grid-column:1/-1}
+  /* kolumny zamiast siatki: sekcje mają bardzo różną wysokość */
+  #view-st #st_form:not([hidden]){display:block;max-width:none;columns:2;column-gap:14px}
+  #view-st #st_form>.st-group{break-inside:avoid;margin-bottom:14px}
+  #view-st #st_form>.st-bar{column-span:all}
   #view-st .st-row{grid-template-columns:1fr}
   #view-wl.active{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:16px;align-items:start}
   #view-wl.active>.board{grid-template-columns:minmax(0,1fr)}
