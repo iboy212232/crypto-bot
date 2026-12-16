@@ -150,7 +150,8 @@ fun App(activity: MainActivity) {
                             when (section) {
                                 0 -> PortfolioScreen(activity, { section = 1 }) { detail = it }
                                 1 -> TradesScreen(snap.data) { detail = "trade:$it" }
-                                else -> WatchListScreen(activity, snap.data, { section = 0 }) { detail = "watch:$it" }
+                                2 -> WatchListScreen(activity, snap.data, { section = 0 }) { detail = "watch:$it" }
+                                3 -> ShadowScreen(activity)
                             }
                         }
                         Tab.LOG -> LogScreen(activity, snap.log)

@@ -1,6 +1,8 @@
 package pl.cryptobot
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -22,7 +24,9 @@ private fun usd(v: Double) = "%.2f $".format(PL, v)
 
 @Composable
 internal fun SectionTabs(selected: Int, select: (Int) -> Unit) {
-    Box(Modifier.padding(horizontal = 16.dp)) { Chips(listOf("Portfel", "Historia", "Podgląd"), selected, select) }
+    Box(Modifier.padding(horizontal = 16.dp).horizontalScroll(rememberScrollState())) {
+        Chips(listOf("Portfel", "Historia", "Podgląd", "Shadow"), selected, select)
+    }
 }
 
 /** Wartość, zmiana w wybranym okresie i wykres z punktów [ts, usd]. */

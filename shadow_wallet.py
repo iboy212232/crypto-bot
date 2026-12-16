@@ -39,12 +39,12 @@ def connection(path, write=False):
         db.close()
 
 
-def initialize(path, arms):
+def initialize(path, arms, *, mode="shadow"):
     with connection(path, True) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS control(
             id INTEGER PRIMARY KEY, config TEXT, revision INTEGER, heartbeat REAL, seconds REAL,
             changed REAL)""")
-        db.execute("INSERT OR IGNORE INTO control VALUES(1,?,0,0,0,0)", (json.dumps(DEFAULTS),))
+        db.execute("INSERT OR IGNORE INTO control VALUES(1,?,0,0,0,0)", (json.dumps(dict(DEFAULTS, mode=mode)),))
         db.execute("""CREATE TABLE IF NOT EXISTS accounts(
             arm TEXT PRIMARY KEY, cash INTEGER, high INTEGER, day TEXT, daily INTEGER,
             position TEXT, note TEXT, skipped INTEGER)""")

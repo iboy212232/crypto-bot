@@ -18,6 +18,7 @@ DATA_FILES = {
     "DEX_MEMORY_LOG": "dex_memory.jsonl",
     "DEX_EXECUTION_FILE": "dex_execution.jsonl",
     "CRYPTBOT_DB_PATH": "ml_events.sqlite3",
+    "DEX_LEDGER_DB": "trades.sqlite3",
 }
 
 # profil "telefon": tylko wartości domyślne, .env użytkownika ma pierwszeństwo
@@ -26,7 +27,10 @@ PHONE_DEFAULTS = {
 }
 
 # v1 nie handluje prawdziwymi środkami, cokolwiek mówi .env
-FORCED = {"LIVE_MODE": "quote", "LIVE_CONFIRM": ""}
+FORCED = {"LIVE_MODE": "quote", "LIVE_CONFIRM": "", "CRYPTOBOT_ANDROID": "1",
+          "COPY_LIVE_ENABLED": "NO", "COPY_DECISION_ENABLED": "false",
+          "SHADOW_ENABLED": "true", "WALLET_PRIVATE_KEY": "", "SOLANA_KEYPAIR_PATH": "",
+          "DATABASE_URL": "", "MARKET_DATA_DATABASE_URL": ""}
 
 
 def _trim_log(path):
@@ -79,7 +83,7 @@ def _engine():
     return dex_bot
 
 
-def run_bot(data_dir):
+def run_bot(data_dir, service=None):
     log_path = configure(data_dir)
     os.chdir(data_dir)   # ścieżki względne (domyślne w modułach) lądują w danych apki
     # Strumienie Chaquopy nie mają fileno(), a faulthandler w pętli bota go wymaga.
@@ -91,4 +95,7 @@ def run_bot(data_dir):
         print(f"ML: numpy {numpy.__version__}, pandas {pandas.__version__}, sklearn {sklearn.__version__}")
     except Exception as e:
         print(f"ML: biblioteki niedostępne: {e}")
-    _engine().main()
+    engine = _engine()
+    if service is not None:
+        engine.mobile_notify = service.onBotEvent
+    engine.main()

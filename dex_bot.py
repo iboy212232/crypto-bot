@@ -66,9 +66,17 @@ try:
 except Exception:
     pass
 
+PHONE = os.getenv("CRYPTOBOT_ANDROID") == "1"
+mobile_notify = None
+
+
 def _notify(event, key, title, body):
     """ntfy: tylko kolejka w bazie, bez sieci; błąd powiadomień nie dotyka handlu."""
     try:
+        if PHONE:
+            if mobile_notify is not None:
+                mobile_notify(event, key, title, body)
+            return
         from settings_admin import notify
         notify.emit(event, key, title, body)
     except Exception as e:
@@ -1983,6 +1991,8 @@ class Engine:
             wallet = getattr(self, "shadow_wallet", None)
             if wallet is not None and LIVE_MODE == "quote":
                 wallet.submit(pos)
+            if PHONE:
+                return
             # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
             adapter = self._jupiter_adapter()
             threading.Thread(
@@ -3578,7 +3588,7 @@ def daily_retention(eng):
                                           f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
         except Exception as e:      # następna próba za dobę; nie blokuje czyszczenia portfeli
             log.warning(f"[RETENCJA] transakcje: pominięto: {e}")
-    if WALLET_RETENTION_DAYS <= 0:
+    if PHONE or WALLET_RETENTION_DAYS <= 0:
         return None
     worker = threading.Thread(target=_prune_wallet_history, name="wallet-retention", daemon=True)
     worker.start()
@@ -3615,14 +3625,22 @@ def main():
     if LIVE_MODE == "quote" and SHADOW_ENABLED and JupiterQuoteAdapter is not None:
         try:
             import shadow_wallet
+            if PHONE:
+                shadow_wallet.initialize(shadow_wallet.database(STATE_FILE), ARMS, mode="paper")
             eng.shadow_wallet = shadow_wallet.start(
                 shadow_wallet.database(STATE_FILE), ARMS, eng._jupiter_adapter(), _notify)
         except Exception:
             log.exception("Nie uruchomiono portfela SHADOW")
     if LIVE_MODE != "live":
         eng._save()
+    if not PHONE:
+        _start_server_workers()
+    _run_engine(eng, src)
+
+
+def _start_server_workers():
     _start_rejection_observer()
-    token_intel.start_stream(log)   # no-op bez PUMPPORTAL_STREAM=true lub źródła pumpportal_* w SCAN_SOURCES
+    token_intel.start_stream(log)
     try:
         from settings_admin import notify
         notify.start_worker()
@@ -3633,6 +3651,9 @@ def main():
                     f"Bot uruchomiony, tryb {LIVE_MODE}.")
     except Exception as e:
         log.warning(f"ntfy: nie uruchomiono: {e}")
+
+
+def _run_engine(eng, src):
     label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
@@ -3643,7 +3664,8 @@ def main():
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
+    if not PHONE:
+        log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)

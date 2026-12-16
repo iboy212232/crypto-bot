@@ -14,6 +14,39 @@ def _app(data_dir):
     return app
 
 
+def _shadow(data_dir):
+    android_entry.configure(data_dir, trim=False)
+    import shadow_wallet as sw
+    import dex_bot
+    path = sw.database(os.environ["DEX_STATE_FILE"])
+    if not path.exists():
+        sw.initialize(path, dex_bot.ARMS, mode="paper")
+    return sw, path
+
+
+def shadow_state(data_dir):
+    sw, path = _shadow(data_dir)
+    return json.dumps(dict(ok=True, **sw.report(path)), allow_nan=False)
+
+
+def shadow_update(data_dir, changes_json):
+    sw, path = _shadow(data_dir)
+    try:
+        sw.configure(path, json.loads(changes_json))
+    except ValueError as exc:
+        return json.dumps(dict(ok=False, message=str(exc)))
+    return shadow_state(data_dir)
+
+
+def replay(data_dir, options_json):
+    import android_replay
+    try:
+        result = android_replay.run(data_dir, json.loads(options_json))
+        return json.dumps(dict(ok=True, **result), allow_nan=False)
+    except ValueError as exc:
+        return json.dumps(dict(ok=False, message=str(exc)))
+
+
 def _closes(candles):
     return [[c[0], c[4]] for c in candles or []]
 

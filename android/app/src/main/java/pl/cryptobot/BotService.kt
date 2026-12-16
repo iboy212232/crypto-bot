@@ -48,7 +48,7 @@ class BotService : Service() {
             worker = thread(name = "dex-bot") {
                 try {
                     startPython(this)
-                    Python.getInstance().getModule("android_entry").callAttr("run_bot", filesDir.absolutePath)
+                    Python.getInstance().getModule("android_entry").callAttr("run_bot", filesDir.absolutePath, this)
                 } catch (e: Throwable) {
                     File(filesDir, "bot.log").appendText("Bot zakończył się błędem: ${e.stackTraceToString()}\n")
                 }
@@ -65,6 +65,26 @@ class BotService : Service() {
             startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
         }
         Process.killProcess(Process.myPid())
+    }
+
+    // Called by the embedded Python worker. Android deduplicates by tag and id.
+    fun onBotEvent(event: String, key: String, title: String, body: String) {
+        if (event !in setOf("shadow_trade", "shadow_problem", "position_closed", "bot_stalled", "kill_switch")) return
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
+        val channel = if (event == "shadow_trade" || event == "position_closed") "trades" else "warnings"
+        manager.createNotificationChannel(NotificationChannel(channel,
+            if (channel == "trades") "Transakcje symulowane" else "Problemy i limity",
+            if (channel == "trades") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val item = Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title).setContentText(body).setContentIntent(open)
+            .setOnlyAlertOnce(true).setAutoCancel(true).build()
+        try {
+            manager.notify("$event:$key", 2, item)
+        } catch (_: SecurityException) {
+            // Permission may have been revoked since the channel check.
+        }
     }
 
     private fun notification(): Notification {

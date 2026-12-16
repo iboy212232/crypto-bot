@@ -22,8 +22,8 @@ android {
         applicationId = "pl.cryptobot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.0-alpha3"
+        versionCode = 4
+        versionName = "0.1.0-alpha4"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true }
@@ -37,10 +37,12 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.10"
+        System.getenv("CHAQUOPY_BUILD_PYTHON")?.let { buildPython(it) }
         extractPackages("ml", "gui", "tools")
         pip {
             install("requests")
             install("python-dotenv")
+            install("tzdata")
             install("numpy==1.23.3")
             install("pandas==2.1.3")
             install("scipy==1.8.1")
