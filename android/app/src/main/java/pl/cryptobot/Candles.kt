@@ -25,7 +25,7 @@ internal fun ScanCandles(prices: JSONArray) {
         }, seconds)
     }
     if (buckets.isEmpty()) {
-        Note("Brak obserwacji ceny dla tego tokena")
+        Note(bi("Brak obserwacji ceny dla tego tokena","No price observations for this token"))
         return
     }
     val low = buckets.minOf { it.second.min() }
@@ -33,7 +33,7 @@ internal fun ScanCandles(prices: JSONArray) {
     val up = Plus
     val down = Minus
     val grid = Line
-    Note("Min %.6g · maks %.6g".format(PL,low,high))
+    Note(bi("Min %.6g · maks %.6g","Min %.6g · max %.6g").format(displayLocale,low,high))
     Canvas(Modifier.fillMaxWidth().height(150.dp).padding(vertical=6.dp)) {
         fun y(price: Double) = if (high == low) size.height/2 else size.height*((high-price)/(high-low)).toFloat()
         val step = size.width/buckets.size
@@ -48,8 +48,8 @@ internal fun ScanCandles(prices: JSONArray) {
             drawRect(color,Offset(x-width/2,y(maxOf(open,close))),Size(width,kotlin.math.abs(y(open)-y(close)).coerceAtLeast(2f)))
         }
     }
-    val format = SimpleDateFormat("dd.MM HH:mm",PL)
+    val format = SimpleDateFormat(shortDate+" HH:mm",displayLocale)
     fun time(bucket: Long) = format.format(Date(bucket*seconds*1000L))
     Pair2(time(buckets.first().first),time(buckets.last().first))
-    Note("Próbki skanera · pominięto okresy bez obserwacji")
+    Note(bi("Próbki skanera · pominięto okresy bez obserwacji","Scanner samples · periods without observations omitted"))
 }

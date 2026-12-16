@@ -16,11 +16,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.chaquo.python.Python
 import java.text.SimpleDateFormat
 import java.util.Date
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,7 +25,7 @@ internal fun JSONObject.num(key: String): Double? = if (isNull(key)) null else g
 
 internal fun clock(ts: Double): String = SimpleDateFormat("HH:mm", PL).format(Date((ts * 1000).toLong()))
 
-private fun price(v: Double) = if (v >= 0.01) "%.4f".format(PL, v) else "%.3g".format(PL, v)
+private fun price(v: Double) = if (v >= 0.01) "%.4f".format(displayLocale, v) else "%.3g".format(displayLocale, v)
 
 /** Linia ceny [ts, cena]; poziome linie przerywane (poziomy) i pionowe znaczniki (wejście, wyjście). */
 @Composable
@@ -37,7 +34,7 @@ internal fun PriceChart(
 ) {
     val data = (0 until points.length()).map { points.getJSONArray(it).let { p -> p.getDouble(0) to p.getDouble(1) } }
     if (data.size < 2) {
-        Note("Za mało punktów, żeby narysować wykres.")
+        Note(bi("Za mało punktów, żeby narysować wykres.","Not enough observations for a chart."))
         return
     }
     val t0 = data.first().first
@@ -92,16 +89,16 @@ internal fun PositionLevels(position: JSONObject) {
     Spacer(Modifier.height(8.compactDp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
         Column(Modifier.weight(1f)) {
-            Note("Wejście")
+            Note(bi("Wejście","Entry"))
             Text(entry?.let(::price) ?: "—")
         }
         Column(Modifier.weight(1f)) {
-            Note("Cena teraz")
+            Note(bi("Cena teraz","Current"))
             Text(current?.let(::price) ?: "—")
         }
         Column(Modifier.weight(1f)) {
-            Note("Kwota")
-            Text(amount?.let { "%.2f $".format(PL, it) } ?: "—")
+            Note(bi("Kwota","Size"))
+            Text(amount?.let { "%.2f $".format(displayLocale, it) } ?: "—")
         }
     }
     if (entry == null || current == null || stop == null || target == null || entry <= 0 ||
@@ -123,15 +120,15 @@ internal fun PositionLevels(position: JSONObject) {
         drawCircle(chartInk, radius = 4.dp.toPx(), center = now)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Note("SL %+.0f%%".format(PL, (stop / entry - 1) * 100), Minus)
-        Note("TP %+.0f%%".format(PL, (target / entry - 1) * 100), Plus)
+        Note("SL %+.0f%%".format(displayLocale, (stop / entry - 1) * 100), Minus)
+        Note("TP %+.0f%%".format(displayLocale, (target / entry - 1) * 100), Plus)
     }
 }
 
 @Composable
 internal fun BackHeader(title: String, back: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(8.dp, 12.dp, 20.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = back) { Text("‹ Wstecz", color = Accent) }
+        TextButton(onClick = back) { Text(bi("‹ Wstecz","‹ Back"), color = Accent) }
         Text(title, fontSize = 20.compactSp, fontWeight = FontWeight.Bold)
     }
 }
@@ -139,21 +136,21 @@ internal fun BackHeader(title: String, back: () -> Unit) {
 @Composable
 internal fun PositionScreen(activity: MainActivity, d: JSONObject?, id: String, back: () -> Unit) {
     val p = d?.getJSONArray("positions").objects().firstOrNull { it.getString("id") == id }
-    BackHeader(p?.getString("name") ?: "Pozycja", back)
+    BackHeader(p?.getString("name") ?: bi("Pozycja","Position"), back)
     if (p == null) {
-        Screen { item { Note("Ta pozycja jest już zamknięta. Znajdziesz ją w historii aktywności.") } }
+        Screen { item { Note(bi("Ta pozycja jest już zamknięta. Znajdziesz ją w historii aktywności.","This position closed. Check Activity history.")) } }
         return
     }
     val entry = p.num("entry")
     val last = p.num("last")
     val pnl = p.num("pnl_pct")
     val usd = p.getDouble("usd")
-    fun fromEntry(level: Double?) = if (level == null || entry == null || entry <= 0) "brak" else "%+.0f%%".format(PL, (level / entry - 1) * 100)
+    fun fromEntry(level: Double?) = if (level == null || entry == null || entry <= 0) "brak" else "%+.0f%%".format(displayLocale, (level / entry - 1) * 100)
     Screen {
         item {
             Panel {
-                Text(pnl?.let { "%+.1f%%".format(PL, it) } ?: "brak ceny", fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = pnl?.let { tint(it) } ?: Muted)
-                if (pnl != null) Note("${money(usd * pnl / 100)} na %.0f $, niezrealizowane".format(PL, usd))
+                Text(pnl?.let { "%+.1f%%".format(displayLocale, it) } ?: "brak ceny", fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = pnl?.let { tint(it) } ?: Muted)
+                if (pnl != null) Note("${money(usd * pnl / 100)} na %.0f $, niezrealizowane".format(displayLocale, usd))
             }
         }
         item {
@@ -167,20 +164,20 @@ internal fun PositionScreen(activity: MainActivity, d: JSONObject?, id: String, 
         }
         item {
             Panel {
-                entry?.let { Pair2("Cena wejścia", price(it)) }
-                last?.let { Pair2("Cena teraz", price(it)) }
+                entry?.let { Pair2(bi("Cena wejścia","Entry price"), price(it)) }
+                last?.let { Pair2(bi("Cena teraz","Current"), price(it)) }
                 Pair2("Stop loss", fromEntry(p.num("sl")), Minus)
                 Pair2("Take profit", fromEntry(p.num("tp")), Plus)
                 p.num("trail_stop")?.let { Pair2("Trailing stop", fromEntry(it)) }
-                p.num("liq")?.let { Pair2("Płynność puli", "%,.0f $".format(PL, it)) }
-                Pair2("Strategia", p.getString("arm"))
+                p.num("liq")?.let { Pair2(bi("Płynność puli","Pool liquidity"), "%,.0f $".format(displayLocale, it)) }
+                Pair2(bi("Strategia","Strategy"), p.getString("arm"))
             }
         }
         item {
             OutlinedButton(onClick = {
                 activity.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("token", p.optString("mint")))
-            }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !p.isNull("mint")) { Text("Kopiuj adres tokena") }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !p.isNull("mint")) { Text(bi("Kopiuj adres tokena","Copy token address")) }
         }
     }
 }
@@ -190,28 +187,22 @@ internal fun TradeScreen(activity: MainActivity, id: String, back: () -> Unit) {
     var trade by remember(id) { mutableStateOf<JSONObject?>(null) }
     // pobranie wykresu idzie do sieci, więc raz na wejście, poza głównym wątkiem
     LaunchedEffect(id) {
-        trade = withContext(Dispatchers.IO) {
-            try {
-                BotService.startPython(activity)
-                JSONObject(Python.getInstance().getModule("android_api").callAttr("trade", activity.filesDir.absolutePath, id).toString())
-            } catch (e: Exception) {
-                JSONObject().put("error", e.message)
-            }
-        }
+        trade = python(activity,"trade",id)
     }
     val t = trade
     BackHeader(t?.optString("name").orEmpty().ifEmpty { "Transakcja" }, back)
     Screen {
-        if (t == null) item { Note("Wczytywanie wykresu…") }
+        if (t == null) item { Note(bi("Wczytywanie wykresu…","Loading chart…")) }
         else if (t.has("error")) item { Note("Nie można wczytać: ${t.getString("error")}", Minus) }
         else {
             item {
                 Panel {
                     val usd = t.num("pnl_usd") ?: 0.0
                     Text(money(usd), fontSize = 36.compactSp, fontWeight = FontWeight.Bold, color = tint(usd))
-                    Note("%+.0f%%, zamknięta: %s".format(PL, t.num("pnl_pct") ?: 0.0, t.optString("reason")))
+                    Note(bi("%+.0f%%, zamknięta: %s","%+.0f%% · Closed · %s").format(displayLocale, t.num("pnl_pct") ?: 0.0, t.optString("reason")))
                 }
             }
+            t.optJSONObject("shadow")?.let { paired -> item { ShadowSettlement(paired) } }
             item {
                 Panel {
                     val levels = listOfNotNull(t.num("entry")?.let { it to Muted }, t.num("tp")?.let { it to Plus }, t.num("sl")?.let { it to Minus })
@@ -220,13 +211,13 @@ internal fun TradeScreen(activity: MainActivity, id: String, back: () -> Unit) {
             }
             item {
                 Panel {
-                    Pair2("Portfel", "Demo (PAPER)")
-                    t.num("entry_ts")?.let { Pair2("Wejście", "${clock(it)}, ${t.num("entry")?.let(::price) ?: "?"}") }
-                    t.num("exit_ts")?.let { Pair2("Wyjście", "${clock(it)}, ${t.num("exit")?.let(::price) ?: "?"}") }
-                    t.num("hold_min")?.let { Pair2("Czas w pozycji", "%.0f min".format(PL, it)) }
-                    t.num("usd")?.let { Pair2("Kwota", "%.0f $".format(PL, it)) }
-                    t.num("peak_pct")?.let { Pair2("Najwyżej po drodze", "%+.0f%%".format(PL, it)) }
-                    Pair2("Strategia", t.optString("arm"))
+                    Pair2(bi("Portfel","Wallet"), "Demo (PAPER)")
+                    t.num("entry_ts")?.let { Pair2(bi("Wejście","Entry"), "${clock(it)}, ${t.num("entry")?.let(::price) ?: "?"}") }
+                    t.num("exit_ts")?.let { Pair2(bi("Wyjście","Exit"), "${clock(it)}, ${t.num("exit")?.let(::price) ?: "?"}") }
+                    t.num("hold_min")?.let { Pair2(bi("Czas w pozycji","Duration"), "%.0f min".format(displayLocale, it)) }
+                    t.num("usd")?.let { Pair2(bi("Kwota","Size"), "%.0f $".format(displayLocale, it)) }
+                    t.num("peak_pct")?.let { Pair2(bi("Najwyżej po drodze","Peak gain"), "%+.0f%%".format(displayLocale, it)) }
+                    Pair2(bi("Strategia","Strategy"), t.optString("arm"))
                 }
             }
         }

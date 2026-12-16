@@ -74,7 +74,6 @@ class BotService : Service() {
     fun onBotEvent(event: String, key: String, title: String, body: String) {
         if (event !in setOf("candidate", "shadow_trade", "shadow_problem", "position_closed", "bot_stalled", "kill_switch")) return
         val manager = getSystemService(NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) return
         val prefs = MainActivity.prefs(this)
         if (event == "candidate" && key !in prefs.getStringSet("tokens", emptySet()).orEmpty()) return
         val channel = when (event) {
@@ -82,7 +81,7 @@ class BotService : Service() {
             "shadow_trade", "position_closed" -> "trades"
             else -> "warnings"
         }
-        if (!MainActivity.prefs(this).getBoolean(channel,true)) return
+        if (!recordAlert(prefs,channel,title,body) || !manager.areNotificationsEnabled()) return
         manager.createNotificationChannel(NotificationChannel(channel,
             when (channel) { "trades" -> "Transakcje symulowane"; "scanner" -> "Obserwowane tokeny"; else -> "Problemy i limity" },
             if (channel == "trades") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT))

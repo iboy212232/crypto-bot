@@ -11,7 +11,14 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
+    internal open suspend fun readApi(function:String,vararg args:String):String =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            BotService.startPython(this@MainActivity)
+            com.chaquo.python.Python.getInstance().getModule("android_api")
+                .callAttr(function,filesDir.absolutePath,*args).toString()
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)

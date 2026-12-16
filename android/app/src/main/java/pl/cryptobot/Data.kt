@@ -95,7 +95,7 @@ internal fun ExportScreen(activity: MainActivity, back: () -> Unit) {
                 message?.let { Note(it.first, if (it.second) Plus else Minus) }
                 Button(enabled = !busy && chosen.isNotEmpty(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
                     save.launch("cryptobot-export-${SimpleDateFormat("yyyyMMdd-HHmm", PL).format(Date())}.zip")
-                }) { Text(if (busy) "Zapisuję…" else "Zapisz plik…") }
+                }) { Text(if (busy) bi("Zapisuję…","Saving…") else bi("Zapisz plik…","Save file…")) }
             }
         }
     }
@@ -153,7 +153,7 @@ internal fun ImportScreen(activity: MainActivity, back: () -> Unit) {
                 message?.let { Note(it.first, if (it.second) Plus else Minus) }
                 OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
                     pick.launch(arrayOf("application/zip", "application/octet-stream"))
-                }) { Text(if (preview == null) "Wybierz plik…" else "Inny plik…") }
+                }) { Text(if (preview == null) bi("Wybierz plik…","Choose file…") else bi("Inny plik…","Another file…")) }
                 if (preview != null) Button(enabled = !busy && chosen.isNotEmpty(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
                     busy = true
                     scope.launch {
@@ -169,7 +169,7 @@ internal fun ImportScreen(activity: MainActivity, back: () -> Unit) {
                         } else message = result.optString("message", result.optString("error")) to false
                         busy = false
                     }
-                }) { Text(if (busy) "Importuję…" else "Importuj") }
+                }) { Text(if (busy) bi("Importuję…","Importing…") else bi("Importuj","Import")) }
             }
         }
     }
@@ -194,45 +194,46 @@ internal fun ModelScreen(activity: MainActivity, back: () -> Unit, open: (String
         }
     }
     val d = data
-    BackHeader("Model ML", back)
+    BackHeader(bi("AI i uczenie maszynowe","AI & machine learning"), back)
     Screen {
-        if (d == null) item { Note("Wczytywanie…") }
+        item { Performance(activity,ml=true) }
+        if (d == null) item { Note(bi("Wczytywanie…","Loading…")) }
         else if (d.has("error")) item { Note("Nie można wczytać: ${d.getString("error")}", Minus) }
         else item {
             Column(verticalArrangement = Arrangement.spacedBy(10.compactDp)) {
                 val mode = d.getString("mode")
                 val p = d.optJSONObject("proposal")
                 Panel {
-                    Pair2("Mnożniki wejść", mode, Accent, true)
-                    if (p == null) Note("Nie ma jeszcze propozycji. Wytrenuj na danych z telefonu albo zaimportuj model.")
+                    Pair2(bi("Mnożniki wejść","Entry multipliers"), mode, Accent, true)
+                    if (p == null) Note(bi("Nie ma jeszcze propozycji. Wytrenuj na danych z telefonu albo zaimportuj model.","No proposal yet. Train on device data or import a model."))
                     else {
                         Note("Propozycja z ${date(p.getDouble("ts")).substringBefore(" ")}, z ${p.getInt("n_train")} transakcji" +
                             if (p.getBoolean("imported")) ", z importu (liczb z testu nie da się tu sprawdzić)" else "")
-                        p.num("delta_usd")?.let { Pair2("Test poza próbą", money(it), tint(it)) }
-                        p.num("delta_p05")?.let { Pair2("Dolna granica (5%)", money(it), tint(it)) }
-                        p.num("positive_folds")?.let { Pair2("Foldy na plus", "%.0f%%".format(PL, it * 100)) }
-                        Pair2("Komórki", "${p.getInt("cells")}")
+                        p.num("delta_usd")?.let { Pair2(bi("Test poza próbą","Out-of-sample test"), money(it), tint(it)) }
+                        p.num("delta_p05")?.let { Pair2(bi("Dolna granica (5%)","Lower bound (5%)"), money(it), tint(it)) }
+                        p.num("positive_folds")?.let { Pair2(bi("Foldy na plus","Positive folds"), "%.0f%%".format(displayLocale, it * 100)) }
+                        Pair2(bi("Komórki","Cells"), "${p.getInt("cells")}")
                     }
                 }
                 p?.getJSONArray("top")?.let { top ->
-                    Note("Najmocniejsze komórki")
+                    Note(bi("Najmocniejsze komórki","Strongest cells"))
                     Panel {
                         (0 until top.length()).forEach {
                             val cell = top.getJSONArray(it)
-                            Pair2(cell.getString(0).replace("|", " · "), "×%.2f".format(PL, cell.getDouble(1)))
+                            Pair2(cell.getString(0).replace("|", " · "), "×%.2f".format(displayLocale, cell.getDouble(1)))
                         }
                     }
                 }
-                Toggle("Stosuj mnożniki", "Tylko w trybie papier. Gdy wyniki spadną, sam wróci do neutralnych.", mode == "active") {
+                Toggle(bi("Stosuj mnożniki","Apply multipliers"), bi("Tylko w trybie papier. Gdy wyniki spadną, sam wróci do neutralnych.","PAPER only. Multipliers revert to neutral if results deteriorate."), mode == "active") {
                     run("model_mode", if (it) "active" else "shadow", restart = true)
                 }
                 message?.let { Note(it.first, if (it.second) Plus else Minus) }
                 Button(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
                     run("model_train", restart = false)
-                }) { Text(if (busy) "Pracuję…" else "Wytrenuj na danych z telefonu") }
+                }) { Text(if (busy) bi("Pracuję…","Working…") else bi("Wytrenuj na danych z telefonu","Train on device data")) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
-                    OutlinedButton(onClick = { open("export") }, modifier = Modifier.weight(1f)) { Text("Eksportuj") }
-                    OutlinedButton(onClick = { open("import") }, modifier = Modifier.weight(1f)) { Text("Importuj") }
+                    OutlinedButton(onClick = { open("export") }, modifier = Modifier.weight(1f)) { Text(bi("Eksportuj","Export")) }
+                    OutlinedButton(onClick = { open("import") }, modifier = Modifier.weight(1f)) { Text(bi("Importuj","Import")) }
                 }
             }
         }

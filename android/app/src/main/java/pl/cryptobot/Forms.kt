@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -13,21 +14,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.chaquo.python.Python
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** Wywołanie android_api w tle; błąd wraca jako {"ok": false, "message": ...}. */
 internal suspend fun python(activity: MainActivity, function: String, vararg args: String): JSONObject =
-    withContext(Dispatchers.IO) {
-        try {
-            BotService.startPython(activity)
-            JSONObject(Python.getInstance().getModule("android_api").callAttr(function, activity.filesDir.absolutePath, *args).toString())
-        } catch (e: Exception) {
-            JSONObject().put("ok", false).put("message", e.message).put("error", e.message)
-        }
+    try {
+        JSONObject(activity.readApi(function,*args))
+    } catch (cancelled:kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (e:Exception) {
+        JSONObject().put("ok",false).put("message",e.message ?: "API").put("error",e.message ?: "API")
     }
 
 /** Formularz: wartości z config() i osobno to, co użytkownik zmienił (tylko to zapisujemy). */
@@ -106,86 +103,177 @@ private fun RpcFields(activity: MainActivity, form: Form) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<JSONObject?>(null) }
     val own = form.saved.optBoolean("own_rpc") && !form.flag("public_rpc")
-    Field(form, "rpc_url", "Adres RPC Solany", secret = true,
+    Field(form, "rpc_url", bi("Adres RPC Solany","Solana RPC address"), secret = true,
         hint = if (own) "Zapisany własny. Puste pole go nie zmienia." else "Publiczny bywa za wolny, lepszy własny z kluczem.")
     OutlinedButton(onClick = {
         status = null
         scope.launch { status = python(activity, "check_rpc", form.text("rpc_url")) }
-    }, modifier = Modifier.fillMaxWidth()) { Text("Sprawdź połączenie") }
+    }, modifier = Modifier.fillMaxWidth()) { Text(bi("Sprawdź połączenie","Test connection")) }
     status?.let { Note(it.optString("message"), if (it.optBoolean("ok")) Plus else Minus) }
     if (own) TextButton(onClick = { form.changes["public_rpc"] = true; form.changes.remove("rpc_url") }) {
-        Text("Wróć do publicznego RPC")
+        Text(bi("Wróć do publicznego RPC","Use public RPC"))
     }
 }
 
 @Composable
 private fun Amounts(form: Form) {
-    Field(form, "trade_usd", "Kwota na pozycję (USD)", number = true)
-    Field(form, "demo_start", "Saldo startowe demo (USD)", number = true)
+    Field(form, "trade_usd", bi("Kwota na pozycję (USD)","Position size (USD)"), number = true)
+    Field(form, "demo_start", bi("Saldo startowe demo (USD)","Demo starting balance (USD)"), number = true)
 }
 
 @Composable
 private fun Filters(form: Form) {
-    Field(form, "min_age", "Min. wiek tokena (min)", number = true)
-    Field(form, "max_age_h", "Maks. wiek tokena (godz.)", number = true)
-    Field(form, "max_open_arm", "Limit pozycji na strategię (1–100)", number = true)
-    Field(form, "min_liq", "Min. płynność (USD)", number = true)
-    Field(form, "scan_sec", "Skan nowych pul co (s)", number = true)
-    Field(form, "risk_mult", "Max mnożnik ryzyka", number = true)
+    Field(form, "min_age", bi("Min. wiek tokena (min)","Min age (min)"), number = true)
+    Field(form, "max_age_h", bi("Maks. wiek tokena (godz.)","Max age (hours)"), number = true)
+    Field(form, "max_open_arm", bi("Limit pozycji na strategię (1–100)","Positions per strategy (1–100)"), number = true)
+    Field(form, "min_liq", bi("Min. płynność (USD)","Min liquidity (USD)"), number = true)
+    Field(form, "scan_sec", bi("Skan nowych pul co (s)","Scan interval (s)"), number = true)
+    Field(form, "risk_mult", bi("Max mnożnik ryzyka","Max risk multiplier"), number = true)
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.form(content: @Composable ColumnScope.() -> Unit) =
     item { Column(verticalArrangement = Arrangement.spacedBy(10.compactDp), content = content) }
 
 @Composable
-internal fun ConfigScreen(activity: MainActivity, back: () -> Unit) {
-    val f = loadForm(activity)
-    BackHeader("Konfiguracja bota", back)
-    if (f == null) return
+internal fun TradingRules(activity:MainActivity, back:()->Unit) {
+    val f=loadForm(activity)
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    BackHeader(bi("Handel","Trading"),back)
+    if(f==null) return
+    Segments(listOf(bi("Wejścia","Entry"),bi("Wyjścia","Exit"),bi("Filtry","Filters")),section) { section=it }
     Screen {
-        form {
-            Note("Połączenie")
-            RpcFields(activity, f)
-            Note("Kwoty")
-            Amounts(f)
-            Field(f, "max_position", "Max pozycja (USD, 0 = auto)", number = true)
-            Note("Filtry")
-            Filters(f)
-            SaveButton(activity, f, restartLabel("Zapisz"), back)
-        }
+        item { Panel {
+            when(section) {
+                0 -> {
+                    SectionTitle(bi("Wielkość pozycji PAPER","PAPER sizing"))
+                    Amounts(f)
+                    Field(f,"max_position",bi("Maks. pozycja (USD, 0 = auto)","Max position (USD, 0 = auto)"),true)
+                    Field(f,"risk_mult",bi("Mnożnik ryzyka","Risk multiplier"),true)
+                }
+                1 -> {
+                    SectionTitle(bi("Reguły wyjścia","Exit rules"))
+                    Note(bi("0 przywraca wartość strategii. Zmiany dotyczą kolejnych wejść.","0 restores strategy defaults. Changes apply to new entries."))
+                    Field(f,"phone_tp","Take profit (%)",true)
+                    Field(f,"phone_sl","Stop loss (%)",true)
+                    Field(f,"phone_trail","Trailing stop (%)",true)
+                    Field(f,"phone_minutes",bi("Limit czasu (min)","Time stop (min)"),true)
+                }
+                else -> {
+                    SectionTitle(bi("Filtry tokenów","Token filters"))
+                    Field(f,"min_age",bi("Minimalny wiek (min)","Min age (min)"),true)
+                    Field(f,"max_age_h",bi("Maksymalny wiek (h)","Max age (h)"),true)
+                    Field(f,"min_liq",bi("Minimalna płynność (USD)","Min liquidity (USD)"),true)
+                    Field(f,"min_sells",bi("Sprzedaże 5 min (min. 3)","5m sells (min 3)"),true)
+                    Field(f,"min_buyers",bi("Kupujący 5 min (min. 5)","5m buyers (min 5)"),true)
+                }
+            }
+        } }
+        item { Panel {
+            SectionTitle(bi("Strategie","Strategies"))
+            for (name in listOf("momentum_fast","momentum_slow","dip_after_pump","buy_flow")) {
+                val key="use_"+name
+                Toggle(name,bi("Nowe wejścia","New entries"),f.flag(key)) { f.changes[key]=it }
+            }
+        } }
+        item { SaveButton(activity,f,restartLabel(bi("Zapisz","Save")),back) }
     }
 }
 
 @Composable
-internal fun KeysScreen(activity: MainActivity, back: () -> Unit) {
-    val f = loadForm(activity)
-    BackHeader("Klucze API", back)
-    if (f == null) return
+internal fun RuntimeScreen(activity:MainActivity,snap:Snapshot,back:()->Unit) {
+    val f=loadForm(activity)
+    BackHeader(bi("Konfiguracja bota","Bot configuration"),back)
+    if(f==null) return
     Screen {
-        form {
-            Note("Wszystkie są opcjonalne. Puste pole nie zmienia zapisanego klucza.")
-            listOf("jupiter" to "Jupiter", "dexscreener_api_key" to "DexScreener", "rugcheck_api_key" to "RugCheck",
-                "x_bearer_token" to "X (Twitter) Bearer Token").forEach { (key, label) ->
-                Field(f, key, label, secret = true, hint = if (f.hasKey(key)) "zapisany" else "nie ustawiony")
+        item { Panel {
+            Pair2("CryptoBot",if(snap.running) bi("Działa","Running") else bi("Zatrzymany","Stopped"),if(snap.running) Plus else Muted,true)
+            snap.data?.num("state_age")?.let { Note(bi("Ostatni zapis · ","Last update · ")+ago(it.toLong())) }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button(onClick={ activity.toggle(snap.running) }) { Text(if(snap.running) "Stop" else "Start") }
+                OutlinedButton(enabled=snap.running,onClick={ activity.restartBot() }) { Text("Restart") }
             }
-            Toggle("Wymagaj weryfikacji X", "Blokuje wejścia bez niej", f.flag("x_verify_required")) { f.changes["x_verify_required"] = it }
-            SaveButton(activity, f, restartLabel("Zapisz"), back)
-        }
+        } }
+        item { Panel {
+            SectionTitle(bi("Parametry","Runtime"))
+            Field(f,"scan_sec",bi("Interwał skanowania (s)","Scan interval (s)"),true)
+            Field(f,"max_open_arm",bi("Limit pozycji na strategię","Max open per strategy"),true)
+            val allowed=activity.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(activity.packageName)
+            if(allowed) Pair2(bi("Praca w tle","Background service"),"OK",Plus)
+            else Jump(bi("Praca w tle","Background service"),bi("Ustawienia baterii","Battery settings")) { activity.askBatteryExemption() }
+        } }
+        item { Panel {
+            SectionTitle(bi("Harmonogram","Schedule"))
+            Note(bi("Poza tymi godzinami bot obsługuje tylko otwarte pozycje. Czas urządzenia.",
+                "Outside this window only open positions are managed. Device time."))
+            Field(f,"hour_from",bi("Od godziny (0–23)","From hour (0–23)"),true)
+            Field(f,"hour_until",bi("Do godziny (0–24)","Until hour (0–24)"),true)
+        } }
+        item { SaveButton(activity,f,restartLabel(bi("Zapisz","Save")),back) }
+    }
+}
+
+@Composable
+internal fun Connections(activity:MainActivity,back:()->Unit) {
+    val f=loadForm(activity)
+    val prefs=MainActivity.prefs(activity)
+    var report by remember { mutableStateOf(JSONObject(prefs.getString("services","{}") ?: "{}")) }
+    val scope=rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    BackHeader(bi("Połączenia","Connections"),back)
+    if(f==null) return
+    val checks=report.optJSONArray("checks").objects()
+    Screen {
+        item { Panel {
+            SectionTitle(bi("Usługi","Services"))
+            if(checks.isNotEmpty()) Pair2(bi("Ostatni test","Last test"),checks.count { it.optBoolean("ok") }.toString()+" / "+checks.size)
+            for(name in listOf("Solana RPC","Jupiter","DexScreener","RugCheck")) {
+                val row=checks.find { it.label("name")==name }
+                val ok=row?.optBoolean("ok")==true
+                val latency=row?.optInt("ms") ?: 0
+                LineItem(name,if(row==null) "—" else if(ok) "OK" else if(row.has("http")) "HTTP "+row.label("http")+" · "+bi("brak danych","unavailable") else bi("Brak odpowiedzi","No response"),
+                    if(row==null) "—" else latency.toString()+" ms",
+                    if(row==null) Muted else if(!ok) Minus else if(latency>1500) Warning else Plus)
+            }
+            Note(bi("Test zapisanych ustawień RPC oraz publicznych danych SOL. Nie sprawdza kluczy API.","Checks saved RPC and public SOL data. Does not verify API keys."))
+            if(report.has("ok") && !report.optBoolean("ok")) Note(bi("Błąd testu","Test failed"),Minus)
+            Button(enabled=!busy,onClick={
+                busy=true
+                scope.launch {
+                    report=python(activity,"services")
+                    if(report.optBoolean("ok")) prefs.edit().putString("services",report.toString()).apply()
+                    busy=false
+                }
+            }) { Text(if(busy) "…" else bi("Testuj połączenia","Test all connections")) }
+        } }
+        item { Panel {
+            SectionTitle("Solana RPC")
+            RpcFields(activity,f)
+        } }
+        item { Panel {
+            SectionTitle(bi("Klucze API","API keys"))
+            Note(bi("Puste pole zachowuje zapisany klucz.","Leave blank to keep the stored key."))
+            listOf("jupiter" to "Jupiter", "dexscreener_api_key" to "DexScreener", "rugcheck_api_key" to "RugCheck",
+                "x_bearer_token" to "X Bearer Token").forEach { (key,label) ->
+                Field(f,key,label,secret=true,hint=if(f.hasKey(key)) bi("Zapisany","Saved") else bi("Brak","Not set"))
+            }
+            Toggle(bi("Wymagaj weryfikacji X","Require X verification"),bi("Blokuje niezweryfikowane wejścia","Blocks unverified entries"),f.flag("x_verify_required")) { f.changes["x_verify_required"]=it }
+        } }
+        item { SaveButton(activity,f,restartLabel(bi("Zapisz","Save")),back) }
     }
 }
 
 @Composable
 internal fun AiScreen(activity: MainActivity, back: () -> Unit) {
     val f = loadForm(activity)
-    BackHeader("Doradca AI", back)
+    BackHeader(bi("Doradca AI","AI advisor"), back)
     if (f == null) return
     Screen {
         form {
             listOf(
-                Triple("off", "Wyłączony", "Bot działa bez AI"),
-                Triple("shadow", "Shadow", "Tylko zapisuje opinie do testów"),
-                Triple("veto", "Veto", "Może zablokować wejście"),
-                Triple("helper", "Pomocnik", "Tylko odpowiada na pytania"),
+                Triple("off", bi("Wyłączony","Off"), bi("Bot działa bez AI","Bot runs without AI")),
+                Triple("shadow", "Shadow", bi("Tylko zapisuje opinie do testów","Records opinions only")),
+                Triple("veto", "Veto", bi("Może zablokować wejście","May veto an entry")),
+                Triple("helper", "Pomocnik", bi("Tylko odpowiada na pytania","Answers questions only")),
             ).forEach { (value, label, note) ->
                 Panel({ f.changes["ai_mode"] = value }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,10 +285,10 @@ internal fun AiScreen(activity: MainActivity, back: () -> Unit) {
                     }
                 }
             }
-            Field(f, "ai_url", "Adres API", hint = "np. https://…/chat/completions")
-            Field(f, "ai_key", "Klucz API", secret = true, hint = if (f.hasKey("ai_key")) "zapisany" else "nie ustawiony")
+            Field(f, "ai_url", bi("Adres API","API address"), hint = "np. https://…/chat/completions")
+            Field(f, "ai_key", bi("Klucz API","API key"), secret = true, hint = if (f.hasKey("ai_key")) "zapisany" else "nie ustawiony")
             Field(f, "ai_model", "Model")
-            SaveButton(activity, f, restartLabel("Zapisz"), back)
+            SaveButton(activity, f, restartLabel(bi("Zapisz","Save")), back)
         }
     }
 }
@@ -214,41 +302,41 @@ internal fun SetupWizard(activity: MainActivity, shadow: JSONObject, change: (JS
     if (f == null) return
     Screen {
         form {
-            Note("KROK $step Z 4", Accent)
+            Note(bi("KROK $step Z 4","STEP $step OF 4"), Accent)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 repeat(4) { index ->
                     HorizontalDivider(Modifier.weight(1f), thickness = 3.dp, color = if (index < step) Accent else Line)
                 }
             }
-            Text(listOf("Połączenie", "Portfel demo", "Filtry", "Praca w tle")[step - 1], fontSize = 24.compactSp, fontWeight = FontWeight.Bold)
+            Text(listOf(bi("Połączenie","Connection"), bi("Portfel demo","Demo wallet"), bi("Filtry","Filters"), bi("Praca w tle","Background service"))[step - 1], fontSize = 24.compactSp, fontWeight = FontWeight.Bold)
             when (step) {
                 1 -> {
-                    Note("Połączenie do wycen. Handel rzeczywistymi środkami jest zablokowany.")
+                    Note(bi("Połączenie do wycen. Handel rzeczywistymi środkami jest zablokowany.","Quote connection. Real trading is locked."))
                     RpcFields(activity, f)
                 }
                 2 -> {
                     ModePanel(shadow,BotService.running,change)
-                    Note("Zmiana trybu zapisuje się natychmiast. Kwoty niżej dotyczą PAPER.")
-                    Field(f, "wallet_name", "Nazwa portfela")
+                    Note(bi("Zmiana trybu zapisuje się natychmiast. Kwoty niżej dotyczą PAPER.","Mode changes save immediately. Amounts below apply to PAPER."))
+                    Field(f, "wallet_name", bi("Nazwa portfela","Wallet name"))
                     Amounts(f)
                 }
                 3 -> {
-                    Note("Niższe wartości to więcej wejść i większe ryzyko.")
+                    Note(bi("Niższe wartości to więcej wejść i większe ryzyko.","Lower limits may allow more entries and increase risk."))
                     Filters(f)
                 }
                 else -> {
-                    Note("Bez tego Android może uśpić bota.")
+                    Note(bi("Bez tego Android może uśpić bota.","Android may put the bot to sleep without this."))
                     val allowed = activity.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(activity.packageName)
                     Panel(if (allowed) null else ({ activity.askBatteryExemption() })) {
-                        Pair2("Bez oszczędzania baterii", if (allowed) "dozwolone" else "zezwól ›")
+                        Pair2(bi("Bez oszczędzania baterii","Battery exemption"), if (allowed) bi("dozwolone","allowed") else bi("zezwól ›","allow ›"))
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.compactDp)) {
-                if (step > 1) OutlinedButton(onClick = { step-- }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("Wstecz") }
-                if (step < 4) Button(onClick = { step++ }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("Dalej") }
+                if (step > 1) OutlinedButton(onClick = { step-- }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text(bi("Wstecz","Back")) }
+                if (step < 4) Button(onClick = { step++ }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text(bi("Dalej","Next")) }
             }
-            if (step == 4) SaveButton(activity, f, "Zapisz i zakończ", done)
+            if (step == 4) SaveButton(activity, f, bi("Zapisz i zakończ","Save and finish"), done)
         }
     }
 }

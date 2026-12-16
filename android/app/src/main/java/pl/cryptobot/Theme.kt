@@ -28,13 +28,14 @@ internal val Int.compactDp: Dp
 private fun Float.scaledFont(scale: Float) = (this * scale).coerceAtLeast(minOf(this, 12f))
 
 @Composable
-internal fun CryptoBotTheme(light: Boolean, content: @Composable () -> Unit) {
+internal fun CryptoBotTheme(light: Boolean, options:Display, content: @Composable () -> Unit) {
+    androidx.compose.runtime.SideEffect { displayLocale=if(options.english) java.util.Locale.US else PL }
     val screen = LocalConfiguration.current
     val width = screen.screenWidthDp.takeIf { it > 0 } ?: 480
     val height = screen.screenHeightDp.takeIf { it > 0 } ?: 900
     val widthFactor = ((width - 280) / 200f).coerceIn(0f, 1f)
     val heightFactor = ((height - 460) / 440f).coerceIn(0f, 1f)
-    val scale = 0.85f + 0.15f * widthFactor
+    val scale = (0.85f + 0.15f * widthFactor) * if(options.large) 1.15f else 1f
     // Na niskich ekranach zwężamy odstępy, zachowując obszary dotyku.
     val spacing = 0.60f + 0.40f * minOf(widthFactor, heightFactor)
     val typography = remember(scale) {
@@ -64,7 +65,7 @@ internal fun CryptoBotTheme(light: Boolean, content: @Composable () -> Unit) {
         }
     }
 
-    CompositionLocalProvider(LocalLight provides light, LocalTextScale provides scale, LocalSpacingScale provides spacing) {
+    CompositionLocalProvider(LocalDisplay provides options, LocalLight provides light, LocalTextScale provides scale, LocalSpacingScale provides spacing) {
         MaterialTheme(
             typography = typography,
             colorScheme = (if (LocalLight.current) androidx.compose.material3.lightColorScheme() else darkColorScheme()).copy(
