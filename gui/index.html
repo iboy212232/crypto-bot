@@ -389,7 +389,19 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 #forward_cards .card{background:var(--card)}
 #forward_cards svg{background:linear-gradient(transparent,rgba(139,124,255,.06))}
 .st-bar{background:var(--elev);border-color:var(--line)}
-pre#logs{max-height:calc(100dvh - 160px);min-height:320px;font-family:var(--mono);font-size:12px;color:var(--txt)}
+.lg-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
+.lg-bar .pill{min-height:30px;padding:0 12px;font-size:12px}
+.lg-bar .pill.w{color:var(--warn)}.lg-bar .pill.e{color:var(--neg)}
+.lg-bar .pill[aria-pressed=true]{background:var(--active);border-color:currentColor}
+#lg_q{flex:1 1 220px;min-height:42px;padding:0 14px}
+#lg_box{max-height:calc(100dvh - 160px);min-height:320px;overflow:auto;padding:6px 14px}
+#logs{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+#logs th{text-align:left;padding:10px 8px}
+#logs td{padding:8px;height:auto;vertical-align:top}
+#logs td:nth-child(-n+3){white-space:nowrap}
+#logs td:first-child,#logs td:nth-child(3){color:var(--dim)}
+#logs td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px}
+#logs .INFO{color:#6EA8FE}#logs .WARN{color:var(--warn)}#logs .ERROR{color:var(--neg)}#logs .DEBUG{color:var(--dim)}
 .board .span3{grid-column:1/-1}
 .board .span3 .sc.short{max-height:none}
 .sc.tall{max-height:calc(100dvh - 150px)}
@@ -826,10 +838,22 @@ pre#logs{max-height:calc(100dvh - 160px);min-height:320px;font-family:var(--mono
   </div>
 </main>
 <main class="view" id="view-lg">
-  <div class="board"><div class="span2"><section>
-    <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
-    <pre id="logs" class="pad"></pre>
-  </section></div></div>
+  <div class="lg-bar">
+    <button type="button" class="pill" data-lg="" aria-pressed="true">Wszystkie</button>
+    <button type="button" class="pill" data-lg="INFO" aria-pressed="false">Info</button>
+    <button type="button" class="pill w" data-lg="WARN" aria-pressed="false">Warn</button>
+    <button type="button" class="pill e" data-lg="ERROR" aria-pressed="false">Error</button>
+    <button type="button" class="pill" data-lg="DEBUG" aria-pressed="false">Debug</button>
+    <input id="lg_q" type="search" placeholder="Szukaj w logach" aria-label="Szukaj w logach">
+    <button type="button" id="lg_copy">Kopiuj</button>
+    <button type="button" id="lg_export">Eksport</button>
+  </div>
+  <section id="lg_box">
+    <table id="logs">
+      <thead><tr><th>Czas</th><th>Poziom</th><th>Źródło</th><th>Wiadomość</th></tr></thead>
+      <tbody id="lg_rows"></tbody>
+    </table>
+  </section>
 </main>
 <main class="view" id="view-st">
   <div class="st-wrap">
@@ -1020,6 +1044,65 @@ const reasonBadge = (r) => { const t = String(r ?? ''); const k = t === 'target'
 const empty = (cols, txt) => `<tr><td colspan="${cols}" class="empty">${txt}</td></tr>`;
 
 let lastLog = null;
+/* ---- Logi: linie bota -> wiersze tabeli ---- */
+function parseLogs(lines) {
+  const rows = [];
+  for (const line of lines) {
+    const m = /^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\S* (DEBUG|INFO|WARNING|ERROR|CRITICAL) (.*)$/.exec(line);
+    if (m) {
+      const tag = /^\[([^\]]+)\]\s*(.*)$/.exec(m[3]) || /^(multi|webhook|copy|ntfy|rpc):\s+(.*)$/.exec(m[3]);
+      rows.push({time: m[1], level: {WARNING: 'WARN', CRITICAL: 'ERROR'}[m[2]] || m[2],
+                 src: tag ? tag[1] : 'bot', msg: tag ? tag[2] : m[3], raw: line});
+    } else if (line.startsWith('GUI:') || !rows.length) {
+      rows.push({time: '', level: 'INFO', src: line.startsWith('GUI:') ? 'panel' : 'bot', msg: line.replace(/^GUI:\s*/, ''), raw: line});
+    } else {                                  // traceback i inne linie bez daty należą do poprzedniego wpisu
+      const last = rows[rows.length - 1];
+      last.msg += '\n' + line; last.raw += '\n' + line;
+    }
+  }
+  return rows;
+}
+let lgRows = [], lgLevel = '';
+function lgShown() {
+  const q = $('lg_q').value.trim().toLowerCase();
+  return lgRows.filter(r => (!lgLevel || r.level === lgLevel) && (!q || r.raw.toLowerCase().includes(q)));
+}
+function lgRender() {
+  const n = {};
+  for (const r of lgRows) n[r.level] = (n[r.level] || 0) + 1;
+  document.querySelectorAll('[data-lg]').forEach(b => {
+    const k = b.dataset.lg;
+    if (k === 'WARN' || k === 'ERROR') b.textContent = (k === 'WARN' ? 'Warn' : 'Error') + (n[k] ? ' · ' + n[k] : '');
+    b.setAttribute('aria-pressed', k === lgLevel);
+  });
+  $('lg_rows').innerHTML = lgShown().reverse().map(r =>
+    `<tr><td>${esc(r.time)}</td><td class="${r.level}">${r.level}</td><td>${esc(r.src)}</td><td>${esc(r.msg)}</td></tr>`
+  ).join('') || empty(4, lgRows.length ? 'nic nie pasuje do filtra' : 'brak logów (pojawią się, gdy bot jest uruchomiony z panelu)');
+}
+$('lg_q').addEventListener('input', lgRender);
+document.querySelector('.lg-bar').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.lg !== undefined) { lgLevel = b.dataset.lg; lgRender(); return; }
+  const text = lgShown().map(r => r.raw).join('\n');
+  if (b.id === 'lg_export') {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+    a.download = 'cryptobot-logi.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href));
+  } else if (b.id === 'lg_copy') {
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) {                               // panel po http w LAN nie ma navigator.clipboard
+      const t = document.createElement('textarea');
+      t.value = text; document.body.appendChild(t); t.select();
+      ok = document.execCommand('copy'); t.remove();
+    }
+    b.textContent = ok ? 'Skopiowano' : 'Nie udało się';
+    setTimeout(() => { b.textContent = 'Kopiuj'; }, 1500);
+  }
+});
 let lastState = null;
 let scannerStage = 'all';
 let scannerQ = '';
@@ -1712,13 +1795,7 @@ function render(s) {
   // strategy intelligence rendered above
 
   const logs = s.logs.join("\n");
-  if (logs !== lastLog) {
-    const box = $('logs');
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-    box.textContent = logs || 'brak logów';
-    if (atBottom) box.scrollTop = box.scrollHeight;
-    lastLog = logs;
-  }
+  if (logs !== lastLog) { lastLog = logs; lgRows = parseLogs(s.logs); lgRender(); }
 
   $('setup_banner').hidden = !!s.configured;   // kreator otwiera się dopiero na kliknięcie
   updateTradeSortHeaders();
