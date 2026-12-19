@@ -2653,6 +2653,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/micro-ai/collector":
+            try:
+                action = json.loads(self._read_small()).get("action")
+            except (ValueError, AttributeError):
+                action = None
+            if action not in ("start", "stop"):
+                self._json({"ok": False, "msg": "Nieznana akcja"}, 400)
+                return
+            self._json(micro_ai.control(action))
+            return
         if self.path == "/api/live-buys/stop":
             if not GUI_AUTH_TOKEN:
                 self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)

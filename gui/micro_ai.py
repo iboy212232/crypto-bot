@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import socket
 import sqlite3
 import time
 from contextlib import closing
@@ -68,9 +69,26 @@ def progress():
         return {"ok": False, "msg": "Brak dostępu do bazy świec. Spróbuj ponownie."}
 
 
+CONTROL = Path("/app/data/micro/control.sock")
+
+
+def control(action):
+    if action not in ("status", "start", "stop"):
+        return {"ok": False, "msg": "Nieznana akcja"}
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(30)
+            client.connect(str(CONTROL))
+            client.sendall(action.encode() + b"\n")
+            with client.makefile("rb") as stream:
+                return json.loads(stream.readline(65536))
+    except (OSError, ValueError, AttributeError):
+        return {"ok": False, "msg": "Sterowanie pobieraczem niedostępne"}
+
+
 def payload(query):
     if query.get("part") == ["progress"]:
-        return progress()
+        return control("status") if CONTROL.is_socket() else progress()
     root = Path(
         os.getenv(
             "MICRO_AI_DIR",
@@ -78,6 +96,8 @@ def payload(query):
         )
     )
     path = root / "panel.json"
+    if "MICRO_AI_DIR" not in os.environ and Path("/app/data/micro").is_dir():
+        path = Path("/app/data/micro/panel.json")
     try:
         data = _load(path, path.stat().st_mtime_ns)
     except (OSError, ValueError):

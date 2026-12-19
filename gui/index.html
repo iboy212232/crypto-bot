@@ -1132,7 +1132,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <div class="mi-scroll" id="mi_pair_table"></div>
     <small>Różnica ceny to mediana ceny B względem A przy tej samej walucie i opóźnieniu 1–60 s. Cena ze zmian sald może obejmować napiwki i koszty kont.</small>
   </section>
-  <div id="mi_data" hidden><div id="mi_progress" aria-live="polite">Pobieram stan kolejki…</div>
+  <div id="mi_data" hidden>
+    <section class="mi-section"><div class="mi-row">
+      <strong id="mi_status" aria-live="polite">Sprawdzam pobieracz…</strong>
+      <button id="mi_start" disabled>Wznów pobieranie</button>
+      <button id="mi_stop" disabled>Zatrzymaj pobieranie</button>
+    </div><small>Zapisane świece pozostają w bazie. Po wznowieniu pobieracz kontynuuje kolejkę.</small></section><div id="mi_progress" aria-live="polite">Pobieram stan kolejki…</div>
     <small>Odświeżanie co 30 s. Okno z danymi może mieć luki. Model sprzedaży korzysta ze swapów, świece zbieramy do kolejnej analizy.</small></div>
 </main>
 <main class="view" id="view-ai">
@@ -3166,11 +3171,28 @@ const microAI = (() => {
     if(previous) $('mi_select').value=previous;
     wallets(); pairs();
   }
+  function collectorState(state){
+    $('mi_start').disabled=state!=='exited';
+    $('mi_stop').disabled=state!=='running';
+    $('mi_status').textContent=({running:'Pobieracz działa',exited:'Pobieracz zatrzymany',restarting:'Trwa restart'})[state]||'Sterowanie niedostępne';
+  }
+  for(const action of ['start','stop']) $('mi_'+action).onclick=async()=>{
+    if(running) return;
+    running=true;
+    collectorState(null);
+    $('mi_status').textContent=action==='start'?'Wznawiam…':'Zatrzymuję…';
+    try {
+      const result=await adminCall('/api/micro-ai/collector',{action});
+      collectorState(result.collector);
+    } catch(e){$('mi_status').textContent=e.message;}
+    finally{running=false;}
+  };
   async function progress(){
     if(running) return;
     running=true;
     try {
       const d=await adminCall('/api/micro-ai?part=progress'),s=d.states,total=Object.values(s).reduce((a,b)=>a+b,0),got=s.data||0;
+      collectorState(d.collector);
       const names={gmgn:'GMGN',dex:'DexScreener',gecko_pools:'Gecko · pule',candles:'Gecko · świece'};
       $('mi_progress').innerHTML='<div class="cards">'+card('Okna z danymi',num(got),'z '+num(total))+card('Zapisane świece',num(d.bars),'Interwał 1 min')+
         card('Oczekujące',num(s.pending||0),'Błędy końcowe · '+num(s.error||0))+card('Bez danych',num((s.empty||0)+(s.no_pool||0)),'Puste okna lub brak puli')+'</div>'+
@@ -3178,7 +3200,7 @@ const microAI = (() => {
         '<progress aria-label="Przetworzone okna" value="'+(total-(s.pending||0))+'" max="'+(total||1)+'"></progress><small>Ostatni zapis bazy · '+adminTime(d.updated)+'</small>'+
         d.limits.map(l=>'<p class="warn">'+esc(l.source)+' · przerwa do '+adminTime(l.until)+'</p>').join('')+
         '<div class="mi-scroll">'+table(['Źródło','HTTP','Zapytania'],d.requests.map(r=>[esc(names[r.source]||r.source),r.status||'Brak odpowiedzi',num(r.n)]))+'</div></section>';
-    } catch(e){$('mi_progress').textContent=e.message;} finally{running=false;}
+    } catch(e){collectorState(null);$('mi_progress').textContent=e.message;} finally{running=false;}
   }
   function tab(name){
     for(const b of $('mi_tabs').children){

@@ -55,3 +55,17 @@ def test_progress_does_not_create_or_modify_db(tmp_path, monkeypatch):
     result = progress()
     assert result["bars"] == 300 and result["states"]["pending"] == 1
     assert result["requests"][0]["n"] == 3 and path.stat().st_mtime_ns == stamp
+
+
+def test_collector_fixed_target(monkeypatch):
+    from gui import candle_control as service
+
+    calls = []
+    monkeypatch.setattr(service.subprocess, "run", lambda args, **kw: calls.append(args))
+    assert not service.execute("stop webui")["ok"]
+    assert calls == []
+    for action, state in [("stop", "exited"), ("start", "running")]:
+        monkeypatch.setattr(service.subprocess, "check_output", lambda *a, **k: state)
+        assert service.execute(action)["collector"] == state
+        assert calls[-1] == ["docker", action, "cryptobot-gecko"]
+    assert not service.execute("stop")["ok"]

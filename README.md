@@ -97,3 +97,15 @@ Kontener może otrzymać ten katalog i plik SQLite kolektora
 (`MICRO_AI_CANDLES`) jako wolumeny tylko do odczytu. Plik JSON zawiera adresy
 portfeli. Ogranicz dostęp do panelu. Aktualizacja raportu następuje po ponownym
 eksporcie, a licznik świec czyta bazę na bieżąco.
+
+### Trwały panel Mikro AI na serwerze
+WebUI korzysta z istniejącego wolumenu /app/data. Umieść eksport w
+/DATA/AppData/cryptobot/data/micro/panel.json i pozostaw MICRO_AI_DIR nieustawione.
+Przy aktualizacji buduj obraz z main, zachowaj wolumen danych i używaj podstawowego
+compose.yaml bez starego overlay.yml. Raport wymienia się niezależnie od obrazu.
+Na hoście użytkownik agent uruchamia cryptobot-candles.service przez systemd --user
+(z włączonym linger). W ~/cryptobot-candles/gui umieść candle_control.py i micro_ai.py.
+Katalog micro należy do agent, UID 10001 ma prawo przejścia i odczytu raportu.
+Usługa udostępnia control.sock do statusu i start/stop wyłącznie cryptobot-gecko.
+Po zmianie usługi skopiuj pliki i wykonaj systemctl --user daemon-reload oraz
+systemctl --user restart cryptobot-candles. WebUI wymaga zaufanej sieci lub autoryzacji.
