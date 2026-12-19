@@ -1,0 +1,11 @@
+[Unit]
+Description=Cryptobot candle collector control
+[Service]
+WorkingDirectory=%h/cryptobot-candles
+Environment=MICRO_AI_CANDLES=/mnt/storage/cryptobot-gecko/data/gecko.sqlite3
+ExecStart=/usr/bin/python3 -m gui.candle_control
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

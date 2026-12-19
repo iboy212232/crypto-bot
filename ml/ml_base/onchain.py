@@ -385,8 +385,8 @@ class GMGNSource(OnchainSource):
             info = gmgn.token_info(mint) if hasattr(gmgn, "token_info") else None
         except Exception:
             info = None
-        if not isinstance(info, dict):
-            info = {}
+        if not isinstance(info, dict) or not info:
+            return None
         return {
             "provider": self.name,
             "mint": mint,
@@ -411,8 +411,8 @@ class GMGNSource(OnchainSource):
             info = gmgn.wallet_info(address) if hasattr(gmgn, "wallet_info") else None
         except Exception:
             info = None
-        if not isinstance(info, dict):
-            info = {}
+        if not isinstance(info, dict) or not info:
+            return None
         labels = info.get("labels") or info.get("tags") or []
         if isinstance(labels, str):
             labels = [labels]

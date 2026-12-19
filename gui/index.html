@@ -308,25 +308,187 @@ input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 
 .board+.board{margin-top:12px}
 section>.hint,section>.pad>.hint:last-child{padding:8px 16px;margin:0}
 td.empty{padding:14px 12px}
-#strategy_intelligence{padding:12px 16px;margin:0}
+#si_body{padding:4px 16px 14px}
+#si_body .si-now{margin:6px 0 4px;font-size:14px}
+#si_body .si-mode{display:flex;gap:6px;margin:12px 0 8px}
+#si_body .si-mode button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-2px}
+#si_body .si-tbl{overflow-x:auto}
+#si_body td.n,#si_body th.n{text-align:right}
 @media (prefers-reduced-motion:reduce){*{transition:none !important}}
+#view-shadow section{margin-bottom:14px}
+#view-shadow .hint{font-size:13px;line-height:1.55;margin:6px 0}
+#forward_cards{grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr))}
+#forward_cards .card{background:linear-gradient(145deg,#192438,#131923 70%)}
+#forward_cards .v{font-variant-numeric:tabular-nums;margin:6px 0}
+#forward_cards svg{width:100%;height:78px;background:linear-gradient(transparent,#7aa2ff09)}
+#forward_cards progress{width:100%;accent-color:var(--accent)}
+#forward_pause{color:#fca5a5;border-color:#a84545}
+#forward_actions [aria-pressed=true]{background:var(--active);border-color:var(--accent)}
+#forward_settings summary{cursor:pointer;padding:12px 0;font-weight:600}
+
+/* ---- design v2: makiety CryptoBot v2 (menu boczne, paleta, karty) ---- */
+:root{--bg:#0B0E14;--panel:#141923;--card:#141923;--elev:#1C2230;--line:#252C3B;--txt:#F3F5FA;--dim:#8B95A7;
+      --pos:#2ED6A1;--neg:#FF647C;--warn:#FFB547;--accent:#8B7CFF;--active:rgba(139,124,255,.15);--active-txt:#F3F5FA;
+      --sidebar:#0E121A;--topbar:#0B0E14;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace}
+body{background:var(--bg);font-family:"Inter","Segoe UI",system-ui,sans-serif;grid-template-columns:220px minmax(0,1fr)}
+.sidebar{background:var(--sidebar);backdrop-filter:none;border-right:1px solid var(--line);align-items:stretch;padding:18px 12px;gap:4px}
+.sidebar .brand{display:flex;align-items:center;gap:10px;padding:0 10px 18px;font-size:18px;font-weight:700}
+.sidebar .brand svg{width:30px;height:30px;stroke:none}
+.sidebar button{width:auto;height:42px;justify-content:flex-start;gap:12px;padding:0 12px;border-radius:12px;font-size:14px;font-weight:500}
+.sidebar button svg{width:20px;height:20px;flex:none}
+.sidebar .nav-label{display:block}
+.sidebar button:hover{background:var(--panel)}
+.sidebar button.active{background:var(--active);color:var(--txt);font-weight:600;box-shadow:none}
+.sidebar button.active svg{color:var(--accent)}
+header{background:var(--bg);backdrop-filter:none;border-bottom:0;padding:10px 24px;min-height:64px}
+h1{font-size:20px;font-weight:700;letter-spacing:0}
+main{padding:0 24px 24px}
+.badge{background:var(--active);border-color:var(--accent);letter-spacing:.04em}
+section,.card,.card.hero{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:none;backdrop-filter:none}
+.card:hover{border-color:var(--line);transform:none}
+.card.hero{border-color:var(--accent);background:linear-gradient(140deg,rgba(139,124,255,.14),transparent),var(--card)}
+.card.hero.broke{border-color:var(--warn);background:linear-gradient(140deg,rgba(255,181,71,.12),transparent),var(--card)}
+.cards,.board,.stack,.lc-grid{gap:16px}
+.cards,.board{margin-bottom:16px}
+.card .k,section>h2{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+section>h2{border-bottom:0;padding:16px 18px 8px}
+section>.pad{padding:8px 18px 18px}
+.card .v,td{font-variant-numeric:tabular-nums}
+.card .v,td.num{font-family:var(--mono)}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+td{border-bottom:1px solid var(--line);height:46px}
+tbody tr:hover{background:var(--elev)}
+tr.paper-row.selected,tr.pos-row.selected{background:var(--active)}
+button{background:var(--elev);border:1px solid var(--line);border-radius:12px;min-height:42px;font-weight:600;box-shadow:none}
+button:hover:not(:disabled){background:var(--elev);border-color:var(--accent);box-shadow:none}
+button.primary,button.primary:hover:not(:disabled){background:var(--accent);border-color:var(--accent);color:#0B0E14}
+button.primary:hover:not(:disabled){filter:brightness(1.1)}
+button.danger,#a_apply,#forward_pause,[data-copy-action=emergency_stop],[data-copy-action=kill_live]{color:var(--neg);background:rgba(255,100,124,.1);border-color:rgba(255,100,124,.4)}
+button.sort-btn{min-height:0;background:transparent;border:0;font-weight:600}
+button.sort-btn:hover:not(:disabled){background:transparent}
+input,select,textarea,.field input,.field select,.st-in,.deposit input,#global_search,.field input[type=search]{background:var(--elev);border:1px solid var(--line);border-radius:12px;color:var(--txt)}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(139,124,255,.18)}
+.st-in input,.st-in select{background:transparent;border:0;border-radius:0}
+.st-in input:focus,.st-in select:focus{box-shadow:none}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+.pill{border:1px solid var(--line);border-radius:999px;min-height:36px;background:transparent}
+.pill.active{background:var(--active);color:var(--accent);border-color:var(--accent)}
+.b.g{background:rgba(46,214,161,.14);color:var(--pos)}.b.r{background:rgba(255,100,124,.14);color:var(--neg)}
+.b.y{background:rgba(255,181,71,.14);color:var(--warn)}.b.p{background:var(--active);color:var(--accent)}.b.x{background:var(--elev);color:var(--dim)}
+.modal{background:rgba(5,7,11,.78)}
+.modal .box{width:min(760px,100%);background:var(--card);border-radius:20px;padding:24px}
+.modal .box h2{font-size:20px;font-weight:700;letter-spacing:0;text-transform:none;color:var(--txt)}
+.steps{border-bottom:0;padding-bottom:0}
+.step{flex:1;text-align:center;border-radius:10px;background:var(--elev);font-weight:600;padding:9px 6px}
+.step.active{color:#0B0E14;background:var(--accent);border-color:var(--accent)}
+.details-block,#s_summary{border-color:var(--line);border-radius:12px}
+#s_summary{background:var(--elev)}
+#s_summary .v{color:var(--txt);font-family:var(--mono)}
+.setup-banner{background:rgba(255,181,71,.1);border-color:rgba(255,181,71,.4)}
+#position_chart{background:var(--card);border-color:var(--line);border-radius:12px;height:clamp(240px,62dvh,620px)}
+#forward_cards .card{background:var(--card)}
+#forward_cards svg{background:linear-gradient(transparent,rgba(139,124,255,.06))}
+.st-bar{background:var(--elev);border-color:var(--line)}
+.lg-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
+.lg-bar .pill{min-height:30px;padding:0 12px;font-size:12px}
+.lg-bar .pill.w{color:var(--warn)}.lg-bar .pill.e{color:var(--neg)}
+.lg-bar .pill[aria-pressed=true]{background:var(--active);border-color:currentColor}
+#lg_q{flex:1 1 220px;min-height:42px;padding:0 14px}
+#lg_box{max-height:calc(100dvh - 160px);min-height:320px;overflow:auto;padding:6px 14px}
+#logs{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+#logs th{text-align:left;padding:10px 8px}
+#logs td{padding:8px;height:auto;vertical-align:top}
+#logs td:nth-child(-n+3){white-space:nowrap}
+#logs td:first-child,#logs td:nth-child(3){color:var(--dim)}
+#logs td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px}
+#logs .INFO{color:#6EA8FE}#logs .WARN{color:var(--warn)}#logs .ERROR{color:var(--neg)}#logs .DEBUG{color:var(--dim)}
+.board .span3{grid-column:1/-1}
+.board .span3 .sc.short{max-height:none}
+.sc.tall{max-height:calc(100dvh - 150px)}
+.stack{display:grid}
+.lc-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start}
+#live_checks{margin:0 !important}
+#view-shl #forward_settings .cards{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+#view-shl .field input{width:100%}
+#view-ai .board{grid-template-columns:minmax(0,1fr)}
+@media (min-width:1280px){
+  #view-st .st-wrap{max-width:none;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  #view-st .st-wrap>:is(.st-head,#st_load,#st_form){grid-column:1/-1}
+  /* kolumny zamiast siatki: sekcje mają bardzo różną wysokość */
+  #view-st #st_form:not([hidden]){display:block;max-width:none;columns:2;column-gap:14px}
+  #view-st #st_form>.st-group{break-inside:avoid;margin-bottom:14px}
+  #view-st #st_form>.st-bar{column-span:all}
+  #view-st .st-row{grid-template-columns:1fr}
+  #view-wl.active{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:16px;align-items:start}
+  #view-wl.active>.board{grid-template-columns:minmax(0,1fr)}
+  #view-wl.active>.board>.span2{grid-column:auto}
+}
+@media (max-width:1100px){.lc-grid{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:900px){
+  body{grid-template-columns:minmax(0,1fr)}
+  .sidebar{flex-direction:row;padding:0 6px;gap:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+  .sidebar .brand{display:none}
+  .sidebar button.nav,.sidebar button{flex:1 0 76px;height:56px;flex-direction:column;justify-content:center;gap:3px;padding:4px}
+  .sidebar .nav-label{font-size:10px}
+  header{padding:10px 12px}
+  main{padding:4px 10px 84px}
+}
+#view-micro{font-size:13px;line-height:1.55}
+#view-micro .mi-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#view-micro .mi-row>*{min-width:0}
+#view-micro .mi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#view-micro .mi-section{padding:18px;margin-bottom:16px}
+#view-micro h3{margin:0 0 8px;font-size:16px}
+#view-micro small,#view-micro .s{font-size:12px;color:#a6b0c1}
+#view-micro .v{font-size:23px;margin:6px 0}
+#view-micro .mi-title{justify-content:space-between;margin:0 0 16px}
+#view-micro input,#view-micro select{padding:10px;max-width:100%;min-height:42px}
+#view-micro button{padding:7px 14px}
+#view-micro button[aria-pressed=true]{color:var(--txt);background:var(--active);border-color:var(--accent)}
+#view-micro .mi-bars{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;align-items:end;margin:20px 0 12px}
+#view-micro .mi-bars>div{text-align:center;font:13px var(--mono)}
+#view-micro .mi-bars i{display:block;width:100%;background:var(--accent);border-radius:5px 5px 0 0;min-height:1px}
+#view-micro .mi-bars i+ i{background:var(--pos)}
+#view-micro .mi-bucket{display:flex;align-items:end;justify-content:center;gap:3px;height:118px;margin:6px auto;max-width:58px}
+#view-micro .mi-scroll{overflow:auto;max-height:58vh;margin-top:12px}
+#view-micro table{width:100%;white-space:nowrap}
+#view-micro td,#view-micro th{padding:8px 11px;text-align:right}
+#view-micro th{position:sticky;top:0;background:var(--elev);z-index:1}
+#view-micro td:first-child,#view-micro th:first-child{text-align:left}
+#view-micro button[data-wallet]{font:13px var(--mono);color:#bdb4ff;min-height:32px;padding:4px 8px}
+#view-micro progress{width:100%;accent-color:var(--pos);height:12px;margin:8px 0}
+#view-micro .mi-control{display:grid;gap:4px;flex:1 1 105px;color:#bec6d6}
+#view-micro .mi-control input{width:100%;font:15px var(--mono)}
+#view-micro .mi-result{border-left:3px solid var(--accent);background:var(--active);padding:12px 16px;margin:14px 0;overflow-wrap:anywhere}
+#view-micro .mi-result strong{font:600 24px var(--mono);display:block}
+#view-micro .mi-full{font-family:var(--mono);overflow-wrap:anywhere;user-select:all;color:#bdb4ff}
+#view-micro .mi-link{color:#bdb4ff}
+#view-micro .mi-legend{display:inline-block;width:9px;height:9px;border-radius:3px;margin:0 4px 0 8px}
+@media(max-width:1050px){#view-micro .mi-grid{grid-template-columns:1fr}}
+@media(max-width:600px){#view-micro .mi-section{padding:12px}#view-micro .cards{grid-template-columns:repeat(2,minmax(0,1fr))}#view-micro .mi-bars{gap:4px}#view-micro .mi-bars>div{font-size:11px}}
 </style>
 </head>
 <body>
 <aside class="sidebar" aria-label="Nawigacja">
+  <div class="brand"><svg viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7" fill="#8B7CFF"/><path d="M8 17V10M13 19V7M18 16v-6" stroke="#0B0E14" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg><span>CryptoBot</span></div>
   <button class="nav active" data-view="ov" aria-label="Przegląd" title="Przegląd"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg><span class="nav-label">Przegląd</span></button>
   <button class="nav" data-view="sc" aria-label="Skaner" title="Skaner"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6-6"/></svg><span class="nav-label">Skaner</span></button>
   <button class="nav" data-view="wl" aria-label="Portfele" title="Portfele"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h5"/></svg><span class="nav-label">Portfele</span></button>
-  <button class="nav" data-view="cp" aria-label="Kopiowanie transakcji" title="Kopiowanie transakcji"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 012-2h10"/></svg><span class="nav-label">Kopiuj</span></button>
+  <button class="nav" data-view="shadow" aria-label="Shadow LIVE" title="Shadow LIVE"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M3 15l5-6 4 4 8-9M15 4h5v5"/></svg><span class="nav-label">Shadow</span></button>
+  <button class="nav" data-view="cp" aria-label="Skaner portfeli" title="Skaner portfeli"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 012-2h10"/></svg><span class="nav-label">Portfele</span></button>
   <button class="nav" data-view="sr" aria-label="Bezpieczeństwo / on-chain" title="Bezpieczeństwo / on-chain"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span class="nav-label">Ochrona</span></button>
   <button class="nav" data-view="ss" aria-label="Statystyki" title="Statystyki"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="nav-label">Statystyki</span></button>
   <button class="nav" data-view="lg" aria-label="Logi" title="Logi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="nav-label">Logi</span></button>
-  <div class="spacer"></div>
   <button class="nav" data-view="st" aria-label="Ustawienia" title="Ustawienia"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span class="nav-label">Ustawienia</span></button>
+  <button class="nav" data-view="tx" aria-label="Transakcje" title="Transakcje"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg><span class="nav-label">Transakcje</span></button>
+  <button class="nav" data-view="mem" aria-label="Pamięć" title="Pamięć"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 5.8 6.3.8-4.6 4.4 1.2 6.2L12 17.1 6.4 20.2l1.2-6.2L3 9.6l6.3-.8z"/></svg><span class="nav-label">Pamięć</span></button>
+  <button class="nav" data-view="lc" aria-label="Kontrola LIVE" title="Kontrola LIVE"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg><span class="nav-label">Kontrola LIVE</span></button>
+  <button class="nav" data-view="micro" aria-label="Mikro AI" title="Mikro AI"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 6-12 6V6M6 6h12M6 18h12"/><circle cx="6" cy="6" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2"/></svg><span class="nav-label">Mikro AI</span></button>
+  <button class="nav" data-view="ai" aria-label="AI pomocnik" title="AI pomocnik"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10h8"/></svg><span class="nav-label">AI pomocnik</span></button>
 </aside>
 <header>
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-    <h1>cryptobot</h1>
+    <h1 id="view_title">Przegląd</h1>
     <span id="mode" class="badge">—</span>
     <span id="ai_badge" class="badge" title="AI">AI: —</span>
     <span id="status" class="dim">…</span>
@@ -373,7 +535,8 @@ td.empty{padding:14px 12px}
 <div id="setup" class="modal" hidden>
   <div class="box">
     <h2>Konfiguracja — krok po kroku</h2>
-    <div class="hint">Każdy krok zapisuje się do <code>.env</code> (chmod 600) i restartuje bota uruchomionego z panelu. Panel słucha tylko 127.0.0.1.</div>
+    <div class="hint" id="s_note">Zmiany zostaną zastosowane po zapisaniu konfiguracji.</div>
+    <div class="warn" role="status" id="s_preview" hidden>Podgląd LIVE · Możesz zmieniać kwoty i limity. Ustawienia nie zostaną zapisane. Bot nie wyśle transakcji z tego formularza.</div>
 
     <div class="steps" id="s_steps">
       <div class="step active" data-step="1">1 · Źródła</div>
@@ -388,6 +551,7 @@ td.empty{padding:14px 12px}
         <label for="s_mode">Tryb pracy</label>
         <select id="s_mode">
           <option value="quote">quote - papier + wyceny Jupitera</option>
+          <option value="preview">LIVE · podgląd bez transakcji</option>
           <option value="live">live - prawdziwe środki</option>
         </select>
       </div>
@@ -435,13 +599,19 @@ td.empty{padding:14px 12px}
         <div class="field" id="s_b58_wrap" hidden><label for="s_b58">Klucz base58</label><input id="s_b58" type="password" autocomplete="off" placeholder="wpisz tylko przy zmianie"></div>
         <div class="hint" id="s_wallet_hint"></div>
         <div class="field"><label for="s_confirm">Potwierdzenie LIVE</label><input id="s_confirm" placeholder="wpisz YES" autocomplete="off"></div>
-        <div class="warn">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
+        <div class="warn" id="s_real_warning">LIVE używa prawdziwych środków. Używaj osobnego portfela z małą kwotą.</div>
       </div>
     </div>
 
     <div class="setup-step" data-step="2">
       <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="field"><label for="s_dexscreener">DEXSCREENER_API_KEY (opcjonalny)</label><input id="s_dexscreener" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="field"><label><input id="s_gmgn_on" type="checkbox"> GMGN · dane rynkowe</label>
+        <label for="s_gmgn">Własny GMGN_API_KEY (tylko odczyt)</label>
+        <input id="s_gmgn" type="password" autocomplete="new-password" placeholder="puste = bez zmian">
+        <small id="s_gmgn_hint"></small>
+        <label><input type="checkbox" id="s_gmgn_public"> Usuń własny klucz i wróć do demo</label>
+      </div>
       <div class="field"><label for="s_rugcheck">RUGCHECK_API_KEY (opcjonalny)</label><input id="s_rugcheck" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="details-block">
         <div class="block-title">Weryfikacja X (opcjonalna)</div>
@@ -498,6 +668,7 @@ td.empty{padding:14px 12px}
   </div>
 </div>
 <main class="view active" id="view-ov">
+  <div class="actions"><button type="button" class="primary" onclick="showView('shadow')">SHADOW LIVE · portfele i wyniki</button></div>
   <div id="setup_banner" class="setup-banner" hidden>
     <span>Bot nie jest jeszcze skonfigurowany. Kreator przeprowadzi Cię przez tryb pracy, klucze API i limity.</span>
     <button type="button" class="primary" id="setup_banner_btn">Otwórz kreator</button>
@@ -509,15 +680,14 @@ td.empty{padding:14px 12px}
     <div class="card hero" id="card_wallet"><div class="k">Wolne środki (portfel papierowy)</div><div class="v" id="c_paper">—</div><div class="s" id="c_paper_s"></div>
       <div class="deposit"><input id="dep_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="Kwota w USD" aria-label="Kwota wpłaty w USD"><button class="primary" onclick="deposit()">Wpłać</button></div></div>
     <div class="card"><div class="k">LIVE netto</div><div class="v" id="c_live">—</div><div class="s" id="c_live_s">SOL</div></div>
-    <div class="card"><div class="k">Etap LIVE</div><div class="v" id="c_stage">—</div><div class="s" id="c_stage_s"></div><button id="promote_btn" class="primary" style="display:none" onclick="promoteStage()">Potwierdź awans</button></div>
     <div class="card"><div class="k">Shadow: wycena vs papier</div><div class="v" id="c_shadow">—</div><div class="s" id="c_shadow_s"></div></div>
-    <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie (Stage 10)</div></div>
-    <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki (Stage 9)</div></div>
+    <div class="card"><div class="k">Portfel</div><div class="v" id="c_wallet">—</div><div class="s" id="c_wallet_s">śledzenie adresów</div></div>
+    <div class="card"><div class="k">Wywiad łańcuchowy</div><div class="v" id="c_onchain">—</div><div class="s" id="c_onchain_s">migawki</div></div>
     <div class="card"><div class="k">Skaner</div><div class="v" id="c_scan">—</div><div class="s" id="c_scan_s">przepustowość</div></div>
   </div>
 
   <div class="board">
-  <section class="span2">
+  <section class="span3">
     <h2>Otwarte pozycje</h2>
     <div class="sc short"><table>
       <thead><tr><th>Ramię</th><th>Token</th><th class="num">Wejście</th>
@@ -525,66 +695,7 @@ td.empty{padding:14px 12px}
       <tbody id="positions"></tbody>
     </table></div>
   </section>
-  <section>
-    <h2>Pamięć – aktywne lekcje</h2>
-    <div class="sc short"><table>
-      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
-      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
-      <tbody id="memory"></tbody>
-    </table></div>
-  </section>
-  <section class="span2">
-      <h2>Ostatnie transakcje (papier)</h2>
-      <div class="sc"><table>
-        <thead><tr>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_pct">PnL <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_usd">USD <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="hold_min">Czas <span class="sort-mark">↕</span></button></th>
-        </tr></thead>
-        <tbody id="paper"></tbody>
-      </table></div>
-    </section>
-  <section>
-      <h2>Ostatnie transakcje (LIVE)</h2>
-      <div class="sc"><table>
-        <thead><tr>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_in">SOL in <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_out">SOL out <span class="sort-mark">↕</span></button></th>
-          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="pnl_sol">PnL <span class="sort-mark">↕</span></button></th>
-          <th><button class="sort-btn" data-sort-table="live" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
-        </tr></thead>
-        <tbody id="live"></tbody>
-      </table></div>
-    </section>
   </div>
-  <section class="span2" id="position_chart_card" style="margin-top:12px">
-    <h2>Wykres pozycji (PAPER)</h2>
-    <div class="pad">
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-        <div id="position_chart_status" class="hint" style="flex:1">Kliknij wiersz w Otwarte pozycje lub Ostatnie transakcje (papier).</div>
-        <select id="chart_interval" style="background:#0b0d12;color:#e6e9ef;border:1px solid var(--line);border-radius:6px;padding:4px">
-          <option value="minute">1m</option>
-          <option value="5m">5m</option>
-          <option value="15m">15m</option>
-          <option value="hour">1h</option>
-          <option value="day">1d</option>
-        </select>
-      </div>
-      <div style="position:relative">
-        <div id="position_chart"></div>
-        <div id="position_chart_legend" class="hint" style="position:absolute;top:6px;left:10px;z-index:3;pointer-events:none;font-variant-numeric:tabular-nums"></div>
-        <div id="position_chart_empty" class="hint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none">brak wykresu</div>
-      </div>
-      <div id="position_chart_details" class="hint" style="margin-top:6px"></div>
-    </div>
-  </section>
 </main>
 <main class="view" id="view-sc">
   <div class="cards">
@@ -613,28 +724,71 @@ td.empty{padding:14px 12px}
     </div>
   </section>
 </main>
-<main class="view" id="view-wl">
-  <div class="board"><div class="span2"><section>
-    <h2>Portfel — śledzone adresy (Stage 10)</h2>
+<main class="view" id="view-shadow">
+  <section><h2>SHADOW LIVE · symulacja w tle</h2>
     <div class="pad">
-    <div class="field">
-      <label for="watch_addresses">Dodaj portfele do obserwowania (po jednym adresie w wierszu; można też wkleić listę rozdzieloną przecinkami)</label>
-      <textarea id="watch_addresses" rows="3" placeholder="Adresy publiczne Solana — nigdy nie wklejaj kluczy prywatnych"></textarea>
+      <div id="forward_status" role="status">Łączenie z botem…</div>
+      <div class="actions" id="forward_actions">
+        <button id="forward_paper" disabled>PAPER</button>
+        <button id="forward_shadow" disabled>SHADOW LIVE</button>
+        <button id="forward_live" disabled>LIVE · konfiguracja</button>
+        <button id="forward_pause">Wstrzymaj zakupy SHADOW</button>
+        <button type="button" data-go="shl">Limity i model kosztów</button>
+        <button id="forward_stop_real" class="neg" hidden>Awaryjnie zatrzymaj zakupy LIVE</button>
+      </div>
+      <p class="hint">PAPER zatrzymuje nowe wejścia symulacji. SHADOW dodaje wyceny Jupiter w tle do sygnałów PAPER. Oba tryby nadal obsługują otwarte pozycje symulowane. LIVE otwiera kreator i wymaga osobnego zatwierdzenia.</p>
+      <div id="forward_msg" role="status"></div>
     </div>
-    <div class="actions">
-      <select id="watch_label" aria-label="Etykieta portfeli">
-        <option value="smart_money">Smart money</option>
-        <option value="kol">KOL</option>
-        <option value="whale">Whale</option>
-      </select>
-      <button id="watch_import" class="primary">Importuj do obserwowanych</button>
-      <span id="watch_msg" class="hint"></span>
+  </section>
+  <div class="cards" id="forward_cards"></div>
+  <section><h2>Porównanie po kosztach</h2>
+    <div class="sc"><table><thead><tr><th>Strategia</th><th>Zamknięte</th><th>Wygrane</th><th>Brutto SOL</th><th>Koszty SOL</th><th>Netto SOL</th><th>Ocena</th><th>Prognozy ML</th><th>Trafność kierunku</th><th>Śr. błąd bezwzględny</th></tr></thead><tbody id="forward_compare"></tbody></table></div>
+    <div class="pad hint">Brutto to szacowany wynik z wycen Jupiter przed dodatkowym poślizgiem i opłatami symulacji. Koszty trasy są już w cenie. Kreska oznacza brak pełnego rozbicia dla starszych danych. Każda strategia ma własne 0,1 SOL i maksymalnie jedną pozycję. Wykres pokazuje ostatnie 200 zamknięć oraz ostatnią wycenę otwartej pozycji. ML porównuje prognozę z chwili wejścia z wynikiem symulacji. Brak prognozy nie liczy się jako błąd.</div>
+  </section>
+  <section><h2>Gotowość do przeglądu LIVE</h2>
+    <div class="pad" id="forward_checks"></div>
+    <div class="pad hint">Cele dotyczą każdej strategii oddzielnie. Panel wymaga uwierzytelniania, sprawdzenia portfela, przeglądu L3 i ręcznej decyzji. Żaden wynik nie włącza prawdziwych transakcji.</div>
+  </section>
+  <section><h2>Ostatnie zamknięcia SHADOW</h2>
+    <div class="sc"><table><thead><tr><th>Czas</th><th>Strategia</th><th>Token</th><th>Wyjście</th><th>Brutto SOL</th><th>Koszty SOL</th><th>Netto SOL</th><th>Saldo SOL</th></tr></thead><tbody id="forward_history"></tbody></table></div>
+  </section>
+</main>
+<main class="view" id="view-wl">
+  <section style="margin-bottom:16px">
+    <h2>Portfel testowy · symulacja LIVE</h2>
+    <div class="pad">
+      <p class="hint">Wirtualne SOL, bez kluczy i zleceń. Symulacja odtwarza zamknięte transakcje PAPER z panelu. Zmiany dotyczą tylko tej karty.</p>
+      <form id="sim_form">
+        <div class="cards">
+          <div class="field"><label for="sim_arm">Strategia</label><select id="sim_arm"></select></div>
+          <div class="field"><label for="sim_balance">Saldo początkowe · SOL</label><input id="sim_balance" type="number" min="0" max="100000" step="0.000000001" value="0.05" required></div>
+          <div class="field"><label for="sim_reserve">Rezerwa · SOL</label><input id="sim_reserve" type="number" min="0" max="100000" step="0.000000001" value="0.02" required></div>
+          <div class="field"><label for="sim_amount">Na zakup · SOL</label><input id="sim_amount" type="number" min="0.000000001" max="100000" step="0.000000001" value="0.005" required></div>
+          <div class="field"><label for="sim_cost">Dodatkowy koszt cyklu · %</label><input id="sim_cost" type="number" min="0" max="100" step="0.01" value="0" required></div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="sim_run" disabled>Uruchom symulację</button>
+          <button type="button" id="sim_reset">Przywróć ustawienia</button>
+          <button type="button" id="sim_import" hidden>Użyj ostatniego salda obserwowanego adresu</button>
+        </div>
+      </form>
+      <p class="hint">Jedna pozycja naraz. Po zamknięciu sprawdzamy progi strat w SOL — 0,005 dziennie, 0,01 łącznie i 0,005 od szczytu. Brak danych o cenie w trakcie pozycji. Wynik PAPER w % przeliczamy na SOL bez zmiany kursu SOL/USD. Dodatkowy koszt jest opcjonalny.</p>
+      <p id="sim_status" role="status">Ładowanie historii…</p>
+      <div id="sim_results" hidden>
+        <div class="cards">
+          <div class="card"><div class="k">Saldo końcowe · SOL</div><div class="v" id="sim_end"></div></div>
+          <div class="card"><div class="k">Ponad rezerwę · SOL</div><div class="v" id="sim_free"></div></div>
+          <div class="card"><div class="k">Wynik · SOL</div><div class="v" id="sim_net"></div></div>
+          <div class="card"><div class="k">Maks. spadek · SOL</div><div class="v" id="sim_dd"></div></div>
+        </div>
+        <details><summary style="cursor:pointer">Historia decyzji i salda</summary>
+          <div class="sc"><table><thead><tr><th>Zamknięcie PAPER</th><th>Token</th><th>Decyzja</th><th>Wynik SOL</th><th>Saldo SOL</th></tr></thead><tbody id="sim_rows"></tbody></table></div>
+        </details>
+      </div>
     </div>
-    <div class="hint">Import dodaje adresy do lokalnej listy obserwowanych. To nie pobiera ich automatycznie i nie kopiuje transakcji.</div>
-    <div class="sc"><table>
-      <thead><tr><th>Adres</th><th>Etykieta</th><th>Status</th><th></th></tr></thead>
-      <tbody id="watchlist_rows"></tbody>
-    </table></div>
+  </section>
+  <div class="board"><div class="span2"><section>
+    <h2>Mój portfel</h2><div class="pad">
     <div id="wallet_card" class="hint">brak skonfigurowanego adresu (ustaw WALLET_ADDRESS w .env)</div>
     <div class="sc"><table id="wallet_table">
       <thead><tr><th>Pole</th><th class="num">Wartość</th></tr></thead>
@@ -649,27 +803,72 @@ td.empty{padding:14px 12px}
 </main>
 <main class="view" id="view-cp">
   <section>
+    <h2>Skaner portfeli <span class="badge paper">PAPER</span></h2>
+    <div class="pad">
+      <div id="wd_status" role="status"></div>
+      <p class="hint">Zakupy na obserwowanych adresach wskazują tokeny do analizy. Strategie bota decydują o wejściu. Tryb wymaga webhooka Helius raw i trybu quote.</p>
+      <div class="actions">
+        <button id="wd_enable">Ustaw tylko portfele</button>
+        <button id="wd_sync">Synchronizuj z Helius</button>
+        <button onclick="showView('st')">Inne źródła</button>
+      </div>
+      <p class="hint">Po zmianie źródeł uruchom bota ponownie. Po każdej zmianie listy zsynchronizuj aktywne adresy z dedykowanym webhookiem.</p>
+      <div class="field">
+        <label for="watch_addresses">Publiczne adresy Solana · do 1000 na import</label>
+        <textarea id="watch_addresses" rows="4" placeholder="Wklej adres lub listę rozdzieloną przecinkami albo wierszami. Nigdy nie podawaj kluczy prywatnych."></textarea>
+      </div>
+      <div class="actions">
+        <input type="file" id="wd_file" accept=".txt,.csv,.json" aria-label="Plik z adresami">
+        <button class="primary" id="watch_import">Importuj do obserwowanych</button>
+      </div>
+      <div class="hint">TXT, jednokolumnowy CSV lub JSON z listą adresów albo obiektów z polem address. Typ konta sprawdzamy w Solana RPC. Tylko zwykłe portfele są włączane automatycznie.</div>
+      <p id="watch_msg" role="status" class="hint"></p>
+      <div class="actions"><strong id="wd_count"></strong>
+        <input type="search" placeholder="Szukaj adresu lub typu" aria-label="Filtr portfeli" id="wd_search">
+      </div>
+      <p class="hint">Aktywność od uruchomienia bota, maksymalnie ostatnia godzina. Liczymy wykryte zakupy na obsługiwanych DEX-ach. Kreska oznacza brak obserwacji.</p>
+      <div class="sc" style="max-height:360px"><table>
+        <thead><tr><th>Adres</th><th>Typ / etykieta</th><th>Zakupy · do 1 h</th><th>Status lokalny</th><th>Akcje</th></tr></thead>
+        <tbody id="watchlist_rows"></tbody>
+      </table></div>
+    </div>
+  </section>
+  <section>
+    <h2>Ostatni kandydaci z portfeli</h2>
+    <div class="sc" style="max-height:320px"><table>
+      <thead><tr><th>Czas</th><th>Portfel</th><th>Token przed filtrami</th></tr></thead>
+      <tbody id="wd_recent"></tbody>
+    </table></div>
+  </section>
+  <details id="wd_legacy"><summary>Poprzedni moduł kopiowania PAPER · osobne ustawienia i historia</summary>
+  <section>
     <h2>Copy trading — sygnały portfeli <span class="badge paper">PAPER / SIMULATION</span></h2>
     <div class="pad hint">Wszystkie sygnały i wyniki są papierowe (PAPER). Brak przycisku live copy.</div>
     <div class="pad" id="copy_status_card">
-      <div id="copy_status_line">Status: — | Tryb: PAPER | Live: LIVE_DISABLED</div>
-      <div id="copy_metrics_line">Metryki: brak danych</div>
+      <div class="cards" id="copy_stat_cards" hidden></div>
+      <div id="copy_status_line" class="hint" role="status"></div>
       <button type="button" data-copy-action="pause_module">Wstrzymaj moduł</button>
       <button type="button" data-copy-action="resume_module">Wznów moduł</button>
       <button type="button" data-copy-action="emergency_stop">Stop awaryjny</button>
       <button type="button" data-copy-action="kill_live">Kill switch Live</button>
       <span class="hint">Live nie może być włączony z GUI.</span>
     </div>
+    <div class="pad" id="copy_stats" hidden>
+      <details open><summary style="cursor:pointer">Dlaczego bot kopiuje albo nie</summary>
+        <div id="copy_reason_rows" style="display:grid;gap:12px;margin-top:12px"></div>
+      </details>
+    </div>
     <div class="sc"><table id="copy_signals_table">
-      <thead><tr><th>Czas</th><th>Portfel</th><th>Token</th><th>Akcja</th><th>Decyzja</th><th>Powód</th></tr></thead>
+      <thead><tr><th>Czas</th><th>Akcja</th><th>Portfel</th><th>Token</th></tr></thead>
       <tbody id="copy_signals_rows"></tbody>
     </table></div>
     <div id="copy_consensus" class="hint"></div>
   </section>
+  </details>
 </main>
 <main class="view" id="view-sr">
   <div class="board"><div class="span2"><section>
-    <h2>Wywiad łańcuchowy (Stage 9)</h2>
+    <h2>Wywiad łańcuchowy</h2>
     <div class="pad">
     <div id="onchain_card" class="hint">brak danych</div>
     <div class="sc"><table id="onchain_table">
@@ -680,9 +879,9 @@ td.empty{padding:14px 12px}
   </section></div></div>
 
   <div class="board"><div class="span2"><section>
-    <h2>Inteligencja strategii (Etap C)</h2>
+    <h2>Inteligencja strategii</h2>
     <div id="si_card" class="hint">brak danych</div>
-    <pre id="strategy_intelligence" style="max-height:260px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word"></pre>
+    <div id="si_body"></div>
   </section></div></div>
 </main>
 <main class="view" id="view-ss">
@@ -705,10 +904,22 @@ td.empty{padding:14px 12px}
   </div>
 </main>
 <main class="view" id="view-lg">
-  <div class="board"><div class="span2"><section>
-    <h2>Logi bota <span class="dim">(tylko gdy uruchomiony z panelu)</span></h2>
-    <pre id="logs" class="pad"></pre>
-  </section></div></div>
+  <div class="lg-bar">
+    <button type="button" class="pill" data-lg="" aria-pressed="true">Wszystkie</button>
+    <button type="button" class="pill" data-lg="INFO" aria-pressed="false">Info</button>
+    <button type="button" class="pill w" data-lg="WARN" aria-pressed="false">Warn</button>
+    <button type="button" class="pill e" data-lg="ERROR" aria-pressed="false">Error</button>
+    <button type="button" class="pill" data-lg="DEBUG" aria-pressed="false">Debug</button>
+    <input id="lg_q" type="search" placeholder="Szukaj w logach" aria-label="Szukaj w logach">
+    <button type="button" id="lg_copy">Kopiuj</button>
+    <button type="button" id="lg_export">Eksport</button>
+  </div>
+  <section id="lg_box">
+    <table id="logs">
+      <thead><tr><th>Czas</th><th>Poziom</th><th>Źródło</th><th>Wiadomość</th></tr></thead>
+      <tbody id="lg_rows"></tbody>
+    </table>
+  </section>
 </main>
 <main class="view" id="view-st">
   <div class="st-wrap">
@@ -725,6 +936,10 @@ td.empty{padding:14px 12px}
     <section class="st-group">
       <h2>Źródła kandydatów <span class="st-tag">po restarcie bota</span></h2>
       <div class="pad" id="st_src"></div>
+    </section>
+    <section class="st-group">
+      <h2>Zaawansowane <span class="st-tag">po restarcie bota</span></h2>
+      <div class="pad" id="st_adv"></div>
     </section>
     <section class="st-group">
       <h2>Doradca AI <span class="st-tag">po restarcie bota</span></h2>
@@ -768,6 +983,176 @@ td.empty{padding:14px 12px}
     </div>
   </section>
   </div>
+</main>
+<main class="view" id="view-tx">
+  <div class="stack">
+  <section>
+      <h2>Ostatnie transakcje (papier)</h2>
+      <div class="sc"><table>
+        <thead><tr>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_pct">PnL <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="pnl_usd">USD <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="paper" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="paper" data-sort-key="hold_min">Czas <span class="sort-mark">↕</span></button></th>
+        </tr></thead>
+        <tbody id="paper"></tbody>
+      </table></div>
+    </section>
+  <section>
+      <h2>Ostatnie transakcje (LIVE)</h2>
+      <div class="sc"><table>
+        <thead><tr>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="ts">Czas <span class="sort-mark">▼</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="arm">Ramię <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="name">Token <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_in">SOL in <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="sol_out">SOL out <span class="sort-mark">↕</span></button></th>
+          <th class="num"><button class="sort-btn" data-sort-table="live" data-sort-key="pnl_sol">PnL <span class="sort-mark">↕</span></button></th>
+          <th><button class="sort-btn" data-sort-table="live" data-sort-key="reason">Powód <span class="sort-mark">↕</span></button></th>
+        </tr></thead>
+        <tbody id="live"></tbody>
+      </table></div>
+    </section>
+  </div>
+</main>
+<main class="view" id="view-pos">
+  <div class="actions" style="margin-top:0"><button type="button" data-go="tx">← Wróć do transakcji</button></div>
+  <section id="position_chart_card">
+    <h2>Wykres pozycji (PAPER)</h2>
+    <div class="pad">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+        <div id="position_chart_status" class="hint" style="flex:1">Kliknij pozycję w Przeglądzie albo wiersz w Transakcjach.</div>
+        <select id="chart_interval">
+          <option value="minute">1m</option>
+          <option value="5m">5m</option>
+          <option value="15m">15m</option>
+          <option value="hour">1h</option>
+          <option value="day">1d</option>
+        </select>
+      </div>
+      <div style="position:relative">
+        <div id="position_chart"></div>
+        <div id="position_chart_legend" class="hint" style="position:absolute;top:6px;left:10px;z-index:3;pointer-events:none;font-variant-numeric:tabular-nums"></div>
+        <div id="position_chart_empty" class="hint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none">brak wykresu</div>
+      </div>
+      <div id="position_chart_details" class="hint" style="margin-top:6px"></div>
+    </div>
+  </section>
+</main>
+<main class="view" id="view-mem">
+  <section>
+    <h2>Pamięć – aktywne lekcje</h2>
+    <div class="sc tall"><table>
+      <thead><tr><th>Typ</th><th>Kubełek</th><th class="num">n</th><th class="num">Win</th>
+      <th class="num">Śr.</th><th class="num">EMA</th><th class="num">TTL</th></tr></thead>
+      <tbody id="memory"></tbody>
+    </table></div>
+  </section>
+</main>
+<main class="view" id="view-lc">
+  <div class="lc-grid">
+  <details class="card" style="margin-bottom:14px" id="live_checks" open>
+    <summary style="cursor:pointer;line-height:1.6"><strong>Kontrola LIVE</strong> · <span class="warn" id="live_count">Ładowanie…</span></summary>
+    <ul id="live_issues" style="padding-left:20px;line-height:1.65"></ul>
+    <div id="live_limits" class="s"></div>
+    <div class="s">Przed startem sprawdź saldo, RPC i wyceny przez live_check.py na serwerze.</div>
+    <button type="button" id="preview_live" style="margin-top:12px" disabled>Otwórz podgląd LIVE</button>
+    <button type="button" onclick="showView('wl')">Symuluj w portfelu</button>
+  </details>
+  <div>
+    <div class="card"><div class="k">Etap LIVE</div><div class="v" id="c_stage">—</div><div class="s" id="c_stage_s"></div><button id="promote_btn" class="primary" style="display:none" onclick="promoteStage()">Potwierdź awans</button></div>
+  </div>
+  </div>
+</main>
+<main class="view" id="view-shl">
+  <div class="actions" style="margin-top:0"><button type="button" data-go="shadow">← Wróć do Shadow</button></div>
+  <section><h2>Limity portfeli i model kosztów</h2><div class="pad">
+      <div id="forward_settings">
+        <form id="forward_form">
+          <div class="cards" id="forward_fields"></div>
+          <p class="hint">100 pb = 1%. Limit cyklu obejmuje drogę do tokena i z powrotem. Priorytet pochodzi z Jupiter lub z 75. percentyla stawek RPC × budżet CU. Przy braku danych stosujemy opłatę zastępczą. Depozyt ATA wraca po sprzedaży. Dla istniejącego konta wybierz 0. Ustawienia kosztów dotyczą nowych pozycji.</p>
+          <div class="actions"><button class="primary" id="forward_save" disabled>Zapisz limity SHADOW</button>
+          <button type="button" id="forward_cancel">Odrzuć zmiany</button></div>
+        </form>
+      </div>
+  </div></section>
+</main>
+<main class="view" id="view-micro">
+  <div class="mi-row mi-title"><div><b>Historia portfeli Solana</b> <span class="b p">Analiza offline</span><br><small id="mi_period">Ładowanie raportu…</small></div>
+    <button id="mi_refresh">Odśwież dane</button></div>
+  <div class="mi-row" id="mi_tabs" style="margin-bottom:16px">
+    <button data-mitab="model" aria-pressed="true">Model</button><button data-mitab="wallets">Portfele</button>
+    <button data-mitab="pairs">Pary portfeli</button><button data-mitab="data">Pobieranie świec</button>
+  </div>
+  <div id="mi_error" role="alert" class="neg"></div>
+  <div id="mi_model">
+    <div class="cards" id="mi_stats"></div>
+    <div class="mi-grid">
+      <section class="mi-section"><h3>Sprzedaż w ciągu 60 sekund</h3>
+        <small>Zakupy z okresu testowego, od najniższej do najwyższej oceny modelu. Słupki pokazują średnią prognozę i odsetek rzeczywistych sprzedaży.</small>
+        <div class="mi-bars" id="mi_bins"></div>
+        <small><i class="mi-legend" style="background:var(--accent)"></i>Prognoza <i class="mi-legend" style="background:var(--pos)"></i>Wynik</small>
+        <div id="mi_quality"></div>
+      </section>
+      <section class="mi-section"><h3>Symulator zakupu</h3>
+        <small>Jakie jest prawdopodobieństwo, że ten portfel zacznie sprzedawać w pierwszej minucie?</small>
+        <form id="mi_form">
+          <label class="mi-control" style="margin:12px 0">Portfel z historii<select id="mi_select" required></select></label>
+          <div class="mi-row">
+            <label class="mi-control">Kwota w SOL<input id="mi_cost" type="number" min="0.000001" step="any" max="100000" required value="1"></label>
+            <label class="mi-control">Godzina UTC<input id="mi_hour" type="number" min="0" max="23" required></label>
+            <label class="mi-control">Ilu weszło wcześniej<input id="mi_others" type="number" min="0" max="555" required value="0"></label>
+          </div>
+          <button type="submit" class="primary" style="margin-top:14px">Oblicz ryzyko sprzedaży</button>
+        </form>
+        <div class="mi-result" id="mi_result" aria-live="polite">Wybierz portfel i parametry zakupu.</div>
+        <small>Scenariusz wykorzystuje historię portfela do końca zbioru. Wynik nie określa szansy zysku. Symulacja nie składa zleceń.</small>
+      </section>
+    </div>
+    <section class="mi-section"><h3>Zakres i jakość danych</h3><div id="mi_scope"></div></section>
+  </div>
+  <div id="mi_wallets" hidden>
+    <section class="mi-section"><h3>Portfele i wyniki w SOL</h3>
+      <div class="mi-row"><input id="mi_search" type="search" aria-label="Adres portfela" placeholder="Szukaj adresu…" style="flex:1">
+        <select id="mi_min" aria-label="Minimalna liczba wejść"><option value="0">Wszystkie portfele</option><option value="1">Z wejściami</option><option value="30">Min. 30 wejść</option><option value="100">Min. 100 wejść</option></select>
+        <select id="mi_sort" aria-label="Sortowanie"><option value="entries">Najwięcej wejść</option><option value="fast_rate">Najczęściej sprzedają w 60 s</option><option value="gross_sol">Największy wynik brutto</option><option value="matched_sol">Najwięcej rozliczonych</option></select>
+        <span id="mi_count"></span></div>
+      <div class="mi-scroll" id="mi_table"></div>
+      <small>Wynik brutto i odsetek dodatnich dotyczą wyłącznie rozliczonych pozycji SOL. Brak danych oznaczono kreską. Kliknij adres, aby sprawdzić portfel.</small>
+    </section>
+    <section class="mi-section" id="mi_detail" hidden></section>
+  </div>
+  <section class="mi-section" id="mi_pairs" hidden><h3>Powtarzające się wejścia na te same tokeny</h3>
+    <small>Próg to minimum 10 wspólnych wejść do 60 s w co najmniej 3 dniach przed testem. Kierunek A → B wyznaczono na starszym okresie. Wspólny slot nie dowodzi wspólnego właściciela.</small>
+    <div class="mi-row" style="margin-top:12px"><input id="mi_pair_search" type="search" aria-label="Szukaj w parach" placeholder="Adres A lub B…">
+    <select id="mi_pair_sort" aria-label="Porządek par"><option value="comparable">Najwięcej porównań cen</option><option value="same_slot">Najczęściej w jednym slocie</option><option value="common_tokens">Najwięcej wspólnych tokenów</option></select></div>
+    <div class="mi-scroll" id="mi_pair_table"></div>
+    <small>Różnica ceny to mediana ceny B względem A przy tej samej walucie i opóźnieniu 1–60 s. Cena ze zmian sald może obejmować napiwki i koszty kont.</small>
+  </section>
+  <div id="mi_data" hidden>
+    <section class="mi-section"><div class="mi-row">
+      <strong id="mi_status" aria-live="polite">Sprawdzam pobieracz…</strong>
+      <button id="mi_start" disabled>Wznów pobieranie</button>
+      <button id="mi_stop" disabled>Zatrzymaj pobieranie</button>
+    </div>
+    <div class="mi-row">
+      <label>Źródło świec <select id="mi_source" disabled>
+        <option value="auto">Auto · GMGN → Dex + Gecko</option>
+        <option value="gmgn">Tylko GMGN</option>
+        <option value="hybrid">DexScreener + GeckoTerminal</option>
+        <option value="gecko">Tylko GeckoTerminal</option>
+      </select></label>
+      <button id="mi_apply" disabled>Zapisz źródło</button>
+      <span id="mi_notice" role="status"></span>
+    </div>
+    <small>Zmiana obowiązuje od następnego okna. DexScreener wyszukuje pule, GeckoTerminal dostarcza świece.</small>
+    <br><small>Zapisane świece pozostają w bazie. Po wznowieniu pobieracz kontynuuje kolejkę.</small></section><div id="mi_progress" aria-live="polite">Pobieram stan kolejki…</div>
+    <small>Odświeżanie co 30 s. Okno z danymi może mieć luki. Model sprzedaży korzysta ze swapów, świece zbieramy do kolejnej analizy.</small></div>
+</main>
+<main class="view" id="view-ai">
   <div class="board"><div class="span2"><section>
     <h2>AI pomocnik</h2>
     <div class="pad">
@@ -801,18 +1186,150 @@ const reasonBadge = (r) => { const t = String(r ?? ''); const k = t === 'target'
 const empty = (cols, txt) => `<tr><td colspan="${cols}" class="empty">${txt}</td></tr>`;
 
 let lastLog = null;
+/* ---- Logi: linie bota -> wiersze tabeli ---- */
+function parseLogs(lines) {
+  const rows = [];
+  for (const line of lines) {
+    const m = /^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\S* (DEBUG|INFO|WARNING|ERROR|CRITICAL) (.*)$/.exec(line);
+    if (m) {
+      const tag = /^\[([^\]]+)\]\s*(.*)$/.exec(m[3]) || /^(multi|webhook|copy|ntfy|rpc):\s+(.*)$/.exec(m[3]);
+      rows.push({time: m[1], level: {WARNING: 'WARN', CRITICAL: 'ERROR'}[m[2]] || m[2],
+                 src: tag ? tag[1] : 'bot', msg: tag ? tag[2] : m[3], raw: line});
+    } else if (line.startsWith('GUI:') || !rows.length) {
+      rows.push({time: '', level: 'INFO', src: line.startsWith('GUI:') ? 'panel' : 'bot', msg: line.replace(/^GUI:\s*/, ''), raw: line});
+    } else {                                  // traceback i inne linie bez daty należą do poprzedniego wpisu
+      const last = rows[rows.length - 1];
+      last.msg += '\n' + line; last.raw += '\n' + line;
+    }
+  }
+  return rows;
+}
+let lgRows = [], lgLevel = '';
+function lgShown() {
+  const q = $('lg_q').value.trim().toLowerCase();
+  return lgRows.filter(r => (!lgLevel || r.level === lgLevel) && (!q || r.raw.toLowerCase().includes(q)));
+}
+function lgRender() {
+  const n = {};
+  for (const r of lgRows) n[r.level] = (n[r.level] || 0) + 1;
+  document.querySelectorAll('[data-lg]').forEach(b => {
+    const k = b.dataset.lg;
+    if (k === 'WARN' || k === 'ERROR') b.textContent = (k === 'WARN' ? 'Warn' : 'Error') + (n[k] ? ' · ' + n[k] : '');
+    b.setAttribute('aria-pressed', k === lgLevel);
+  });
+  $('lg_rows').innerHTML = lgShown().reverse().map(r =>
+    `<tr><td>${esc(r.time)}</td><td class="${r.level}">${r.level}</td><td>${esc(r.src)}</td><td>${esc(r.msg)}</td></tr>`
+  ).join('') || empty(4, lgRows.length ? 'nic nie pasuje do filtra' : 'brak logów (pojawią się, gdy bot jest uruchomiony z panelu)');
+}
+$('lg_q').addEventListener('input', lgRender);
+document.querySelector('.lg-bar').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.lg !== undefined) { lgLevel = b.dataset.lg; lgRender(); return; }
+  const text = lgShown().map(r => r.raw).join('\n');
+  if (b.id === 'lg_export') {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+    a.download = 'cryptobot-logi.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href));
+  } else if (b.id === 'lg_copy') {
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) {                               // panel po http w LAN nie ma navigator.clipboard
+      const t = document.createElement('textarea');
+      t.value = text; document.body.appendChild(t); t.select();
+      ok = document.execCommand('copy'); t.remove();
+    }
+    b.textContent = ok ? 'Skopiowano' : 'Nie udało się';
+    setTimeout(() => { b.textContent = 'Kopiuj'; }, 1500);
+  }
+});
 let lastState = null;
 let scannerStage = 'all';
 let scannerQ = '';
 let scannerBefore = null;
 let scannerEvents = [];
-let setupAuto = false;
+let setupAuto = new URLSearchParams(location.search).get('setup');
 const tradeSort = {
   paper: {key: 'ts', direction: -1},
   live: {key: 'ts', direction: -1},
 };
 
 function setHTML(id, rows) { $(id).innerHTML = rows; }
+
+/* ---- Inteligencja strategii: co bot teraz robi + przełączniki ---- */
+const SI_STATUS = {
+  BASELINE: 'Gra wszystkimi strategiami, bez rankingu.',
+  RECOMMENDED: 'Gra według rankingu: lepsze strategie dostają większą kwotę.',
+  COOLDOWN: 'Trzyma poprzedni ranking, żeby nie skakać między strategiami.',
+  KILL_SWITCH: 'Kill switch rankingu jest włączony: gra w układzie podstawowym.',
+  INSUFFICIENT_DATA: 'Ma za mało transakcji do rankingu: gra w układzie podstawowym.',
+  UNKNOWN_REGIME: 'Nie rozpoznał stanu rynku: gra w układzie podstawowym.',
+  WAIT: 'Czeka i nie otwiera nowych pozycji: za mało strategii ma dość danych.',
+};
+let siData = null, siErr = '', siHtml = null;
+function siRender(si) {
+  siData = si;
+  const card = $('si_card'), body = $('si_body');
+  if (!si.available) {
+    card.textContent = 'moduł inteligencji strategii niedostępny';
+    card.className = 'hint neg';
+    body.innerHTML = ''; siHtml = null;
+    return;
+  }
+  const rec = si.latest_recommendation || {}, auto = si.auto !== false;
+  const off = new Set(si.disabled || []), rank = rec.ranking || [], alloc = rec.allocation || {};
+  const stats = (rec.input_stats || {}).strategies || {};
+  const arms = [...new Set([...rank, ...(rec.baseline_ranking || []), ...(si.manifests || []).map(m => m.strategy_id), ...off])].filter(Boolean);
+  const age = rec.timestamp ? Math.max(0, Math.round((Date.now() / 1000 - rec.timestamp) / 60)) : null;
+  card.textContent = 'rynek: ' + (rec.regime || 'nieznany') + ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
+    (age === null ? '' : ' · ranking sprzed ' + age + ' min');
+  card.className = 'hint';
+  const now = !auto ? 'Tryb ręczny: grają strategie, które masz włączone. Ranking niczego nie blokuje.'
+    : SI_STATUS[rec.status] || 'Bot jeszcze nie policzył rankingu.';
+  const rows = arms.map((a, i) => {
+    const on = !off.has(a), st = stats[a] || {}, n = Object.keys(alloc).length;
+    const blocked = auto && (rec.status === 'WAIT' || (rank.length && !rank.includes(a)));
+    const state = !on ? '○ wyłączona' : blocked ? '○ pauza (ranking)' : '● gra';
+    const mult = !on || blocked ? '—' : '×' + (auto && a in alloc ? Math.min(3, Math.max(.1, alloc[a] * n)) : 1).toFixed(1);
+    const has = st.trades > 0;
+    return `<tr><td>${i + 1}</td><td>${esc(a)}</td><td class="${on && !blocked ? 'pos' : ''}">${state}</td><td class="n">${mult}</td>
+      <td class="n">${st.trades ?? 0}</td><td class="n">${has && st.win_rate != null ? Math.round(st.win_rate * 100) + '%' : '—'}</td>
+      <td class="n ${has ? cls(st.mean_net_return_pct) : ''}">${has ? pct(st.mean_net_return_pct) : '—'}</td>
+      <td class="n"><button type="button" data-si-arm="${esc(a)}" aria-label="${on ? 'Wyłącz' : 'Włącz'} ${esc(a)}">${on ? 'Wyłącz' : 'Włącz'}</button></td></tr>`;
+  }).join('');
+  const html = `<p class="si-now">${esc(now)}</p>
+    <div class="si-mode" role="group" aria-label="Kto wybiera strategie">
+      <button type="button" data-si-auto="true" aria-pressed="${auto}">Automat</button>
+      <button type="button" data-si-auto="false" aria-pressed="${!auto}">Ręcznie</button></div>
+    <div class="si-tbl"><table><thead><tr><th>#</th><th>Strategia</th><th>Stan</th><th class="n">Kwota</th><th class="n">Transakcje</th><th class="n">Win%</th><th class="n">Śr. wynik</th><th></th></tr></thead>
+    <tbody>${rows || empty(8, 'brak strategii')}</tbody></table></div>
+    ${siErr ? `<p class="hint neg" role="alert">${esc(siErr)}</p>` : '<p class="hint">Zmiana działa w ciągu kilku sekund, bez restartu. Otwarte pozycje dochodzą do końca. W trybie LIVE panel może strategie tylko wyłączać.</p>'}`;
+  if (html !== siHtml) body.innerHTML = siHtml = html;   // bez zmian nie ruszamy DOM, inaczej odświeżanie zjada kliknięcia
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-si-arm],[data-si-auto]');
+  if (!b || !siData) return;
+  const next = {...siData}, changes = {};
+  if (b.dataset.siAuto) {
+    next.auto = b.dataset.siAuto === 'true';
+    changes.PAPER_ADAPTIVE_MODE = String(next.auto);
+  } else {
+    const off = new Set(siData.disabled || []);
+    if (!off.delete(b.dataset.siArm)) off.add(b.dataset.siArm);
+    next.disabled = [...off].sort();
+    changes.PAPER_DISABLED_ARMS = next.disabled.join(',') || 'none';
+  }
+  try {
+    await adminCall('/api/admin/settings', {changes});
+    siErr = '';
+    siRender(next);
+  } catch (err) {
+    siErr = 'Nie zapisano: ' + err.message;
+    siRender(siData);
+  }
+});
 
 function sortedTrades(rows, table) {
   const {key, direction} = tradeSort[table];
@@ -849,7 +1366,16 @@ function updateTradeSortHeaders() {
 let setupStep = 1;
 
 function toggleSetup() {
-  const live = $('s_mode').value === 'live';
+  const preview = $('s_mode').value === 'preview';
+  const live = preview || $('s_mode').value === 'live';
+  $('s_note').hidden = preview;
+  $('s_preview').hidden = !preview;
+  $('s_real_warning').hidden = preview;
+  $('s_close').textContent = preview ? 'Zamknij podgląd' : 'Anuluj';
+  for (const input of document.querySelectorAll('#setup input[type=password], #s_path, #s_confirm, #s_rpc_url, #s_ai_url')) {
+    input.disabled = preview || (live && !lastState?.live_readiness?.authenticated);
+  }
+  $('s_confirm').placeholder = preview ? 'Niewymagane w podglądzie' : 'wpisz YES';
   const rpcMode = $('s_rpc_mode').value;
   const walletKind = $('s_wallet_kind').value;
   $('s_live').hidden = !live;
@@ -871,7 +1397,7 @@ function setStep(n) {
   });
   $('s_prev').hidden = n <= 1;
   $('s_next').hidden = n >= 5;
-  $('s_save').hidden = n < 5;
+  $('s_save').hidden = n < 5 || $('s_mode').value === 'preview';
   updateStepNav();
   if (n === 5) renderSummary();
 }
@@ -892,7 +1418,11 @@ function updateStepNav() {
 function fillSetup(s) {
   if (!s) return;
   const c = s.config || {};
-  $('s_mode').value = s.mode;
+  const locked = !s.live_readiness?.authenticated;
+  const liveOption = $('s_mode').querySelector('option[value="live"]');
+  liveOption.disabled = locked;
+  liveOption.textContent = locked ? 'LIVE wymaga zabezpieczenia panelu' : 'LIVE · prawdziwe środki';
+  $('s_mode').value = locked && s.mode === 'live' ? 'preview' : s.mode;
   $('s_rpc_mode').value = c.rpc_mode || 'public';
   $('s_rpc_url').value = '';
   $('s_rpc_preset').value = c.rpc_url || '';
@@ -906,6 +1436,10 @@ function fillSetup(s) {
   $('s_jup').value = '';
   $('s_dexscreener').value = '';
   $('s_rugcheck').value = '';
+  $('s_gmgn').value = '';
+  $('s_gmgn_on').checked = c.gmgn_enabled !== false;
+  $('s_gmgn_public').checked = false;
+  $('s_gmgn_hint').textContent = (c.gmgn_custom ? 'Własny klucz zapisany' : 'Publiczne demo') + ' · nie wpisuj klucza portfela';
   $('s_x_bearer').value = '';
   $('s_x_required').checked = !!c.x_verify_required;
   $('s_x_hint').textContent = c.x_api_configured
@@ -930,8 +1464,17 @@ function fillSetup(s) {
 }
 
 function openSetup() {
+  if (!lastState) return;
   $('setup').hidden = false;
   fillSetup(lastState);
+}
+
+function openLivePreview() {
+  if (!lastState) return;
+  openSetup();
+  $('s_mode').value = 'preview';
+  toggleSetup();
+  $('s_mode').focus();
 }
 
 function closeSetup() {
@@ -942,17 +1485,22 @@ function closeSetup() {
 function renderSummary() {
   const lines = [];
   const push = (k, v) => lines.push(`<div><span class="k">${esc(k)}:</span> <span class="v">${esc(v)}</span></div>`);
-  push('Tryb', $('s_mode').value);
+  const preview = $('s_mode').value === 'preview';
+  push('Tryb', preview ? 'Podgląd LIVE · bez zapisu' : $('s_mode').value);
   const rpcMode = $('s_rpc_mode').value;
   push('RPC', rpcMode === 'public' ? 'darmowy publiczny' : rpcMode === 'preset' ? $('s_rpc_preset').value : $('s_rpc_url').value || 'własny');
-  push('TRADE_USD / pozycja', $('s_usd').value || '10');
-  push('Saldo demo', $('s_demo').value || '1000');
-  if ($('s_mode').value === 'live') {
+  if ($('s_mode').value === 'quote') {
+    push('TRADE_USD / pozycja', $('s_usd').value || '10');
+    push('Saldo demo', $('s_demo').value || '1000');
+  } else {
     push('TRADE_SOL / pozycja', $('s_sol').value || '0.05');
-    push('Portfel', $('s_wallet_kind').value === 'file' ? $('s_path').value : 'base58');
+    const max = Number($('s_sol').value || '0.05') * Number($('s_risk').value || '2');
+    push('Po mnożniku, przed pozostałymi limitami', max > 0 && Number.isFinite(max) ? Number(max.toFixed(9)) + ' SOL' : 'Sprawdź kwotę i mnożnik');
+    push('Portfel', preview ? 'Bez podpisywania' : $('s_wallet_kind').value === 'file' ? $('s_path').value : 'base58');
   }
   push('Jupiter API', $('s_jup').value ? 'ustawiony' : 'bez zmian');
   push('DexScreener API', $('s_dexscreener').value ? 'ustawiony' : 'bez zmian');
+  push('GMGN', !$('s_gmgn_on').checked ? 'wyłączony' : $('s_gmgn_public').checked ? 'demo' : $('s_gmgn').value ? 'własny klucz' : 'włączony');
   push('RugCheck API', $('s_rugcheck').value ? 'ustawiony' : 'bez zmian');
   push('Weryfikacja X', $('s_x_required').checked ? 'wł.' : 'wył.');
   push('Min. wiek tokena', $('s_min_age').value || '10 min');
@@ -965,6 +1513,7 @@ function renderSummary() {
 }
 
 async function saveSetup() {
+  if ($('s_mode').value === 'preview') return;
   const kind = $('s_wallet_kind').value;
   const rpcMode = $('s_rpc_mode').value;
   let rpcUrl = '';
@@ -982,6 +1531,9 @@ async function saveSetup() {
     wallet: kind === 'file' ? $('s_path').value : $('s_b58').value,
     jupiter: $('s_jup').value,
     dexscreener_api_key: $('s_dexscreener').value,
+    gmgn_api_key: $('s_gmgn').value,
+    gmgn_public: $('s_gmgn_public').checked,
+    gmgn_enabled: $('s_gmgn_on').checked,
     rugcheck_api_key: $('s_rugcheck').value,
     x_verify_required: $('s_x_required').checked,
     x_bearer_token: $('s_x_bearer').value,
@@ -1012,6 +1564,8 @@ async function saveSetup() {
       $('s_jup').value = '';
       $('s_dexscreener').value = '';
       $('s_rugcheck').value = '';
+      $('s_gmgn').value = '';
+      $('s_gmgn_public').checked = false;
       $('s_x_bearer').value = '';
       $('s_confirm').value = '';
       refresh();
@@ -1041,8 +1595,95 @@ async function promoteStage() {
   refresh();
 }
 
+// A replay only consumes closed PAPER rows. No wallet access or order requests.
+function replayWallet(rows, arm, balance, reserve, amount, cost) {
+  const day = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Warsaw'});
+  const start = balance;
+  let peak = balance, drawdown = 0, daily = 0, date = '', busy = 0, stop = '';
+  const history = [];
+  const trades = rows.filter(t => t.arm === arm).sort((a,b) => a.entry_ts - b.entry_ts);
+  for (const t of trades) {
+    let skip = '';
+    if (!(t.entry_ts > 0 && t.exit_ts >= t.entry_ts && Number.isFinite(t.pnl_pct))) skip = 'Brak danych';
+    else if (t.entry_ts < busy) skip = 'Pozycja otwarta';
+    else if (stop) skip = stop;
+    else if (day.format(t.entry_ts*1000) === date && daily >= 5000000) skip = 'Limit dzienny';
+    else if (balance < reserve + amount) skip = 'Brak wolnych SOL';
+    if (skip) {
+      history.push({t,skip});
+      continue;
+    }
+    busy = t.exit_ts;
+    const closed = day.format(busy*1000);
+    if (closed !== date) { daily = 0; date = closed; }
+    const pnl = Math.max(-amount, Math.round(amount * (t.pnl_pct - cost) / 100));
+    balance += pnl;
+    daily += Math.max(0, -pnl);
+    peak = Math.max(peak, balance);
+    drawdown = Math.max(drawdown, peak - balance);
+    if (start - balance >= 10000000) stop = 'Limit łączny';
+    else if (drawdown >= 5000000) stop = 'Limit spadku od szczytu';
+    history.push({t,pnl,balance});
+  }
+  return {balance,drawdown,history,stop};
+}
+
+function runWallet() {
+  if (!lastState || !$('sim_form').reportValidity()) return;
+  const raw = id => Math.round($(id).valueAsNumber * 1e9);
+  const sol = v => (v/1e9).toLocaleString('pl-PL',{maximumFractionDigits:9});
+  const initial = raw('sim_balance'), reserve = raw('sim_reserve');
+  const rows = lastState.paper.trades;
+  const r = replayWallet(rows, $('sim_arm').value, initial, reserve, raw('sim_amount'), $('sim_cost').valueAsNumber);
+  const taken = r.history.filter(x => !x.skip);
+  const count = taken.length;
+  $('sim_status').textContent = !r.history.length ? 'Brak zamkniętych transakcji tej strategii.' :
+    'W próbie z ' + rows.length + ' ostatnich zamknięć · wykonano ' + count + ' z ' + r.history.length +
+    ' · zyskownych ' + taken.filter(x => x.pnl > 0).length +
+    (r.stop ? ' · zatrzymano — ' + r.stop : !count ? ' · ' + r.history[0].skip : '');
+  $('sim_results').hidden = !r.history.length;
+  $('sim_end').textContent = sol(r.balance);
+  $('sim_free').textContent = sol(Math.max(0,r.balance - reserve));
+  $('sim_net').textContent = sol(r.balance - initial);
+  $('sim_net').className = 'v ' + cls(r.balance - initial);
+  $('sim_dd').textContent = sol(r.drawdown);
+  $('sim_rows').innerHTML = r.history.map(x =>
+    '<tr><td>'+esc(x.t.time)+'</td><td>'+esc(x.t.name)+'</td><td>'+esc(x.skip || 'Kupno i sprzedaż')+
+    '</td><td>'+(x.skip ? '—' : sol(x.pnl))+'</td><td>'+(x.skip ? '—' : sol(x.balance))+'</td></tr>').join('');
+}
+function walletChanged() {
+  $('sim_results').hidden = true;
+  $('sim_status').textContent = 'Zmieniono ustawienia. Uruchom symulację ponownie.';
+}
+$('sim_form').oninput = walletChanged;
+$('sim_form').onsubmit = e => { e.preventDefault(); runWallet(); };
+$('sim_reset').onclick = () => { $('sim_form').reset(); runWallet(); };
+$('sim_import').onclick = () => {
+  const value = lastState?.wallet?.balance_native;
+  if (Number.isFinite(value) && value >= 0) {
+    $('sim_balance').value = value.toFixed(9);
+    walletChanged();
+  }
+};
+
 function render(s) {
   lastState = s;
+  $('forward_live').disabled = false;
+  $('forward_stop_real').hidden = s.mode !== 'live' || !s.live_readiness?.authenticated || s.live_readiness.stopped;
+  $('sim_import').hidden = !Number.isFinite(s.wallet?.balance_native);
+  if ($('sim_run').disabled && s.paper?.trades?.length) {
+    const arms = [...new Set(s.paper.trades.map(t => t.arm).filter(Boolean))];
+    for (const arm of arms) $('sim_arm').add(new Option(arm,arm,arm === s.champion,arm === s.champion));
+    $('sim_run').disabled = false;
+    runWallet();
+  } else if ($('sim_run').disabled) $('sim_status').textContent = 'Brak historii PAPER.';
+  $('preview_live').disabled = false;
+  if (setupAuto !== null) {
+    const requested = setupAuto;
+    setupAuto = null;
+    if (requested === 'preview') openLivePreview();
+    else openSetup();
+  }
   FX = s.fx || {};
   $('cur').value = CUR;
   $('mode').textContent = s.mode.toUpperCase();
@@ -1057,6 +1698,17 @@ function render(s) {
   $('start').disabled = s.status !== 'stopped';
   $('stop').disabled = s.status !== 'running';
 
+  const checks = s.live_readiness;
+  const issues = checks?.blockers || ['Brak danych diagnostycznych'];
+  $('live_count').textContent = issues.length ? 'Do sprawdzenia · ' + issues.length : 'Wymagana kontrola portfela i sieci';
+  $('live_issues').replaceChildren(...issues.map(msg => {
+    const item = document.createElement('li');
+    item.textContent = msg;
+    return item;
+  }));
+  $('live_limits').textContent = checks ? 'Ustawienia przed limitami etapu · baza ' + s.trade_sol +
+    ' SOL × maks. ' + s.config.max_risk_mult + ' · limit pozycji ' + checks.max_open +
+    ' · strata dzienna ' + checks.daily_loss + ' SOL' : '';
   $('c_mode').textContent = s.mode.toUpperCase();
   $('c_mode_s').textContent = s.mode === 'live' ? `${fmtMoney(s.trade_sol)} / poz.` :
     s.mode === 'quote' ? `papier + wyceny · $${s.trade_usd} / poz.` : `$${s.trade_usd} / poz.`;
@@ -1112,22 +1764,7 @@ function render(s) {
     ? `migawek on-chain · ${onchain.high_confidence_count ?? 0} z wysoką wiarygodnością`
     : 'moduł niedostępny';
 
-  const si = s.strategy_intelligence || {};
-  const siBox = $('si_card');
-  const siPre = $('strategy_intelligence');
-  if (siBox) {
-    if (!si.available) {
-      siBox.textContent = 'moduł inteligencji strategii niedostępny';
-      siBox.className = 'hint neg';
-      if (siPre) siPre.textContent = '';
-    } else {
-      siBox.textContent = 'reżim: ' + (si.latest_regime && si.latest_regime.regime ? si.latest_regime.regime : 'brak') +
-        ' · kill switch: ' + (si.kill_switch ? 'TAK' : 'nie') +
-        ' · manifesty: ' + (si.manifests ? si.manifests.length : 0);
-      siBox.className = 'hint pos';
-      if (siPre) siPre.textContent = JSON.stringify(si, null, 2);
-    }
-  }
+  siRender(s.strategy_intelligence || {});
   const scanner = s.scanner || {};
   const sc = scanner.counters || {};
   setHTML('c_scan', scanner.available ? `<div class="scanfun">${[['pools_fetched','Pobrane','pule pobrane ze źródeł w ostatnim cyklu skanu','sc-f'],['evaluated','Ocenione','sprawdzone filtrami','sc-e'],['rejected','Odrzucone','odpadły na filtrach (powody w zakładce Skaner)','sc-r'],['shortlisted','Shortlista','przeszły filtry, kandydaci do wejścia','sc-s'],['entered','Wejścia','otwarte pozycje w tym cyklu','sc-g']].map(([k,l,t,c]) => `<div class="${c}" title="${t}"><b>${sc[k] ?? 0}</b><span>${l}</span></div>`).join('<i>›</i>')}</div>` : '—');
@@ -1153,7 +1790,7 @@ function render(s) {
   </tr>`).join('') : empty(7, 'brak otwartych pozycji'));
   pcLiveUpdate(s.positions);
   document.querySelectorAll('#positions .pos-row').forEach(row => {
-    row.onclick = () => loadPositionChart(row.dataset.pkey);
+    row.onclick = () => { showView('pos'); loadPositionChart(row.dataset.pkey); };
   });
 
   const paperTrades = sortedTrades(s.paper.trades, 'paper');
@@ -1171,6 +1808,7 @@ function render(s) {
     row.onclick = () => {
       document.querySelectorAll('#paper .paper-row').forEach(r => r.classList.remove('selected'));
       row.classList.add('selected');
+      showView('pos');
       loadTradeChart(row.dataset.tradeId, $('chart_interval') ? $('chart_interval').value : 'minute');
     };
   });
@@ -1197,20 +1835,7 @@ function render(s) {
   </tr>`).join('') : empty(7, 'brak aktywnych lekcji'));
 
   // --- portfel (Stage 10) ---
-  const watchlist = s.watched_wallets || {};
-  const watchRows = watchlist.wallets || [];
-  $('watchlist_rows').innerHTML = watchRows.length ? watchRows.map(w => `<tr>
-    <td class="mono">${esc(w.address)}</td>
-    <td>${esc(w.label)}</td>
-    <td>${w.enabled ? 'aktywny' : 'wyłączony'}</td>
-    <td><button class="watch-remove" data-address="${esc(w.address)}">Usuń</button></td>
-  </tr>`).join('') : empty(4, watchlist.available
-    ? 'brak obserwowanych portfeli' : 'lista portfeli niedostępna');
-  document.querySelectorAll('.watch-remove').forEach(button => {
-    button.onclick = () => manageWatchlist({
-      action: 'remove', address: button.dataset.address
-    });
-  });
+  renderWalletDiscovery(s.watched_wallets || {});
 
   // --- copy trading (paper) ---
   const copy = s.copy_trading || {};
@@ -1218,34 +1843,62 @@ function render(s) {
   if ($('copy_signals_rows')) {
     $('copy_signals_rows').innerHTML = copyRows.length ? copyRows.map(sig => `<tr>
       <td>${esc(sig.ts ? new Date(sig.ts * 1000).toLocaleTimeString() : '—')}</td>
-      <td class="mono">${esc((sig.address || '').slice(0, 8))}</td>
-      <td class="mono">${esc(sig.token || '—')}</td>
-      <td>${esc(sig.action || '—')}</td>
-      <td>${esc(sig.decision || 'advisory')}</td>
-      <td>${esc(sig.reason || sig.copy_result || '—')}</td>
-    </tr>`).join('') : empty(6, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
+      <td>${copyAction(sig.action)}</td>
+      <td class="mono">${copyLink('https://solscan.io/account/', sig.address)}</td>
+      <td class="mono">${copyLink('https://dexscreener.com/solana/', sig.token)}</td>
+    </tr>`).join('') : empty(4, copy.available ? 'Brak sygnałów (PAPER)' : 'Dane copy trading niedostępne');
   }
   if ($('copy_consensus')) {
     const c = copy.consensus || [];
-    $('copy_consensus').textContent = c.length
-      ? 'Konsensus: ' + c.map(x => `${x.token} (${x.count} portfeli)`).join(', ')
+    $('copy_consensus').innerHTML = c.length
+      ? 'Kilka portfeli w tym samym tokenie (5 min): ' + c.map(x =>
+        `${copyLink('https://dexscreener.com/solana/', x.token)} (${esc(x.count)})`).join(', ')
       : 'Brak konsensusu';
   }
   if ($('copy_status_line')) {
     const st = copy.module_status || {};
-    $('copy_status_line').textContent =
-      `Status: ${esc(st.status || 'DEGRADED')} | Tryb: ${esc(copy.mode || 'PAPER')} `
-      + `| Live: ${esc(copy.live_status || 'LIVE_DISABLED')}`
-      + (copy.last_event_lag_sec == null ? '' : ` | opóźnienie: ${Number(copy.last_event_lag_sec).toFixed(1)}s`);
+    // brak copy_trading = jeszcze nie pobrane; to nie jest DEGRADED z backendu
+    $('copy_status_line').textContent = !s.copy_trading ? 'Status: ładowanie…'
+      : !st.status ? 'Status: brak danych z backendu' : '';
   }
-  if ($('copy_metrics_line')) {
-    const m = copy.metrics || {};
-    $('copy_metrics_line').textContent = 'Zdarzenia: '
-      + (m.observed_events == null ? '—' : m.observed_events)
-      + ' | Decyzje: ' + Object.values(m.decisions || {}).reduce((a, b) => a + b, 0)
-      + ' | PnL PAPER: ' + ((copy.paper_positions || {}).summary
-        && copy.paper_positions.summary.realized_net_pnl_sol != null
-        ? Number(copy.paper_positions.summary.realized_net_pnl_sol).toFixed(6) : '—');
+  if ($('copy_stats')) {
+    $('copy_stat_cards').hidden = !copy.metrics;
+    const m = copy.metrics, sum = copy.summary || {}, p = (copy.paper_positions || {}).summary || {};
+    $('copy_stats').hidden = !m;
+    if (m) {
+      const d = m.decisions || {}, num = v => v == null ? '—' : Number(v).toLocaleString('pl-PL');
+      const total = Object.values(d).reduce((a, b) => a + b, 0);
+      const pnl = p.realized_net_pnl_sol;
+      const st = copy.module_status || {}, lag = copy.last_event_lag_sec;
+      const info = [`Tryb ${copy.mode || 'PAPER'}`, `Live: ${copy.live_status || 'LIVE_DISABLED'}`,
+        ...(lag == null ? [] : [`opóźnienie ${Number(lag).toFixed(1)} s`])].join(' · ');
+      $('copy_stat_cards').innerHTML = `<div class="card hero${st.status === 'ACTIVE' ? '' : ' broke'}">
+        <div class="k">Status modułu</div><div class="v ${st.status === 'ACTIVE' ? 'pos' : 'neg'}">${esc(st.status || '—')}</div>
+        <div class="s">${esc(info)}</div></div>` + [
+        ['Wynik PAPER · SOL', pnl == null ? '—' : (pnl > 0 ? '+' : '') + Number(pnl).toFixed(4), pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : ''],
+        ['Otwarte pozycje', num(p.open_positions)],
+        ['Skopiowane kupna', num(d.COPY_BUY || 0)],
+        ['Skopiowane sprzedaże', num((d.COPY_SELL || 0) + (d.COPY_PARTIAL_SELL || 0))],
+        ['Decyzje', num(total)],
+        ['Sygnały', num(sum.total_signals)],
+        ['Zdarzenia', num(m.observed_events)],
+        ['Obserwowane portfele', num(sum.watchlist_enabled)],
+      ].map(([k, v, c]) => `<div class="card"><div class="k">${k}</div><div class="v ${c || ''}">${esc(v)}</div></div>`).join('');
+      const reasons = Object.entries(m.decision_reasons || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+      $('copy_reason_rows').innerHTML = reasons.length ? reasons.map(([raw, n]) => {
+        let codes = [raw];
+        try { codes = [...new Set(JSON.parse(raw))]; } catch (e) {}
+        const known = COPY_REASONS.find(([code]) => codes.includes(code));
+        const label = !codes.length ? 'Skopiowano' : known ? known[1] : codes.join(', ');
+        const pct = total ? 100 * n / total : 0;
+        return `<div title="${esc(codes.join(', '))}">
+          <div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(label)}</span>
+            <span class="dim" style="white-space:nowrap">${num(n)} · ${pct.toFixed(1)}%</span></div>
+          <div style="height:6px;margin-top:5px;border-radius:3px;background:var(--line);overflow:hidden">
+            <div style="height:100%;width:${pct.toFixed(1)}%;background:var(--${codes.length ? 'accent' : 'pos'})"></div></div>
+        </div>`;
+      }).join('') : '<span class="dim">brak decyzji</span>';
+    }
   }
   document.querySelectorAll('[data-copy-action]').forEach(button => {
     button.onclick = () => copyControl(button.dataset.copyAction);
@@ -1309,13 +1962,7 @@ function render(s) {
   // strategy intelligence rendered above
 
   const logs = s.logs.join("\n");
-  if (logs !== lastLog) {
-    const box = $('logs');
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-    box.textContent = logs || 'brak logów';
-    if (atBottom) box.scrollTop = box.scrollHeight;
-    lastLog = logs;
-  }
+  if (logs !== lastLog) { lastLog = logs; lgRows = parseLogs(s.logs); lgRender(); }
 
   $('setup_banner').hidden = !!s.configured;   // kreator otwiera się dopiero na kliknięcie
   updateTradeSortHeaders();
@@ -1329,7 +1976,7 @@ async function refresh() {
   const timer = setTimeout(() => ctl.abort(), 20000);
   try {
     // Dane Copy Trading są ciężkie (setki kB): dociągamy je tylko, gdy ta karta jest otwarta.
-    const copy = $('view-cp') && $('view-cp').classList.contains('active') ? '?copy=1' : '';
+    const copy = $('wd_legacy').open && $('view-cp').classList.contains('active') ? '?copy=1' : '';
     const r = await fetch('/api/state' + copy, {cache: 'no-store', signal: ctl.signal});
     if (!r.ok) throw new Error();
     const j = await r.json();
@@ -1392,6 +2039,28 @@ async function deposit() {
   refresh();
 }
 
+// kolejność = priorytet: pierwszy kod znaleziony w decyzji daje opis
+const COPY_REASONS = [
+  ['STALE_EVENT', 'Za późno, transakcja portfela już nieaktualna'],
+  ['NO_COPY_POSITION', 'Portfel sprzedał token, którego bot nie kupił'],
+  ['UNSUPPORTED_EVENT', 'To nie kupno ani sprzedaż (np. transfer)'],
+  ['MIN_SOL_RESERVE', 'Za mało SOL ponad rezerwę'],
+  ['MAX_OPEN_COPY_POSITIONS', 'Limit otwartych pozycji'],
+  ['MAX_TOTAL_COPY_EXPOSURE', 'Limit łącznej kwoty w pozycjach'],
+  ['PRICE_IMPACT_TOO_HIGH', 'Za duży wpływ na cenę (mała płynność)'],
+  ['HTTP_400', 'Brak wyceny (dostawca odrzucił zapytanie)'],
+  ['NO_QUOTE', 'Brak wyceny'],
+];
+function copyLink(base, addr) {
+  if (!addr) return '—';
+  const a = String(addr), short = a.length > 12 ? a.slice(0, 4) + '…' + a.slice(-4) : a;
+  return `<a href="${base}${encodeURIComponent(a)}" target="_blank" rel="noopener" title="${esc(a)}" style="color:inherit">${esc(short)}</a>`;
+}
+function copyAction(a) {
+  const k = {buy: ['kupno', 'pos'], sell: ['sprzedaż', 'neg'], transfer: ['transfer', 'dim']}[a];
+  return k ? `<span class="${k[1]}">${k[0]}</span>` : esc(a || '—');
+}
+
 async function copyControl(action) {
   const line = $('copy_status_line');
   if (line) line.textContent = 'Wysyłanie: ' + action;
@@ -1422,7 +2091,10 @@ async function manageWatchlist(payload) {
     msg.textContent = result.msg || (result.ok ? 'ok' : 'błąd');
     msg.className = 'hint ' + (result.ok ? 'pos' : 'neg');
     if (result.ok) {
-      $('watch_addresses').value = '';
+      if (payload.action === 'discover') {
+        $('watch_addresses').value = '';
+        $('wd_file').value = '';
+      }
       refresh();
     }
   } catch (e) {
@@ -1431,11 +2103,59 @@ async function manageWatchlist(payload) {
   }
 }
 
-$('watch_import').onclick = () => manageWatchlist({
-  action: 'import',
-  addresses: $('watch_addresses').value,
-  label: $('watch_label').value,
-});
+let walletRows = [], walletActivity = {};
+const walletKinds = {wallet:'Portfel Solana', token:'Konto SPL / mint', program:'Program', unknown:'Nieznane konto', off_curve:'Poza krzywą (np. PDA)', other:'Inne konto'};
+function renderWalletDiscovery(data) {
+  walletRows = data.wallets || [];
+  const d = data.discovery || {};
+  walletActivity = d.activity || {};
+  const status = {webhook:'Odbiornik uruchomiony', missing_webhook:'Brak webhooka', unavailable:'Wymagany tryb quote i moduł portfeli'};
+  $('wd_status').textContent = 'Ustawione źródła: ' + (data.sources || '—') + ' · Ostatni zapis bota: ' + (status[d.status] || 'skaner portfeli wyłączony');
+  $('wd_count').textContent = data.available ? walletRows.filter(w=>w.enabled).length + ' aktywnych / ' + walletRows.length + ' adresów' : 'Lista niedostępna';
+  $('wd_recent').innerHTML = (d.recent || []).map(e => `<tr><td>${esc(new Date(e.ts*1000).toLocaleString())}</td>
+    <td>${copyLink('https://solscan.io/account/', e.address)}</td><td>${copyLink('https://dexscreener.com/solana/', e.mint)}</td></tr>`).join('') || empty(3,'Brak kandydatów w ostatnim zapisie bota');
+  drawWalletRows();
+}
+function drawWalletRows() {
+  const q = $('wd_search').value.trim().toLowerCase();
+  const html = walletRows.filter(w => (w.address+' '+(walletKinds[w.label] || w.label)).toLowerCase().includes(q)).map(w => `<tr>
+    <td class="mono">${esc(w.address)}</td><td>${esc(walletKinds[w.label] || w.label)}</td>
+    <td>${walletActivity[w.address] ? esc(walletActivity[w.address]) : '—'}</td>
+    <td>${w.enabled ? 'aktywny' : 'wyłączony'}</td>
+    <td>${['wallet','kol','smart_money','whale'].includes(w.label) ? '<button data-action="toggle">'+(w.enabled?'Wstrzymaj':'Włącz')+'</button>' : ''}
+    <button data-action="remove">Usuń</button></td></tr>`).join('') || empty(5,'Brak adresów do wyświetlenia');
+  const target = $('watchlist_rows');
+  if (target.lastHtml !== html) { target.innerHTML = html; target.lastHtml = html; }
+}
+$('wd_search').oninput = drawWalletRows;
+$('watchlist_rows').onclick = e => {
+  const action = e.target.dataset.action;
+  if (action) manageWatchlist({action, address:e.target.closest('tr').cells[0].textContent});
+};
+$('wd_file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (file.size > 60000) { $('watch_msg').textContent = 'Plik przekracza 60 kB. Podziel listę.'; return; }
+  $('watch_addresses').value = await file.text();
+};
+$('watch_import').onclick = async function() {
+  this.disabled = true;
+  try { await manageWatchlist({action:'discover', addresses:$('watch_addresses').value}); }
+  finally { this.disabled = false; }
+};
+$('wd_sync').onclick = () => {
+  const addresses = walletRows.filter(w=>w.enabled).map(w=>w.address).sort();
+  if (!addresses.length) { $('watch_msg').textContent = 'Brak aktywnych adresów.'; return; }
+  if (confirm('Zastąpić całą listę dedykowanego webhooka Helius? Prześlesz '+addresses.length+' aktywnych adresów.')) manageWatchlist({action:'sync',addresses});
+};
+$('wd_enable').onclick = async () => {
+  if (!confirm('Wyłączyć pozostałe źródła po restarcie? Bez webhooka Helius nie pojawią się nowi kandydaci.')) return;
+  try {
+    await adminCall('/api/admin/settings',{changes:{SCAN_SOURCES:'wallets'}});
+    $('watch_msg').textContent = 'Zapisano. Uruchom bota ponownie w trybie quote.';
+    refresh();
+  } catch(e) { $('watch_msg').textContent = e.message; }
+};
 $('start').onclick = () => action('/api/start');
 $('stop').onclick = () => action('/api/stop');
 
@@ -1477,11 +2197,25 @@ const ST_FIELDS = {
   SCAN_SOURCES: {group: 'st_src', label: 'Skąd bot bierze kandydatów', kind: 'checks',
     help: 'Zaznacz źródła. Każdy kandydat i tak przechodzi wszystkie filtry (płynność, wiek, RugCheck, ryzyka). Zmiana po restarcie bota.',
     options: {
+      wallets: ['Zakupy portfeli (PAPER)', 'Webhook Helius raw. Wyłącza moduł kopiowania. Odznacz pozostałe źródła, aby analizować tylko tokeny z portfeli.'],
+      gmgn: ['GMGN: trendy 1h', 'Kandydaci z GMGN, dane pul z DexScreenera.'],
       geckoterminal: ['GeckoTerminal: nowe pule', 'Obecne, domyślne źródło: najnowsze pule Solany.'],
       dexscreener_boosts: ['DexScreener: tokeny z boostami', 'Obecne, domyślne źródło: tokeny, za które ktoś zapłacił reklamę.'],
       pumpportal_migration: ['PumpPortal: migracje z pump.fun', 'Token właśnie przeszedł na PumpSwap, więc ma realną płynność. Darmowy strumień, bez klucza.'],
       pumpportal_new_token: ['PumpPortal: nowe tokeny pump.fun', 'Każdy świeżo wypuszczony token, trafia do bota po osiągnięciu minimalnego wieku. Darmowy strumień, bez klucza.']},
     warn: v => /pumpportal_new_token/.test(v) ? 'Wczesne tokeny pump.fun to większość rug pulli i honeypotów; filtry je odsiewają, ale ryzyko jest wyższe.' : (/pumpportal_migration/.test(v) ? 'Tokeny po migracji bywają pompowane i szybko spadają; filtry nadal obowiązują.' : '')},
+  RUGCHECK_IGNORE: {group: 'st_adv', label: 'Zdejmij limity RugCheck', kind: 'checks',
+    help: 'Zaznaczone ryzyko przestaje blokować wejście. Token z kilkoma flagami przejdzie dopiero, gdy zaznaczysz je wszystkie. Działa w PAPER i w LIVE. Mint authority, freeze authority i brak sprzedaży (honeypot) blokują zawsze.',
+    options: {
+      top10: ['Top 10 portfeli ma za dużo', 'Blokuje, gdy top 10 portfeli ma ponad 70% podaży.'],
+      single_holder: ['Jeden portfel ma za dużo', 'Blokuje, gdy jeden portfel ma około 40% podaży lub więcej.'],
+      high_ownership: ['Wysoka koncentracja', 'Blokuje, gdy największe portfele mają ponad 80% podaży.'],
+      lp_unlocked: ['Płynność niezablokowana', 'RugCheck nie podaje progu; sprawdzone zablokowane tokeny miały 100% niezablokowane. Twórca może ją wyciągnąć.'],
+      low_liquidity: ['Niska płynność wg RugCheck', 'RugCheck nie podaje progu; sprawdzone zablokowane tokeny miały od $0 do $431. Osobny próg „Minimalna płynność puli” nadal obowiązuje.'],
+      creator_history: ['Twórca robił już rug pulle', 'Bez liczby: wystarczy, że twórca już kiedyś zrobił rug pull.'],
+      symbol_mismatch: ['Niezgodny symbol', 'Bez liczby, tak albo nie.'],
+      missing_metadata: ['Brak metadanych', 'Bez liczby, tak albo nie.']},
+    warn: v => v ? 'Bot zacznie kupować tokeny, które RugCheck oznacza jako niebezpieczne. W LIVE to prawdziwe pieniądze.' : ''},
   AI_MODE: {group: 'st_ai', label: 'Tryb doradcy AI', kind: 'radio',
     options: {off: ['Wyłączony', 'AI nie jest używane.'],
               shadow: ['Shadow (test)', 'AI tylko zapisuje swoje werdykty do porównania; nie wpływa na bota.'],
@@ -1497,10 +2231,11 @@ const ST_FIELDS = {
     help: 'W tych godzinach (czas serwera) zwykłe powiadomienia czekają. Krytyczne przychodzą zawsze. Puste = bez ciszy.'},
 };
 const ST_EVENTS = {
+  shadow_trade: 'SHADOW · kupno i sprzedaż', shadow_problem: 'SHADOW · limit lub problem z wyceną',
   needs_review: 'Transakcja wymaga sprawdzenia', kill_switch: 'Bot zatrzymany przez limit strat',
   execution_failed: 'Nieudana transakcja', backup_failed: 'Nieudana kopia zapasowa',
   position_closed: 'Zamknięta pozycja', bot_started: 'Start bota',
-  bot_stalled: 'Bot stoi (brak postępu pętli)',
+  bot_stalled: 'Bot stoi (brak postępu pętli)', bot_restarted: 'Bot wznowiony przez panel',
 };
 const ST_SRC = {panel: 'ustawione w panelu', env: 'z pliku .env', default: 'domyślne bota'};
 let stData = null;     // {settings, ntfy}
@@ -1620,7 +2355,7 @@ function stUpdate() {
 
 function stRender() {
   const st = stData.settings;
-  for (const g of ['st_trade', 'st_src', 'st_ai', 'st_ntfy']) {
+  for (const g of ['st_trade', 'st_src', 'st_adv', 'st_ai', 'st_ntfy']) {
     $(g).innerHTML = Object.keys(ST_FIELDS).filter(k => ST_FIELDS[k].group === g && st[k]).map(k => stFieldHtml(k, st[k])).join('');
   }
   const nt = stData.ntfy, muted = new Set(nt.muted || []);
@@ -1706,11 +2441,19 @@ $('a_preview').onclick = () => adminReset(false);
 $('a_apply').onclick = () => { if (confirm('Wykonać reset? Tego nie da się cofnąć poza kopią zapasową.')) adminReset(true); };
 $('a_backup').onclick = async () => { try { await adminCall('/api/admin/backups', {}); adminMsg('Kopia uruchomiona w tle'); } catch (e) { adminMsg(e.message, true); } };
 $('config').onclick = openSetup;
+$('preview_live').onclick = openLivePreview;
 $('s_close').onclick = closeSetup;
 $('s_save').onclick = () => saveSetup();
 $('s_prev').onclick = prevStep;
 $('s_next').onclick = nextStep;
-$('s_mode').onchange = toggleSetup;
+$('s_mode').onchange = () => {
+  const mode = $('s_mode').value;
+  if (!$('s_preview').hidden || mode === 'preview') {
+    fillSetup(lastState);
+    $('s_mode').value = mode;
+  }
+  toggleSetup();
+};
 $('s_rpc_mode').onchange = toggleSetup;
 $('s_wallet_kind').onchange = toggleSetup;
 $('s_confirm').oninput = updateStepNav;
@@ -1818,7 +2561,7 @@ function pcEnsure() {
   if (!L || !el) return false;
   PC.chart = L.createChart(el, {
     autoSize: true,
-    layout: {background: {type: L.ColorType.Solid, color: '#0b0d12'}, textColor: '#8b93a5', fontSize: 11},
+    layout: {background: {type: L.ColorType.Solid, color: '#141923'}, textColor: '#8B95A7', fontSize: 11},
     grid: {vertLines: {color: '#151922'}, horzLines: {color: '#151922'}},
     rightPriceScale: {borderColor: '#262b36', scaleMargins: {top: 0.12, bottom: 0.22}},
     timeScale: {borderColor: '#262b36', timeVisible: true, secondsVisible: false, rightOffset: 3},
@@ -2268,17 +3011,301 @@ const ssStep = n => { const o = [...$('ss_day').options], i = o.findIndex(x => x
 window.addEventListener('resize', () => { if (SS.data && $('view-ss').classList.contains('active')) ssRender(); });
 $('ss_prev').onclick = () => ssStep(-1); $('ss_next').onclick = () => ssStep(1);
 
+const forwardFields = {
+  amount:'Zakup (maks. 0,02)',reserve:'Rezerwa',position_loss:'Strata na pozycji',
+  daily:'Strata dzienna',loss:'Strata łączna',drawdown:'Spadek od szczytu',
+  max_cost_bps:'Limit kosztu cyklu (1–800 pb)',slip_bps:'Poślizg na stronę (pb)',
+  fee:'Zastępcza opłata sieci (SOL)',cu:'Budżet obliczeń (CU)',delay_ms:'Opóźnienie (0–5000 ms)',
+  ata:'Nowe konto ATA (1 tak, 0 nie)',close_fee:'Zamknięcie ATA (SOL)',
+  failed:'Nieudane próby na cykl (0–3)',tip:'Jito tip na stronę (SOL)'
+};
+const forwardScale = k => ['slip_bps','max_cost_bps','cu','ata','delay_ms','failed'].includes(k)?1:1e9;
+const forwardLabels = {paper:'PAPER',shadow:'SHADOW LIVE',paused:'Zakupy wstrzymane'};
+const asSol = raw => Number((raw/1e9).toFixed(9)).toLocaleString('pl-PL',{maximumFractionDigits:9});
+let forwardData = null, forwardDirty = false, forwardBusy = false, forwardRevision;
+$('forward_fields').innerHTML = Object.entries(forwardFields).map(([k,label]) =>
+  '<div class="field"><label for="fw_'+k+'">'+label+'</label><input id="fw_'+k+
+  '" type="number" min="0" required step="'+(forwardScale(k)===1?'1':'0.000000001')+'"></div>').join('');
+function forwardFill() {
+  if (!forwardData) return;
+  for (const k in forwardFields) $('fw_'+k).value = forwardData.config[k]/forwardScale(k);
+  forwardDirty = false;
+  forwardRevision = forwardData.revision;
+}
+function forwardChart(w) {
+  const series = w.curve;
+  if (series.length < 2) return '<p class="hint">Wykres pojawi się po pierwszej wycenie.</p>';
+  const low = Math.min(...series), spread = Math.max(...series)-low;
+  const points = series.map((y,i) => (300*i/(series.length-1))+','+(spread ? 72-66*(y-low)/spread : 40)).join(' ');
+  return '<svg viewBox="0 0 300 80" preserveAspectRatio="none" role="img" aria-label="Wartość portfela od '+
+    asSol(series[0])+' do '+asSol(w.equity)+' SOL"><polyline points="'+points+
+    '" stroke="'+(w.equity>=series[0]?'var(--pos)':'var(--neg)')+'" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>';
+}
+function costDetails(h) {
+  const c = h.costs;
+  if (!c) return '—';
+  return '<details><summary style="cursor:pointer">'+asSol(c.total)+'</summary>'+
+    'Poślizg '+asSol(c.slip)+'<br>Podpisy '+asSol(c.base)+'<br>Priorytet '+asSol(c.priority)+
+    ' ('+esc(c.buy_source)+' / '+esc(c.sell_source)+')<br>Zamknięcie ATA '+asSol(c.close)+
+    '<br>Zwrot depozytu '+asSol(c.locked)+'<br>Nieudane próby '+asSol(c.failed)+'<br>Tipy '+asSol(c.tips)+
+    '<br>Trasa w cenie (pb) '+esc(c.buy_bps??'—')+' / '+esc(c.sell_bps??'—')+
+    '<br>Wejście / wyjście (ms) '+esc(h.entry_ms)+' / '+esc(h.exit_ms)+'</details>';
+}
+function forwardRender(d) {
+  forwardData = d;
+  if (!forwardDirty) forwardFill();
+  const live = lastState?.mode === 'live';
+  $('forward_status').textContent = (live ? 'Uwaga · panel w trybie LIVE. ' : '') +
+    forwardLabels[d.config.mode]+' · '+(d.active?'proces aktywny':'brak świeżego sygnału procesu')+
+    ' · czas SHADOW '+(d.seconds/3600).toFixed(1)+' / 168 h';
+  for (const mode of ['paper','shadow','paused']) {
+    const btn = $('forward_'+(mode==='paused'?'pause':mode));
+    btn.setAttribute('aria-pressed',String(d.config.mode===mode));
+    btn.disabled = live || mode===d.config.mode;
+  }
+  $('forward_live').disabled = !lastState;
+  $('forward_save').disabled = live;
+  $('forward_cards').innerHTML = d.wallets.map(w=>{
+    const p = w.position;
+    const info = p ? esc(p.name)+' · '+asSol(p.mark-p.cost)+' SOL · '+adminTime(p.checked) : esc(w.block || 'Bez pozycji');
+    return '<div class="card"><strong>'+esc(w.arm)+'</strong><div class="v">'+asSol(w.equity)+' SOL</div>'+
+      '<div class="hint">Wolne '+asSol(w.cash)+' SOL · '+info+'</div>'+
+      (p?.costs?'<div class="hint">Depozyt ATA '+asSol(p.costs.locked)+' SOL · koszty przy wyjściu teraz '+asSol(p.costs.total)+' SOL</div>':'')+forwardChart(w)+
+      '<div class="hint">'+(p?.failed?'Ostatnia wycena nieaktualna · ':'')+esc(w.note)+
+      ' · odrzucone wyceny '+w.skipped+'</div><progress aria-label="Zamknięte pozycje" value="'+w.n+'" max="100"></progress>'+
+      '<div class="s">'+w.n+' / 100 zamknięć</div></div>';
+  }).join('');
+  $('forward_compare').innerHTML = [...d.wallets].sort((a,b)=>b.net-a.net).map(w=>
+    '<tr><td>'+esc(w.arm)+'</td><td>'+w.n+'</td><td>'+(w.n?nstr(100*w.wins/w.n,1)+'%':'—')+
+    '</td><td>'+(w.modeled===w.n?asSol(w.gross):'—')+'</td><td>'+(w.modeled===w.n?asSol(w.expenses):'—')+
+    '</td><td class="'+cls(w.net)+'">'+asSol(w.net)+'</td><td>'+(!w.n?'Brak próby':w.net<0?'Strata':w.net>0?'Zysk':'Zero')+
+    '</td><td>'+w.predicted+'</td><td>'+(w.predicted?nstr(100*w.accuracy,1)+'%':'—')+
+    '</td><td>'+(w.predicted?nstr(w.mae,2)+' p.p.':'—')+'</td></tr>').join('');
+  const goals={week:'7 dni pracy',sample:'100 zamknięć',profit:'dodatni wynik',settled:'zamknięcie pozycji',
+               running:'aktywny SHADOW',limits:'wolne limity',auth:'zabezpieczenie panelu'};
+  $('forward_checks').innerHTML = d.wallets.map(w=>{
+    const checks = {...w.checks,auth:lastState?.live_readiness?.authenticated};
+    const missing = Object.keys(goals).filter(k=>!checks[k]).map(k=>goals[k]);
+    return '<p><strong>'+esc(w.arm)+'</strong> · '+(missing.length?'Do spełnienia — '+missing.join(', '):'Można rozpocząć przegląd')+'</p>';
+  }).join('');
+  const history = $('forward_history');
+  const expanded = new Set(Array.from(history.querySelectorAll('details[open]'), el=>el.closest('tr').dataset.trade));
+  history.innerHTML = d.history.map(h =>
+    '<tr data-trade="'+esc(h.arm+'-'+h.closed)+'"><td>'+adminTime(h.closed)+'</td><td>'+esc(h.arm)+'</td><td>'+esc(h.name)+'</td><td>'+esc(h.reason)+
+    '</td><td>'+(h.costs?asSol(h.costs.gross):'—')+'</td><td>'+costDetails(h)+'</td><td class="'+cls(h.proceeds-h.cost)+'">'+
+    asSol(h.proceeds-h.cost)+'</td><td>'+asSol(h.balance)+'</td></tr>').join('') || empty(8,'Brak zamkniętych pozycji SHADOW');
+  for (const el of history.querySelectorAll('details')) el.open = expanded.has(el.closest('tr').dataset.trade);
+}
+async function forwardLoad() {
+  if (forwardBusy) return;
+  forwardBusy = true;
+  try { forwardRender(await adminCall('/api/shadow-wallet')); }
+  catch(e) { $('forward_status').textContent = 'Dane nieaktualne · '+e.message; }
+  finally { forwardBusy = false; }
+}
+async function forwardWrite(data) {
+  try {
+    await adminCall('/api/shadow-wallet',data);
+    if (!data.mode) forwardDirty=false;
+    $('forward_msg').textContent='Zapisano ustawienia symulacji.';
+  } catch(e) { $('forward_msg').textContent=e.message; }
+  await forwardLoad();
+}
+$('forward_form').oninput = () => { forwardDirty=true; };
+$('forward_cancel').onclick = forwardFill;
+$('forward_form').onsubmit = e => {
+  e.preventDefault();
+  const form = {revision:forwardRevision};
+  for (const k in forwardFields) form[k]=Math.round($('fw_'+k).valueAsNumber*forwardScale(k));
+  forwardWrite(form);
+};
+for (const mode of ['paper','shadow']) $('forward_'+mode).onclick = () => forwardWrite({mode,revision:forwardData.revision});
+$('forward_pause').onclick = () => forwardWrite({mode:'paused'});
+$('forward_stop_real').onclick = async () => {
+  try {
+    await adminCall('/api/live-buys/stop',{});
+    $('forward_msg').textContent='Zatrzymano nowe zakupy LIVE. Sprzedaż pozostaje aktywna. Wznowienie tylko na serwerze.';
+    refresh();
+  } catch(e) { $('forward_msg').textContent=e.message; }
+};
+$('forward_live').onclick = () => {
+  if (!lastState?.live_readiness?.authenticated) return openLivePreview();
+  openSetup();
+  $('s_mode').value='live';
+  toggleSetup();
+};
+setInterval(()=>{if (!document.hidden && ['view-shadow','view-shl'].some(id => $(id).classList.contains('active'))) forwardLoad();},10000);
+
+const microAI = (() => {
+  let data, selected, running = false, revision = 0;
+  const num = (x, digits=0) => x == null ? '—' : x.toLocaleString('pl-PL',{maximumFractionDigits:digits});
+  const pct = x => x == null ? '—' : num(x*100,1)+'%';
+  const date = t => new Date(t*1000).toLocaleDateString('pl-PL');
+  const short = s => s.slice(0,7)+'…'+s.slice(-5);
+  const wallet = w => '<button data-wallet="'+esc(w)+'" title="'+esc(w)+'">'+esc(short(w))+'</button>';
+  const card = (k,v,s) => '<div class="card"><div class="k">'+k+'</div><div class="v">'+v+'</div><div class="s">'+s+'</div></div>';
+  const table = (labels,rows) => '<table><thead><tr>'+labels.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
+    (rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('') || '<tr><td colspan="'+labels.length+'">Brak wyników</td></tr>')+'</tbody></table>';
+  function wallets(){
+    if(!data) return;
+    const q=$('mi_search').value.trim(), sort=$('mi_sort').value;
+    const rows=data.wallets.filter(w=>w.wallet.includes(q)&&w.entries>=Number($('mi_min').value))
+      .sort((a,b)=>(b[sort]??-Infinity)-(a[sort]??-Infinity));
+    $('mi_count').textContent=rows.length+' / '+data.wallets.length;
+    $('mi_table').innerHTML=table(['Portfel','Swapy','Wejścia','Sprzedaż ≤60 s','Rozliczone SOL','Dodatnie','Brutto SOL'],
+      rows.map(w=>[wallet(w.wallet),num(w.swaps),num(w.entries),pct(w.fast_rate),num(w.matched_sol),
+        w.matched_sol?pct(w.positive_sol/w.matched_sol):'—',num(w.gross_sol,3)]));
+  }
+  function pairs(){
+    if(!data) return;
+    const q=$('mi_pair_search').value.trim(),sort=$('mi_pair_sort').value;
+    const rows=data.pairs.filter(p=>p.a.includes(q)||p.b.includes(q)).sort((a,b)=>b[sort]-a[sort]);
+    $('mi_pair_table').innerHTML=table(['Portfel A','Portfel B','Tokeny','Ten sam slot','A → B przed testem','A → B w teście','Porównania','Opóźnienie','Cena B vs A','Obie rozliczone SOL','Na plusie A / B'],
+      rows.map(p=>[wallet(p.a),wallet(p.b),p.common_tokens,p.same_slot,p.early_a_first,p.later_a_first,p.comparable,
+        p.median_delay_s==null?'—':num(p.median_delay_s,1)+' s',p.comparable?num(p.median_gap_pct,1)+'%':'—',p.matched_sol,p.matched_sol?p.a_positive+' / '+p.b_positive:'—']));
+  }
+  function render(){
+    const r=data.report,m=r.model;
+    $('mi_period').textContent='Wejścia od '+date(data.start)+' do '+date(data.stop)+' · test od '+date(m.split);
+    $('mi_stats').innerHTML=card('Swapy',num(r.swaps),num(r.decoded)+' zdekodowanych transakcji')+
+      card('Portfele ze swapami',num(data.wallets.filter(w=>w.swaps).length),'z '+num(r.wallets)+' obserwowanych')+
+      card('Szybkie sprzedaże',pct(r.fast/r.entries),num(r.fast)+' z '+num(r.entries)+' wejść')+
+      card('AUC modelu',num(m.prediction.auc,3),'Historia portfela · '+num(m.rate.auc,3));
+    $('mi_bins').innerHTML=data.bins.map((b,i)=>'<div title="Prognoza '+pct(b.expected)+' · wynik '+pct(b.observed)+' · n='+b.n+'">'+pct(b.observed)+
+      '<div class="mi-bucket"><i style="height:'+100*b.expected+'%"></i><i style="height:'+100*b.observed+'%"></i></div>Q'+(i+1)+'</div>').join('');
+    $('mi_quality').innerHTML='<p>Trening <b>'+num(m.train)+'</b> · test <b>'+num(m.test)+'</b> · sprzedaż w teście <b>'+pct(m.frequency)+'</b></p>'+
+      '<small>Gradient boosting · Brier '+num(m.prediction.brier,3)+' wobec '+num(m.rate.brier,3)+' dla historii portfela. Niższy Brier to mniejszy błąd prognozy. Wyższe AUC oznacza lepsze rozróżnianie przypadków.</small>';
+    const s=r.statuses;
+    $('mi_scope').innerHTML='<p>'+num(s.matched)+' rozliczonych pozycji · '+num(s.unclosed)+' bez pełnego wyjścia · '+num(s.unknown_inventory)+' z nieznanym stanem początkowym · '+num(s.oversold)+' z nadwyżką sprzedaży · '+num(s.mixed_quote)+' z różnymi walutami · '+num(s.ambiguous_second)+' z nieznaną kolejnością.</p>'+
+      '<small>Model analizuje pierwszy zaobserwowany zakup portfela na tokenie. Częściowa sprzedaż też się liczy. Lista portfeli była dobierana po fakcie. Brakujące swapy i selekcja portfeli mogą zniekształcać wyniki.</small>';
+    const previous=$('mi_select').value;
+    $('mi_select').innerHTML=[...data.wallets].sort((a,b)=>b.entries-a.entries).map(w=>'<option value="'+esc(w.wallet)+'">'+esc(short(w.wallet))+' · '+num(w.entries)+' wejść</option>').join('');
+    if(previous) $('mi_select').value=previous;
+    wallets(); pairs();
+  }
+  let savedSource=null;
+  $('mi_source').onchange=()=>{
+    $('mi_apply').disabled=$('mi_source').value===savedSource;
+    $('mi_notice').textContent='';
+  };
+  $('mi_apply').onclick=async()=>{
+    if(running) return;
+    running=true;
+    $('mi_apply').disabled=$('mi_source').disabled=true;
+    try{
+      const d=await adminCall('/api/micro-ai/collector',{action:$('mi_source').value});
+      savedSource=d.source;
+      $('mi_notice').textContent='Zapisano · '+$('mi_source').selectedOptions[0].textContent;
+    } catch(e){$('mi_notice').textContent=e.message;$('mi_apply').disabled=false;}
+    finally{running=false;$('mi_source').disabled=false;}
+  };
+  function collectorState(state){
+    $('mi_start').disabled=state!=='exited';
+    $('mi_stop').disabled=state!=='running';
+    $('mi_status').textContent=({running:'Pobieracz działa',exited:'Pobieracz zatrzymany',restarting:'Trwa restart'})[state]||'Sterowanie niedostępne';
+  }
+  for(const action of ['start','stop']) $('mi_'+action).onclick=async()=>{
+    if(running) return;
+    running=true;
+    collectorState(null);
+    $('mi_status').textContent=action==='start'?'Wznawiam…':'Zatrzymuję…';
+    try {
+      const result=await adminCall('/api/micro-ai/collector',{action});
+      collectorState(result.collector);
+    } catch(e){$('mi_status').textContent=e.message;}
+    finally{running=false;}
+  };
+  async function progress(){
+    if(running) return;
+    running=true;
+    try {
+      const d=await adminCall('/api/micro-ai?part=progress'),s=d.states,total=Object.values(s).reduce((a,b)=>a+b,0),got=s.data||0;
+      collectorState(d.collector);
+      const source=$('mi_source');
+      if(!savedSource || source.value===savedSource) source.value=d.source||'auto';
+      savedSource=d.source;
+      source.disabled=!savedSource;
+      $('mi_apply').disabled=!savedSource || source.value===savedSource;
+      const names={gmgn:'GMGN',dex:'DexScreener',gecko_pools:'Gecko · pule',candles:'Gecko · świece'};
+      $('mi_progress').innerHTML='<div class="cards">'+card('Okna z danymi',num(got),'z '+num(total))+card('Zapisane świece',num(d.bars),'Interwał 1 min')+
+        card('Oczekujące',num(s.pending||0),'Błędy końcowe · '+num(s.error||0))+card('Bez danych',num((s.empty||0)+(s.no_pool||0)),'Puste okna lub brak puli')+'</div>'+
+        '<section class="mi-section"><h3>Postęp kolejki · '+(total?num((total-(s.pending||0))*100/total,2)+'%':'—')+'</h3>'+
+        '<progress aria-label="Przetworzone okna" value="'+(total-(s.pending||0))+'" max="'+(total||1)+'"></progress><small>Ostatni zapis bazy · '+adminTime(d.updated)+'</small>'+
+        d.limits.map(l=>'<p class="warn">'+esc(l.source)+' · przerwa do '+adminTime(l.until)+'</p>').join('')+
+        '<div class="mi-scroll">'+table(['Źródło','HTTP','Zapytania'],d.requests.map(r=>[esc(names[r.source]||r.source),r.status||'Brak odpowiedzi',num(r.n)]))+'</div></section>';
+    } catch(e){collectorState(null);$('mi_progress').textContent=e.message;} finally{running=false;}
+  }
+  function tab(name){
+    for(const b of $('mi_tabs').children){
+      const on=b.dataset.mitab===name;
+      b.setAttribute('aria-pressed',String(on));
+      $('mi_'+b.dataset.mitab).hidden=!on;
+    }
+    if(name==='data') progress();
+  }
+  async function details(id){
+    selected=id;
+    tab('wallets');
+    const el=$('mi_detail');
+    el.hidden=false;
+    el.textContent='Ładowanie wyników…';
+    el.scrollIntoView({block:'nearest'});
+    try{
+      const d=await adminCall('/api/micro-ai?part=details&wallet='+encodeURIComponent(id));
+      if(selected!==id) return;
+      const rows=d.rows.sort((a,b)=>b.ts-a.ts);
+      el.innerHTML='<div class="mi-row mi-title"><span class="mi-full">'+esc(id)+'</span><button data-sim="1">Otwórz w symulatorze</button></div>'+
+        '<h3>Zakupy w teście · '+num(rows.length)+'</h3><div class="mi-scroll">'+table(['Token','Zakup','Prognoza','Sprzedaż ≤60 s'],
+        rows.map(r=>['<a class="mi-link" target="_blank" rel="noopener noreferrer" href="https://solscan.io/token/'+encodeURIComponent(r.mint)+'">'+esc(short(r.mint))+'</a>',adminTime(r.ts),pct(r.prediction),r.fast?'Tak':'Nie']))+'</div>';
+      el.scrollIntoView({block:'start'});
+    }catch(e){if(selected===id) el.textContent=e.message;}
+  }
+  function reset(){revision++; $('mi_result').textContent='Oblicz wynik dla ustawionych parametrów.';}
+  $('mi_hour').value=new Date().getUTCHours();
+  $('mi_form').oninput=reset;
+  $('mi_form').onsubmit=async e=>{
+    e.preventDefault();
+    const ticket=++revision;
+    const q=new URLSearchParams({wallet:$('mi_select').value,cost:$('mi_cost').value,hour:$('mi_hour').value,others:$('mi_others').value});
+    try{
+      const r=await adminCall('/api/micro-ai?'+q);
+      if(ticket===revision) $('mi_result').innerHTML='<strong>'+pct(r.prediction)+'</strong>Szansa sprzedaży w 60 s · '+num(r.prior)+' historycznych wejść<br><small>'+(r.prior?'Wygładzona częstość w historii · '+pct(r.rate):'Brak historii wejść. Ocena opiera się na pozostałych cechach.')+'</small>';
+    }catch(err){if(ticket===revision) $('mi_result').textContent=err.message;}
+  };
+  $('view-micro').addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if(!b) return;
+    if(b.dataset.mitab) tab(b.dataset.mitab);
+    if(b.dataset.wallet) details(b.dataset.wallet);
+    if(b.dataset.sim){tab('model');$('mi_select').value=selected;reset();$('mi_form').scrollIntoView({block:'center'});}
+  });
+  for(const key of ['mi_search','mi_min','mi_sort']) $(key).oninput=wallets;
+  for(const key of ['mi_pair_search','mi_pair_sort']) $(key).oninput=pairs;
+  async function load(){
+    $('mi_error').textContent='';
+    if(!$('mi_data').hidden) progress();
+    try{data=await adminCall('/api/micro-ai');render();reset();}
+    catch(e){$('mi_error').textContent=e.message;$('mi_period').textContent='Raport niedostępny';}
+  }
+  $('mi_refresh').onclick=load;
+  setInterval(()=>{if(!document.hidden && $('view-micro').classList.contains('active') && !$('mi_data').hidden) progress();},30000);
+  return {load};
+})();
 function showView(name) {
   const target = $('view-' + name) ? name : 'ov';
+  const navTarget = {pos: 'tx', shl: 'shadow'}[target] || target;
   document.querySelectorAll('main.view').forEach(m => m.classList.toggle('active', m.id === 'view-' + target));
   document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
-    const on = b.dataset.view === target;
+    const on = b.dataset.view === navTarget;
+    if (on) { $('view_title').textContent = b.title; b.scrollIntoView?.({block: 'nearest', inline: 'nearest'}); }
     b.classList.toggle('active', on);
     if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   try { history.replaceState(null, '', '#' + target); } catch (e) {}
   window.scrollTo(0, 0);
+  if (target === 'micro') microAI.load();
   if (target === 'sc') loadScanner(true);
+  if (target === 'shadow' || target === 'shl') forwardLoad();
   if (target === 'ss') ssLoad();
   if (target === 'cp' && typeof refresh === 'function') refresh();
   if (target === 'st' && !($('st_save') && !$('st_save').disabled)) stLoad();   // nie nadpisuj niezapisanych zmian
@@ -2286,6 +3313,7 @@ function showView(name) {
 document.querySelectorAll('.sidebar button[data-view]').forEach(b => {
   b.addEventListener('click', () => showView(b.dataset.view));
 });
+document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => showView(b.dataset.go)));
 if ($('open_setup')) $('open_setup').addEventListener('click', () => openSetup());
 $('setup_banner_btn').addEventListener('click', () => openSetup());
 showView(location.hash.replace('#', '') || 'ov');
@@ -2294,7 +3322,6 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('setup'
 
 setInterval(() => { if ($('auto').checked && !document.hidden) refresh(); }, __REFRESH__);
 if (window.__INITIAL__) render(window.__INITIAL__);
-if (new URLSearchParams(location.search).has('setup')) { setupAuto = true; openSetup(); }
 refresh();
 </script>
 </body>

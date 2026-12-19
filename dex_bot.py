@@ -38,6 +38,7 @@ Uruchom:  python dex_bot.py
 # 10. Kopiowanie sygnałów (copy_tick)
 import os, sys, json, csv, time, logging, statistics, random, threading, traceback, uuid
 import faulthandler
+from collections import deque
 from contextlib import contextmanager
 import datetime as dt
 from math import isfinite
@@ -50,13 +51,19 @@ import shadow
 import paper_wallet
 import price_trail
 import trade_retention
+import helius_webhook
+import wallet_discovery
 import token_intel
+import gmgn
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
     ExecutionResult, default_ledger_path, initialize_ledger, new_position_id)
 
 import envfile
 envfile.load()
+# sprzed nadpisań z panelu: punkt odniesienia dla refresh_strategy_switches
+_ENV_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true")
+_ENV_DISABLED_ARMS = os.getenv("PAPER_DISABLED_ARMS", "")
 
 try:
     import settings_admin
@@ -123,6 +130,36 @@ PAPER_ADAPTIVE_WAIT = os.getenv("PAPER_ADAPTIVE_WAIT", "true").strip().lower() i
 PAPER_ADAPTIVE_MAX_ARMS = os.getenv("PAPER_ADAPTIVE_MAX_ARMS", "").strip()
 # Ramiona wyłączone z nowych wejść (po przecinku), np. PAPER_DISABLED_ARMS=dip_after_pump; otwarte pozycje dochodzą do końca.
 PAPER_DISABLED_ARMS = {a.strip() for a in os.getenv("PAPER_DISABLED_ARMS", "").split(",") if a.strip()}
+_STARTUP_ADAPTIVE_MODE = _ENV_ADAPTIVE_MODE.strip().lower() in ("1", "true", "yes", "on")
+_STARTUP_DISABLED_ARMS = {a.strip() for a in _ENV_DISABLED_ARMS.split(",") if a.strip()}
+
+
+def _reset_live_switches():
+    """W LIVE punktem startu jest .env: nieudany odczyt panelu nie może zostawić poluzowanych wartości."""
+    global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    if LIVE_MODE == "live":
+        PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS = _STARTUP_ADAPTIVE_MODE, _STARTUP_DISABLED_ARMS
+
+
+def refresh_strategy_switches():
+    """Przełączniki strategii z panelu, czytane w locie. W LIVE panel może tylko wyłączać ramiona."""
+    global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    try:
+        if not settings_admin.settings_path().is_file():
+            return
+        stored = settings_admin.export()
+    except Exception:
+        return                      # zostają ostatnie znane wartości
+    disabled = stored.get("PAPER_DISABLED_ARMS")
+    disabled = (_STARTUP_DISABLED_ARMS if disabled is None
+                else {a for a in disabled.split(",") if a})
+    mode = stored.get("PAPER_ADAPTIVE_MODE")
+    mode = _STARTUP_ADAPTIVE_MODE if mode is None else mode == "true"
+    if LIVE_MODE == "live":
+        disabled, mode = disabled | _STARTUP_DISABLED_ARMS, _STARTUP_ADAPTIVE_MODE
+    PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS = mode, disabled
+
+
 PAPER_MIN_LIQUIDITY_USD = float(os.getenv("PAPER_MIN_LIQUIDITY_USD", "0"))
 # Mnożnik rozmiaru papierowej pozycji dla mintów bez końcówki "pump" (nie z pump.fun); 1 = bez zmian, 0 = nie wchodź.
 # Backtest paper (1442 tx): PF 0,36 vs 0,72, różnica E +3,1 $ (CI 1,6..4,6), ale na ostatnich 40% czasu CI obejmuje 0.
@@ -147,7 +184,7 @@ MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka 
 MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
 if MAX_POSITION_USD <= 0:
     MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
-SCAN_SOURCES_ALL = ("geckoterminal", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
+SCAN_SOURCES_ALL = ("wallets", "geckoterminal", "gmgn", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
 SCAN_SOURCES_DEFAULT = "geckoterminal,dexscreener_boosts"   # dotychczasowe zachowanie
 SCAN_SOURCES = [x for x in (s.strip() for s in os.getenv("SCAN_SOURCES", "geckoterminal,dexscreener_boosts").split(","))
                 if x in SCAN_SOURCES_ALL] or SCAN_SOURCES_DEFAULT.split(",")
@@ -185,6 +222,7 @@ MIN_ENTRY_USD = 1.0                                           # poniżej tego ni
 LIVE_MODE = os.getenv("LIVE_MODE", "quote").strip().lower()
 if LIVE_MODE == "off":  # stary tryb demo usunięty - stare .env działają dalej jako quote
     LIVE_MODE = "quote"
+_reset_live_switches()
 if LIVE_MODE not in ("quote", "live"):
     raise SystemExit(f"LIVE_MODE={LIVE_MODE!r} - dozwolone: quote | live")
 TRADE_SOL = float(os.getenv("TRADE_SOL", "0.05"))
@@ -609,6 +647,16 @@ def parse_ds_pair(it):
         _source="dexscreener", _flow_window="m5",
     )
 
+# klucz z ustawień -> nazwa ryzyka "danger" w odpowiedzi RugCheck
+RUGCHECK_RISKS = {
+    "top10": "top 10 holders high ownership", "single_holder": "single holder ownership",
+    "high_ownership": "high ownership", "lp_unlocked": "large amount of lp unlocked",
+    "low_liquidity": "low liquidity", "creator_history": "creator history of rugged tokens",
+    "symbol_mismatch": "symbol mismatch", "missing_metadata": "missing metadata",
+}
+RUGCHECK_IGNORE = {RUGCHECK_RISKS[k.strip()] for k in os.getenv("RUGCHECK_IGNORE", "").split(",")
+                   if k.strip() in RUGCHECK_RISKS}
+
 BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
 
 class LiveSource:
@@ -645,12 +693,17 @@ class LiveSource:
             ds_headers["X-API-Key"] = DS_API_KEY
         j = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
                      None, ds_headers, tries=2, timeout=15) or {}
-        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])]
+        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])
+                 if via != "wallets" or p.get("chainId") == "solana"]
         if via:
             pairs = sorted(pairs, key=lambda p: -(p["liq"] or 0))   # główna pula tokenu pierwsza
             for p in pairs:
                 p["_via"] = via
         return pairs
+
+    def _gmgn_pools(self):
+        mints = gmgn.trending()
+        return [p for p in self._ds_tokens(mints, via="gmgn") if p.get("mint") in mints] if mints else []
 
     def _ds_boosts(self):
         boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
@@ -669,11 +722,12 @@ class LiveSource:
     def new_pools(self):
         """Zwraca świeże pule z włączonych źródeł (SCAN_SOURCES), bez duplikatów po mint."""
         fetchers = {"geckoterminal": self._gt_new_pools,       # kolejność = pierwszeństwo przy duplikatach
+                    "gmgn": self._gmgn_pools,
                     "dexscreener_boosts": self._ds_boosts,
                     "pumpportal_migration": lambda: self._pump_pools("pumpportal_migration"),
                     "pumpportal_new_token": lambda: self._pump_pools("pumpportal_new_token")}
         allp = []
-        for name in SCAN_SOURCES_ALL:
+        for name in fetchers:
             if name not in SCAN_SOURCES:
                 continue
             try:
@@ -691,7 +745,7 @@ class LiveSource:
             out.append(p)
             if p.get("_source") == "dexscreener":
                 self._ds_pools.add(p["pool"])
-        if not out:
+        if not out and SCAN_SOURCES != ["wallets"]:
             log.warning(f"Skan: brak pul ({'+'.join(SCAN_SOURCES)})")
         return out
 
@@ -852,7 +906,8 @@ class LiveSource:
                      headers=headers, timeout=SAFE_HTTP_TIMEOUT, tries=1)
         if j is None:
             return (not REQUIRE_RUGCHECK), "RugCheck niedostępny", 60.0
-        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"]
+        bad = [r.get("name") for r in (j.get("risks") or []) if str(r.get("level", "")).lower() == "danger"
+               and str(r.get("name", "")).lower() not in RUGCHECK_IGNORE]
         if bad:
             return False, f"RugCheck danger: {bad}", SAFE_TTL_SEC
         return True, "ok", SAFE_TTL_SEC
@@ -1102,6 +1157,9 @@ class Engine:
         self.live_review = {}
         self._state_unreadable = False
         self._live_wait_seen = {}
+        self.discovery = wallet_discovery.Discovery()
+        self._watched_until = 0.0
+        self._watched_addresses = set()
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_decider = CopyDecisionEngine(
             risk_authorizer=self.authorize_copy_trade,
@@ -1133,6 +1191,7 @@ class Engine:
         self._copy_prev = {}
         self._copy_last_fx = 0.0
         self._copy_wallet_offset = 0
+        self._copy_seen_sigs = deque(maxlen=2000)     # (podpis, portfel) obsłużone z webhooka
         if persist:
             self._load()
 
@@ -1259,7 +1318,7 @@ class Engine:
         if len(done) > 5000:                        # stan nie może rosnąć bez końca; wypadają najstarsze
             done = done[-5000:]
             self.done = OrderedSet.fromkeys(done)
-        payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
+        payload = {"wallet_discovery": self.discovery.snapshot(), "pos": self.pos, "done": done, "live_net": self.live_net,
                    "live_peak": self.live_peak, "day_loss": self.day_loss,
                    "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
                    "day": self.day.isoformat(),
@@ -1348,8 +1407,26 @@ class Engine:
     # --- skan nowych pul
     def scan(self, src):
         """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
+        self._add_pools(src.new_pools() or [])
+
+    def scan_wallets(self, src):
+        if LIVE_MODE != "quote":
+            return
+        known = {w["p"].get("mint") for w in self.watch.values()}
+        batch = [m for m in self.discovery.take() if m not in known]
+        if not batch:
+            return
+        pools = {}
+        for pair in src._ds_tokens(batch, via="wallets"):
+            if pair["mint"] in batch and pair["pool"] and pair["price"] > 0:
+                pools.setdefault(pair["mint"], pair)  # sorted by liquidity
+        src._ds_pools.update(p["pool"] for p in pools.values())
+        self._add_pools(pools.values())
+        if not self.watch:
+            self._save()  # tick skips the save without open pools
+
+    def _add_pools(self, pools):
         done = self.done_pools()
-        pools = src.new_pools() or []
         events = []
         for p in pools:
             if p.get("pool") and p["pool"] not in self.watch and p["pool"] not in done:
@@ -1417,8 +1494,7 @@ class Engine:
             p = snaps.get(pool)
             # po świeższej cenie z szybkiego cyklu starszy snapshot nie może wyzwolić wyjścia
             if self._quick_at.get(pool, 0) < snap_at:
-                for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
-                    self._manage_isolated(self._manage, key, p)
+                self._manage_pool(pool, p)
             if not p:
                 continue
             w["p"] = p
@@ -1976,6 +2052,9 @@ class Engine:
         try:
             if not SHADOW_ENABLED or JupiterQuoteAdapter is None:
                 return
+            wallet = getattr(self, "shadow_wallet", None)
+            if wallet is not None and LIVE_MODE == "quote":
+                wallet.submit(pos)
             # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
             adapter = self._jupiter_adapter()
             threading.Thread(
@@ -2274,20 +2353,22 @@ class Engine:
                 _regime_label = None
                 if _regime_snap is not None:
                     _regime_label = getattr(_regime_snap, "regime", None) or str(_regime_snap)
-                on_paper_decision(pos["decision_id"], features, regime=_regime_label)
+                prediction = on_paper_decision(pos["decision_id"], features, regime=_regime_label)
+                if prediction:
+                    pos["shadow_prediction"] = float(prediction["estimated_net_return_pct"])
             except Exception as e:
                 log.warning(f"ML shadow prediction skipped for {pos.get('name')}: {e}")
         except Exception as e:
             log.warning(f"ML snapshot not recorded for {pos.get('name')}: {e}")
 
     # --- zarządzanie pozycją papierową
-    @staticmethod
-    def _manage_isolated(manage, key, arg):
-        """Błąd jednej pozycji nie może zostawić pozostałych bez stop-lossa; ta ponowi się później."""
-        try:
-            manage(key, arg)
-        except Exception:
-            log.exception(f"[POZYCJE] błąd obsługi {key}")
+    def _manage_pool(self, pool, p):
+        """Błąd jednej pozycji (np. zapis do ledgera) nie może zatrzymać pozostałych."""
+        for key in [k for k, v in self.pos.items() if v["pool"] == pool]:
+            try:
+                self._manage(key, p)
+            except Exception:
+                log.exception(f"[POZYCJE] błąd obsługi pozycji {key}; ponowię w następnym cyklu")
 
     def _manage(self, key, p):
         """Zarządza papierową pozycją: target, stop, trailing, czas lub płynność."""
@@ -3093,8 +3174,7 @@ class Engine:
                         quotes[pool] = {**(quotes.get(pool) or {"pool": pool, "liq": 0}), "price": px}
                 for p in quotes.values():
                     self._quick_at[p["pool"]] = time.monotonic()
-                    for key in [k for k, v in self.pos.items() if v["pool"] == p["pool"]]:
-                        self._manage_isolated(self._manage, key, p)
+                    self._manage_pool(p["pool"], p)
         except Exception:
             log.exception("[POZYCJE] błąd szybkiego cyklu")
 
@@ -3111,7 +3191,7 @@ class Engine:
                 continue
             pos = self.pos.get(key)
             if pos:
-                self._manage_isolated(self._manage_live, key, pos)
+                self._manage_live(key, pos)
                 try:
                     if memory is not None:
                         memory.sync_outbox()
@@ -3327,29 +3407,77 @@ class Engine:
                 log.debug(f"copy_tick[{addr[:8]}]: atomic batch failed: {e}")
                 signals = []
             self._copy_prev[addr] = current
-            if signals:
-                log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
-            if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
-                # Stage 3: every proposal goes through the central Engine risk
-                # gate. No signing, order submission or real execution exists.
-                self._jupiter_adapter()
-                try:
-                    ctx = {
-                        "wallet_status": "ACTIVE",
-                        "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
-                        "slippage_bps": None,
-                        "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
-                    }
-                    self._process_copy_batch(addr, signals, ctx)
-                except Exception as e:
-                    log.debug(f"copy_tick[{addr[:8]}]: decision/paper failed: {e}")
+            self._copy_act(addr, signals)
+
+    def copy_webhook_tx(self, tx):
+        """Sygnały kopiowania z jednej transakcji `raw` webhooka Helius."""
+        if self._copy_trader is None:
+            return []
+        try:
+            watchlist = self._copy_trader.watchlist
+            if "wallets" in SCAN_SOURCES:
+                if time.monotonic() >= self._watched_until:
+                    self._watched_addresses = set(watchlist.discovery_addresses())
+                    self._watched_until = time.monotonic() + 3
+                watched = self._watched_addresses
+            else:
+                watched = set(watchlist.addresses(enabled_only=True))
+        except Exception as e:
+            log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
+            return []
+        if "wallets" in SCAN_SOURCES:
+            return self.discovery.receive(tx, watched) if LIVE_MODE == "quote" else []
+        self._copy_trader.auto_copy = COPY_AUTO_COPY
+        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
+        sig, out = helius_webhook.signature(tx), []
+        for prev, cur in helius_webhook.snapshots(tx, watched):
+            addr = cur["address"]
+            # Per portfel: ponowna dostawa po częściowym błędzie nie powtarza udanych.
+            if sig and (sig, addr) in self._copy_seen_sigs:
+                continue
+            try:
+                # Częściowa migawka nie może trafić do bazy, z której czyta odpytywanie.
+                signals = self._copy_trader.check_wallet_atomic(
+                    cur, prev, baseline_ts=prev["timestamp"],
+                    max_event_age_sec=COPY_MAX_EVENT_AGE_SEC,
+                    max_snapshot_gap_sec=COPY_MAX_SNAPSHOT_GAP_SEC,
+                    persist_snapshot=False)
+            except Exception as e:
+                log.warning(f"copy_webhook[{addr[:8]}]: atomic batch failed: {type(e).__name__}")
+                continue
+            if self._copy_act(addr, signals) and sig:
+                self._copy_seen_sigs.append((sig, addr))
+            out += signals
+        return out
+
+    def _copy_act(self, addr, signals):
+        """Decyzje i papierowe wykonanie dla sygnałów jednego portfela; False po błędzie."""
+        if signals:
+            log.debug(f"copy_tick[{addr[:8]}]: wykryto {len(signals)} sygnał(y) kopiowania")
+        if (signals and COPY_DECISION_ENABLED and self._copy_decider is not None):
+            # Stage 3: every proposal goes through the central Engine risk
+            # gate. No signing, order submission or real execution exists.
+            self._jupiter_adapter()
+            try:
+                ctx = {
+                    "wallet_status": "ACTIVE",
+                    "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                    "slippage_bps": None,
+                    "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
+                }
+                self._process_copy_batch(addr, signals, ctx)
+            except Exception as e:
+                log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {type(e).__name__}")
+                return False
+        return True
 
     def _process_copy_batch(self, addr, signals, ctx):
         # Apply each simulated fill before sizing or authorizing the next one.
         self._copy_last_decisions, self._copy_last_fills = [], []
         for signal in signals:
-            positions = {r["mint"]: r for r in
-                         self._copy_paper_positions.positions(address=addr, sizing_only=True)}
+            positions = ({} if self._copy_paper_positions is None else
+                         {r["mint"]: r for r in
+                          self._copy_paper_positions.positions(address=addr, sizing_only=True)})
             decisions = self._copy_decider.decide_signals(
                 [signal], context=ctx, positions=positions, quote_client=self._copy_quote_client)
             self._copy_last_decisions.extend(decisions)
@@ -3440,6 +3568,57 @@ def _start_copy_thread(eng, interval=COPY_TICK_SEC):
     return thread
 
 
+def _watch_webhook(webhook_id: str, key: str):
+    """Helius wyłącza webhook po serii błędów dostarczenia: sprawdzaj go co godzinę."""
+    while True:
+        try:
+            helius_webhook.ensure_active(webhook_id, key)
+        except Exception as e:  # tylko typ: treść może zawierać URL z kluczem
+            log.error(f"webhook: błąd sprawdzania: {type(e).__name__}")
+        time.sleep(3600)
+
+
+def _start_copy_source(eng) -> str:
+    """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
+    discovery = "wallets" in SCAN_SOURCES
+    if discovery and (LIVE_MODE != "quote" or eng._copy_trader is None):
+        eng.discovery.status = "unavailable"
+        return "unavailable"
+    secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
+    if secret:
+        def handle(tx):
+            COPY_HEARTBEAT.thread_id = threading.get_ident()
+            with COPY_HEARTBEAT.timed("copy"):
+                return eng.copy_webhook_tx(tx)
+        try:
+            port = int(os.getenv("HELIUS_WEBHOOK_PORT", ""))
+            if not 0 < port < 65536:
+                raise ValueError("port poza zakresem 1-65535")
+            server = helius_webhook.serve(port, secret, handle)
+        except (ValueError, OSError) as e:
+            log.error(f"webhook: nie uruchomiono (HELIUS_WEBHOOK_PORT): {e}; zostaje odpytywanie")
+        else:
+            threading.Thread(target=helius_webhook.report, args=(server,),
+                             daemon=True, name="webhook-stats").start()
+            webhook_id = os.getenv("HELIUS_WEBHOOK_ID", "").strip()
+            if webhook_id:
+                key = helius_webhook.api_key(RPC)
+                if key:
+                    threading.Thread(target=_watch_webhook, args=(webhook_id, key),
+                                     daemon=True, name="webhook-watch").start()
+                else:
+                    log.warning("webhook: brak klucza Helius w SOLANA_RPC; bez ponownego włączania")
+            if discovery:
+                eng.discovery.status = "webhook"
+            return "webhook"
+    if discovery:
+        eng.discovery.status = "missing_webhook"
+        log.error("Skaner portfeli wymaga webhooka Helius. Odpytywanie wyłączone.")
+        return "missing_webhook"
+    _start_copy_thread(eng)
+    return "polling"
+
+
 def _log_live_readiness(executor):
     """Gotowość do NOWYCH wejść. Nie przerywa startu: istniejące pozycje muszą być
     obsługiwane także przy niskim saldzie (wejścia blokuje ``Engine._sol_ok``)."""
@@ -3497,28 +3676,16 @@ def daily_retention(eng):
     return worker
 
 
-def _run_step(due, name, now, every, step):
-    """Krok pętli głównej, gdy przyszedł jego czas. Termin przesuwa się także po błędzie."""
-    if now < due.get(name, 0.0):
-        return
-    due[name] = now + every
+def _loop_step(name, fn):
+    """Krok pętli głównej we własnym try: błąd jednego kroku nie pomija następnych, a alarm
+    (ntfy) leci najwyżej raz na godzinę na krok."""
     try:
         with HEARTBEAT.timed(name):
-            step()
+            fn()
     except Exception:
-        log.exception(f"Błąd w pętli ({name})")
-
-
-def _loop_pass(due, now, eng, src):
-    """Jeden obrót: błąd jednego kroku nie pomija następnych."""
-    _run_step(due, "retention", now, 86400.0, lambda: daily_retention(eng))
-    _run_step(due, "scan", now, SCAN_SEC, lambda: eng.scan(src))
-    _run_step(due, "tick", now, TICK_SEC, lambda: eng.tick(src))   # wejścia + papierowe wyjścia
-    try:
-        eng.pulse()                                     # prawdziwe wyjścia na wycenach Jupitera
-    except Exception:
-        log.exception("Błąd w pętli (pulse)")
-    _run_step(due, "report", now, REPORT_SEC, eng.report)
+        log.exception(f"Błąd w pętli: krok {name}")
+        _notify("loop_error", f"{name}:{int(time.time() // 3600)}",
+                "CryptoBot: błąd w pętli", f"krok {name} zgłosił wyjątek, szczegóły w logu")
 
 
 def main():
@@ -3536,6 +3703,13 @@ def main():
     eng, src = Engine(executor=executor), LiveSource()
     eng.adopt_unledgered_paper()
     eng.reconcile()
+    if LIVE_MODE == "quote" and SHADOW_ENABLED and JupiterQuoteAdapter is not None:
+        try:
+            import shadow_wallet
+            eng.shadow_wallet = shadow_wallet.start(
+                shadow_wallet.database(STATE_FILE), ARMS, eng._jupiter_adapter(), _notify)
+        except Exception:
+            log.exception("Nie uruchomiono portfela SHADOW")
     if LIVE_MODE != "live":
         eng._save()
     _start_rejection_observer()
@@ -3545,7 +3719,9 @@ def main():
         notify.start_worker()
         from settings_admin import maintenance
         maintenance.start_scheduler()
-        notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot", f"Start ({LIVE_MODE})")
+        if not os.getenv("BOT_SUPERVISED_START"):   # restart z panelu zgłasza już bot_restarted
+            notify.emit("bot_started", f"{time.time():.0f}", "CryptoBot: bot wystartował",
+                    f"Bot uruchomiony, tryb {LIVE_MODE}.")
     except Exception as e:
         log.warning(f"ntfy: nie uruchomiono: {e}")
     label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
@@ -3553,18 +3729,42 @@ def main():
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_adaptive = next_ml = 0.0
-    due = {}                                    # krok pętli -> kiedy następny raz
+    next_wallet = next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
+    next_retention = next_switches = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    _start_copy_thread(eng)                     # sygnały kopiowania z obserwowanych portfeli
+    log.info(f"Źródło zdarzeń portfeli: {_start_copy_source(eng)}")
+    if "wallets" in SCAN_SOURCES and LIVE_MODE == "quote":
+        eng._save()
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
         try:
             t = time.time()
-            _loop_pass(due, t, eng, src)
+            if t >= next_switches:
+                next_switches = t + 5.0
+                refresh_strategy_switches()
+            # Termin ustawiany przed wywołaniem: po błędzie krok nie rusza co sekundę.
+            if t >= next_retention:
+                next_retention = t + 86400.0
+                _loop_step("retention", lambda: daily_retention(eng))
+            if "wallets" in SCAN_SOURCES and t >= next_wallet:
+                next_wallet = t + 5.0
+                _loop_step("wallets", lambda: eng.scan_wallets(src))
+            if SCAN_SOURCES != ["wallets"] and t >= next_scan:
+                next_scan = t + SCAN_SEC
+                _loop_step("scan", lambda: eng.scan(src))
+            if t >= next_tick:                  # wejścia + papierowe wyjścia
+                next_tick = t + TICK_SEC
+                _loop_step("tick", lambda: eng.tick(src))
+            try:
+                eng.pulse()                     # prawdziwe wyjścia na wycenach Jupitera
+            except Exception:
+                log.exception("Błąd w pętli: krok pulse")
+            if t >= next_report:
+                next_report = t + REPORT_SEC
+                _loop_step("report", eng.report)
             if PAPER_ADAPTIVE_MODE and t >= next_adaptive:
                 HEARTBEAT.beat()
                 try:

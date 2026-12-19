@@ -385,6 +385,23 @@ class CopyWatchlist:
             con.close()
         return wid
 
+    def import_accounts(self, accounts):
+        """One transaction, preserving existing labels, notes and pause settings."""
+        con = self._con()
+        try:
+            _ensure_copy_tables(con)
+            now = time.time()
+            rows = [(str(uuid.uuid4()), a, kind, int(kind == "wallet"), now)
+                    for a, kind in accounts.items()]
+            cur = con.executemany(
+                f"INSERT INTO {COPY_WATCHLIST_TABLE} (id,address,label,enabled,added_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(address) DO NOTHING", rows)
+            count = cur.rowcount
+            con.commit()
+            return count
+        finally:
+            con.close()
+
     def remove(self, address: str) -> bool:
         con = self._con()
         try:
@@ -426,7 +443,11 @@ class CopyWatchlist:
             con.close()
 
     def addresses(self, enabled_only: bool = True) -> list[str]:
-        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)]
+        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)
+                if not enabled_only or r["label"] != "wallet"]
+
+    def discovery_addresses(self):
+        return [r["address"] for r in self.get_entries(enabled_only=True)]
 
 
 # ---------------------------------------------------------------------------
@@ -1052,7 +1073,8 @@ def record_copy_batch(current: WalletIntel | dict,
                       db_path=DEFAULT_DB,
                       mark_signal_ids: Optional[list[str]] = None,
                       audit_scope: Optional[str] = "copy_tick",
-                      now: Optional[float] = None) -> dict:
+                      now: Optional[float] = None,
+                      persist_snapshot: bool = True) -> dict:
     """Atomically persist events, signals, snapshot, audit and checkpoint.
 
     Nothing is committed if any step fails: a crash between the event write
@@ -1114,8 +1136,9 @@ def record_copy_batch(current: WalletIntel | dict,
         quality = data.get("data_quality")
         # UNAVAILABLE snapshots are recorded for audit but never become a
         # baseline and never advance the checkpoint.
-        result["snapshot_id"] = _insert_wallet_snapshot(
-            con, data, now=ts, write_baseline=(quality == DATA_QUALITY_OK))
+        if persist_snapshot:
+            result["snapshot_id"] = _insert_wallet_snapshot(
+                con, data, now=ts, write_baseline=(quality == DATA_QUALITY_OK))
         finality = data.get("finality_status")
         held = None
         if quality != DATA_QUALITY_OK:
@@ -1748,6 +1771,7 @@ class CopyTrader:
                             max_event_age_sec: Optional[float] = None,
                             max_snapshot_gap_sec: Optional[float] = None,
                             now: Optional[float] = None,
+                            persist_snapshot: bool = True,
                             **kwargs,
                             ) -> list[CopySignal]:
         """Detect and persist one wallet update as a single atomic batch.
@@ -1781,7 +1805,8 @@ class CopyTrader:
                             if self.auto_copy and self._should_copy(s)]
             result = record_copy_batch(
                 current, signals, db_path=self.db_path,
-                mark_signal_ids=mark_indexes, now=now)
+                mark_signal_ids=mark_indexes, now=now,
+                persist_snapshot=persist_snapshot)
             self.last_batch_result = result
         # Expose the persisted id, which may be an existing row on replay.
         for idx, sig in enumerate(signals):

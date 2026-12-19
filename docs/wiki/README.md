@@ -13,5 +13,5 @@
 | [Słownik](slownik.md) | pojęcia dla początkujących |
 
 Osobne dokumenty: [analityka i on-chain](../ANALYTICS.md), [pakiet ML](../../ml/README.md),
-[schemat CSV](../PAPER_TRADES_CSV_SCHEMA.md), [PostgreSQL](../DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
+[schemat CSV](../PAPER_TRADES_CSV_SCHEMA.md), [Docker i bazy danych](../DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
 Pozostałe pliki w `docs/` to historyczne plany i raporty, nie opis obecnego stanu.

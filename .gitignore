@@ -9,6 +9,7 @@ id.json
 # stan bota i logi transakcji
 state.json
 dex_state.json
+bot_desired.json
 dex_trades.csv
 dex_live_trades.csv
 dex_memory.json
@@ -41,5 +42,7 @@ ai_asks.jsonl
 
 # runtime bota i lokalne wyniki
 dex_shadow.jsonl
+shadow_wallet.sqlite3*
+live_buys.stop
 dex_live_stage.json
 test_output*.txt
