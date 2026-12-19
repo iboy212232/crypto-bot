@@ -126,6 +126,21 @@ class TestStrategyLearner(unittest.TestCase):
         self.assertTrue(sl.guard(self.db)["tripped"])
         self.assertIsNone(sl.active_proposal(self.db))
 
+    def test_losses_are_penalised(self):
+        # symmetric +10/-10 outcomes: without a penalty the cell would predict 0
+        d = synth(edge=False).assign(pnl_pct=lambda f: np.where(np.arange(len(f)) % 2, 10.0, -10.0))
+        self.assertLess(float(sl.predict(sl.fit(d), d.iloc[:1])[0]), -1.0)
+
+    def test_wins_are_rewarded(self):
+        d = synth(edge=False).assign(pnl_pct=lambda f: np.where(np.arange(len(f)) % 2, 10.0, -10.0))
+        rewarded = float(sl.predict(sl.fit(d), d.iloc[:1])[0])
+        old, sl.WIN_WEIGHT = sl.WIN_WEIGHT, 1.0
+        try:
+            plain = float(sl.predict(sl.fit(d), d.iloc[:1])[0])
+        finally:
+            sl.WIN_WEIGHT = old
+        self.assertGreater(rewarded, plain)
+
 
 if __name__ == "__main__":
     unittest.main()

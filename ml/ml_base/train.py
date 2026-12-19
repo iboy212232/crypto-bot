@@ -19,6 +19,7 @@ MIN_ROWS = 100
 MIN_MINTS = 50
 MIN_TEST_ROWS = 20
 MIN_TEST_MINTS = 10
+LOSS_WEIGHT, WIN_WEIGHT = 2.0, 1.5  # same penalty/reward as strategy_learner
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
 
 
@@ -282,7 +283,8 @@ def train_classifier(db_path=DEFAULT_DB, output_dir=None):
         )),
     ])
     clf = CalibratedClassifierCV(base, method="isotonic", cv=3)
-    clf.fit(x_train, y_train_cls)
+    # Losses are penalised, wins rewarded: both weigh more than a plain sample.
+    clf.fit(x_train, y_train_cls, sample_weight=np.where(y_train_cls == 0, LOSS_WEIGHT, WIN_WEIGHT))
 
     proba = clf.predict_proba(x_test)
     classes = list(clf.classes_)
