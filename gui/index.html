@@ -433,6 +433,39 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   header{padding:10px 12px}
   main{padding:4px 10px 84px}
 }
+#view-micro{font-size:13px;line-height:1.55}
+#view-micro .mi-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#view-micro .mi-row>*{min-width:0}
+#view-micro .mi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#view-micro .mi-section{padding:18px;margin-bottom:16px}
+#view-micro h3{margin:0 0 8px;font-size:16px}
+#view-micro small,#view-micro .s{font-size:12px;color:#a6b0c1}
+#view-micro .v{font-size:23px;margin:6px 0}
+#view-micro .mi-title{justify-content:space-between;margin:0 0 16px}
+#view-micro input,#view-micro select{padding:10px;max-width:100%;min-height:42px}
+#view-micro button{padding:7px 14px}
+#view-micro button[aria-pressed=true]{color:var(--txt);background:var(--active);border-color:var(--accent)}
+#view-micro .mi-bars{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;align-items:end;margin:20px 0 12px}
+#view-micro .mi-bars>div{text-align:center;font:13px var(--mono)}
+#view-micro .mi-bars i{display:block;width:100%;background:var(--accent);border-radius:5px 5px 0 0;min-height:1px}
+#view-micro .mi-bars i+ i{background:var(--pos)}
+#view-micro .mi-bucket{display:flex;align-items:end;justify-content:center;gap:3px;height:118px;margin:6px auto;max-width:58px}
+#view-micro .mi-scroll{overflow:auto;max-height:58vh;margin-top:12px}
+#view-micro table{width:100%;white-space:nowrap}
+#view-micro td,#view-micro th{padding:8px 11px;text-align:right}
+#view-micro th{position:sticky;top:0;background:var(--elev);z-index:1}
+#view-micro td:first-child,#view-micro th:first-child{text-align:left}
+#view-micro button[data-wallet]{font:13px var(--mono);color:#bdb4ff;min-height:32px;padding:4px 8px}
+#view-micro progress{width:100%;accent-color:var(--pos);height:12px;margin:8px 0}
+#view-micro .mi-control{display:grid;gap:4px;flex:1 1 105px;color:#bec6d6}
+#view-micro .mi-control input{width:100%;font:15px var(--mono)}
+#view-micro .mi-result{border-left:3px solid var(--accent);background:var(--active);padding:12px 16px;margin:14px 0;overflow-wrap:anywhere}
+#view-micro .mi-result strong{font:600 24px var(--mono);display:block}
+#view-micro .mi-full{font-family:var(--mono);overflow-wrap:anywhere;user-select:all;color:#bdb4ff}
+#view-micro .mi-link{color:#bdb4ff}
+#view-micro .mi-legend{display:inline-block;width:9px;height:9px;border-radius:3px;margin:0 4px 0 8px}
+@media(max-width:1050px){#view-micro .mi-grid{grid-template-columns:1fr}}
+@media(max-width:600px){#view-micro .mi-section{padding:12px}#view-micro .cards{grid-template-columns:repeat(2,minmax(0,1fr))}#view-micro .mi-bars{gap:4px}#view-micro .mi-bars>div{font-size:11px}}
 </style>
 </head>
 <body>
@@ -450,6 +483,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   <button class="nav" data-view="tx" aria-label="Transakcje" title="Transakcje"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg><span class="nav-label">Transakcje</span></button>
   <button class="nav" data-view="mem" aria-label="Pamięć" title="Pamięć"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 5.8 6.3.8-4.6 4.4 1.2 6.2L12 17.1 6.4 20.2l1.2-6.2L3 9.6l6.3-.8z"/></svg><span class="nav-label">Pamięć</span></button>
   <button class="nav" data-view="lc" aria-label="Kontrola LIVE" title="Kontrola LIVE"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg><span class="nav-label">Kontrola LIVE</span></button>
+  <button class="nav" data-view="micro" aria-label="Mikro AI" title="Mikro AI"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 6-12 6V6M6 6h12M6 18h12"/><circle cx="6" cy="6" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2"/></svg><span class="nav-label">Mikro AI</span></button>
   <button class="nav" data-view="ai" aria-label="AI pomocnik" title="AI pomocnik"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10h8"/></svg><span class="nav-label">AI pomocnik</span></button>
 </aside>
 <header>
@@ -572,6 +606,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <div class="setup-step" data-step="2">
       <div class="field"><label for="s_jup">JUPITER_API_KEY (opcjonalny)</label><input id="s_jup" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="field"><label for="s_dexscreener">DEXSCREENER_API_KEY (opcjonalny)</label><input id="s_dexscreener" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
+      <div class="field"><label><input id="s_gmgn_on" type="checkbox"> GMGN · dane rynkowe</label>
+        <label for="s_gmgn">Własny GMGN_API_KEY (tylko odczyt)</label>
+        <input id="s_gmgn" type="password" autocomplete="new-password" placeholder="puste = bez zmian">
+        <small id="s_gmgn_hint"></small>
+        <label><input type="checkbox" id="s_gmgn_public"> Usuń własny klucz i wróć do demo</label>
+      </div>
       <div class="field"><label for="s_rugcheck">RUGCHECK_API_KEY (opcjonalny)</label><input id="s_rugcheck" type="password" autocomplete="off" placeholder="puste = bez zmian"></div>
       <div class="details-block">
         <div class="block-title">Weryfikacja X (opcjonalna)</div>
@@ -1040,6 +1080,61 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       </div>
   </div></section>
 </main>
+<main class="view" id="view-micro">
+  <div class="mi-row mi-title"><div><b>Historia portfeli Solana</b> <span class="b p">Analiza offline</span><br><small id="mi_period">Ładowanie raportu…</small></div>
+    <button id="mi_refresh">Odśwież dane</button></div>
+  <div class="mi-row" id="mi_tabs" style="margin-bottom:16px">
+    <button data-mitab="model" aria-pressed="true">Model</button><button data-mitab="wallets">Portfele</button>
+    <button data-mitab="pairs">Pary portfeli</button><button data-mitab="data">Pobieranie świec</button>
+  </div>
+  <div id="mi_error" role="alert" class="neg"></div>
+  <div id="mi_model">
+    <div class="cards" id="mi_stats"></div>
+    <div class="mi-grid">
+      <section class="mi-section"><h3>Sprzedaż w ciągu 60 sekund</h3>
+        <small>Zakupy z okresu testowego, od najniższej do najwyższej oceny modelu. Słupki pokazują średnią prognozę i odsetek rzeczywistych sprzedaży.</small>
+        <div class="mi-bars" id="mi_bins"></div>
+        <small><i class="mi-legend" style="background:var(--accent)"></i>Prognoza <i class="mi-legend" style="background:var(--pos)"></i>Wynik</small>
+        <div id="mi_quality"></div>
+      </section>
+      <section class="mi-section"><h3>Symulator zakupu</h3>
+        <small>Jakie jest prawdopodobieństwo, że ten portfel zacznie sprzedawać w pierwszej minucie?</small>
+        <form id="mi_form">
+          <label class="mi-control" style="margin:12px 0">Portfel z historii<select id="mi_select" required></select></label>
+          <div class="mi-row">
+            <label class="mi-control">Kwota w SOL<input id="mi_cost" type="number" min="0.000001" step="any" max="100000" required value="1"></label>
+            <label class="mi-control">Godzina UTC<input id="mi_hour" type="number" min="0" max="23" required></label>
+            <label class="mi-control">Ilu weszło wcześniej<input id="mi_others" type="number" min="0" max="555" required value="0"></label>
+          </div>
+          <button type="submit" class="primary" style="margin-top:14px">Oblicz ryzyko sprzedaży</button>
+        </form>
+        <div class="mi-result" id="mi_result" aria-live="polite">Wybierz portfel i parametry zakupu.</div>
+        <small>Scenariusz wykorzystuje historię portfela do końca zbioru. Wynik nie określa szansy zysku. Symulacja nie składa zleceń.</small>
+      </section>
+    </div>
+    <section class="mi-section"><h3>Zakres i jakość danych</h3><div id="mi_scope"></div></section>
+  </div>
+  <div id="mi_wallets" hidden>
+    <section class="mi-section"><h3>Portfele i wyniki w SOL</h3>
+      <div class="mi-row"><input id="mi_search" type="search" aria-label="Adres portfela" placeholder="Szukaj adresu…" style="flex:1">
+        <select id="mi_min" aria-label="Minimalna liczba wejść"><option value="0">Wszystkie portfele</option><option value="1">Z wejściami</option><option value="30">Min. 30 wejść</option><option value="100">Min. 100 wejść</option></select>
+        <select id="mi_sort" aria-label="Sortowanie"><option value="entries">Najwięcej wejść</option><option value="fast_rate">Najczęściej sprzedają w 60 s</option><option value="gross_sol">Największy wynik brutto</option><option value="matched_sol">Najwięcej rozliczonych</option></select>
+        <span id="mi_count"></span></div>
+      <div class="mi-scroll" id="mi_table"></div>
+      <small>Wynik brutto i odsetek dodatnich dotyczą wyłącznie rozliczonych pozycji SOL. Brak danych oznaczono kreską. Kliknij adres, aby sprawdzić portfel.</small>
+    </section>
+    <section class="mi-section" id="mi_detail" hidden></section>
+  </div>
+  <section class="mi-section" id="mi_pairs" hidden><h3>Powtarzające się wejścia na te same tokeny</h3>
+    <small>Próg to minimum 10 wspólnych wejść do 60 s w co najmniej 3 dniach przed testem. Kierunek A → B wyznaczono na starszym okresie. Wspólny slot nie dowodzi wspólnego właściciela.</small>
+    <div class="mi-row" style="margin-top:12px"><input id="mi_pair_search" type="search" aria-label="Szukaj w parach" placeholder="Adres A lub B…">
+    <select id="mi_pair_sort" aria-label="Porządek par"><option value="comparable">Najwięcej porównań cen</option><option value="same_slot">Najczęściej w jednym slocie</option><option value="common_tokens">Najwięcej wspólnych tokenów</option></select></div>
+    <div class="mi-scroll" id="mi_pair_table"></div>
+    <small>Różnica ceny to mediana ceny B względem A przy tej samej walucie i opóźnieniu 1–60 s. Cena ze zmian sald może obejmować napiwki i koszty kont.</small>
+  </section>
+  <div id="mi_data" hidden><div id="mi_progress" aria-live="polite">Pobieram stan kolejki…</div>
+    <small>Odświeżanie co 30 s. Okno z danymi może mieć luki. Model sprzedaży korzysta ze swapów, świece zbieramy do kolejnej analizy.</small></div>
+</main>
 <main class="view" id="view-ai">
   <div class="board"><div class="span2"><section>
     <h2>AI pomocnik</h2>
@@ -1324,6 +1419,10 @@ function fillSetup(s) {
   $('s_jup').value = '';
   $('s_dexscreener').value = '';
   $('s_rugcheck').value = '';
+  $('s_gmgn').value = '';
+  $('s_gmgn_on').checked = c.gmgn_enabled !== false;
+  $('s_gmgn_public').checked = false;
+  $('s_gmgn_hint').textContent = (c.gmgn_custom ? 'Własny klucz zapisany' : 'Publiczne demo') + ' · nie wpisuj klucza portfela';
   $('s_x_bearer').value = '';
   $('s_x_required').checked = !!c.x_verify_required;
   $('s_x_hint').textContent = c.x_api_configured
@@ -1384,6 +1483,7 @@ function renderSummary() {
   }
   push('Jupiter API', $('s_jup').value ? 'ustawiony' : 'bez zmian');
   push('DexScreener API', $('s_dexscreener').value ? 'ustawiony' : 'bez zmian');
+  push('GMGN', !$('s_gmgn_on').checked ? 'wyłączony' : $('s_gmgn_public').checked ? 'demo' : $('s_gmgn').value ? 'własny klucz' : 'włączony');
   push('RugCheck API', $('s_rugcheck').value ? 'ustawiony' : 'bez zmian');
   push('Weryfikacja X', $('s_x_required').checked ? 'wł.' : 'wył.');
   push('Min. wiek tokena', $('s_min_age').value || '10 min');
@@ -1414,6 +1514,9 @@ async function saveSetup() {
     wallet: kind === 'file' ? $('s_path').value : $('s_b58').value,
     jupiter: $('s_jup').value,
     dexscreener_api_key: $('s_dexscreener').value,
+    gmgn_api_key: $('s_gmgn').value,
+    gmgn_public: $('s_gmgn_public').checked,
+    gmgn_enabled: $('s_gmgn_on').checked,
     rugcheck_api_key: $('s_rugcheck').value,
     x_verify_required: $('s_x_required').checked,
     x_bearer_token: $('s_x_bearer').value,
@@ -1444,6 +1547,8 @@ async function saveSetup() {
       $('s_jup').value = '';
       $('s_dexscreener').value = '';
       $('s_rugcheck').value = '';
+      $('s_gmgn').value = '';
+      $('s_gmgn_public').checked = false;
       $('s_x_bearer').value = '';
       $('s_confirm').value = '';
       refresh();
@@ -2076,6 +2181,7 @@ const ST_FIELDS = {
     help: 'Zaznacz źródła. Każdy kandydat i tak przechodzi wszystkie filtry (płynność, wiek, RugCheck, ryzyka). Zmiana po restarcie bota.',
     options: {
       wallets: ['Zakupy portfeli (PAPER)', 'Webhook Helius raw. Wyłącza moduł kopiowania. Odznacz pozostałe źródła, aby analizować tylko tokeny z portfeli.'],
+      gmgn: ['GMGN: trendy 1h', 'Kandydaci z GMGN, dane pul z DexScreenera.'],
       geckoterminal: ['GeckoTerminal: nowe pule', 'Obecne, domyślne źródło: najnowsze pule Solany.'],
       dexscreener_boosts: ['DexScreener: tokeny z boostami', 'Obecne, domyślne źródło: tokeny, za które ktoś zapłacił reklamę.'],
       pumpportal_migration: ['PumpPortal: migracje z pump.fun', 'Token właśnie przeszedł na PumpSwap, więc ma realną płynność. Darmowy strumień, bez klucza.'],
@@ -3013,6 +3119,123 @@ $('forward_live').onclick = () => {
 };
 setInterval(()=>{if (!document.hidden && ['view-shadow','view-shl'].some(id => $(id).classList.contains('active'))) forwardLoad();},10000);
 
+const microAI = (() => {
+  let data, selected, running = false, revision = 0;
+  const num = (x, digits=0) => x == null ? '—' : x.toLocaleString('pl-PL',{maximumFractionDigits:digits});
+  const pct = x => x == null ? '—' : num(x*100,1)+'%';
+  const date = t => new Date(t*1000).toLocaleDateString('pl-PL');
+  const short = s => s.slice(0,7)+'…'+s.slice(-5);
+  const wallet = w => '<button data-wallet="'+esc(w)+'" title="'+esc(w)+'">'+esc(short(w))+'</button>';
+  const card = (k,v,s) => '<div class="card"><div class="k">'+k+'</div><div class="v">'+v+'</div><div class="s">'+s+'</div></div>';
+  const table = (labels,rows) => '<table><thead><tr>'+labels.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
+    (rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('') || '<tr><td colspan="'+labels.length+'">Brak wyników</td></tr>')+'</tbody></table>';
+  function wallets(){
+    if(!data) return;
+    const q=$('mi_search').value.trim(), sort=$('mi_sort').value;
+    const rows=data.wallets.filter(w=>w.wallet.includes(q)&&w.entries>=Number($('mi_min').value))
+      .sort((a,b)=>(b[sort]??-Infinity)-(a[sort]??-Infinity));
+    $('mi_count').textContent=rows.length+' / '+data.wallets.length;
+    $('mi_table').innerHTML=table(['Portfel','Swapy','Wejścia','Sprzedaż ≤60 s','Rozliczone SOL','Dodatnie','Brutto SOL'],
+      rows.map(w=>[wallet(w.wallet),num(w.swaps),num(w.entries),pct(w.fast_rate),num(w.matched_sol),
+        w.matched_sol?pct(w.positive_sol/w.matched_sol):'—',num(w.gross_sol,3)]));
+  }
+  function pairs(){
+    if(!data) return;
+    const q=$('mi_pair_search').value.trim(),sort=$('mi_pair_sort').value;
+    const rows=data.pairs.filter(p=>p.a.includes(q)||p.b.includes(q)).sort((a,b)=>b[sort]-a[sort]);
+    $('mi_pair_table').innerHTML=table(['Portfel A','Portfel B','Tokeny','Ten sam slot','A → B przed testem','A → B w teście','Porównania','Opóźnienie','Cena B vs A','Obie rozliczone SOL','Na plusie A / B'],
+      rows.map(p=>[wallet(p.a),wallet(p.b),p.common_tokens,p.same_slot,p.early_a_first,p.later_a_first,p.comparable,
+        p.median_delay_s==null?'—':num(p.median_delay_s,1)+' s',p.comparable?num(p.median_gap_pct,1)+'%':'—',p.matched_sol,p.matched_sol?p.a_positive+' / '+p.b_positive:'—']));
+  }
+  function render(){
+    const r=data.report,m=r.model;
+    $('mi_period').textContent='Wejścia od '+date(data.start)+' do '+date(data.stop)+' · test od '+date(m.split);
+    $('mi_stats').innerHTML=card('Swapy',num(r.swaps),num(r.decoded)+' zdekodowanych transakcji')+
+      card('Portfele ze swapami',num(data.wallets.filter(w=>w.swaps).length),'z '+num(r.wallets)+' obserwowanych')+
+      card('Szybkie sprzedaże',pct(r.fast/r.entries),num(r.fast)+' z '+num(r.entries)+' wejść')+
+      card('AUC modelu',num(m.prediction.auc,3),'Historia portfela · '+num(m.rate.auc,3));
+    $('mi_bins').innerHTML=data.bins.map((b,i)=>'<div title="Prognoza '+pct(b.expected)+' · wynik '+pct(b.observed)+' · n='+b.n+'">'+pct(b.observed)+
+      '<div class="mi-bucket"><i style="height:'+100*b.expected+'%"></i><i style="height:'+100*b.observed+'%"></i></div>Q'+(i+1)+'</div>').join('');
+    $('mi_quality').innerHTML='<p>Trening <b>'+num(m.train)+'</b> · test <b>'+num(m.test)+'</b> · sprzedaż w teście <b>'+pct(m.frequency)+'</b></p>'+
+      '<small>Gradient boosting · Brier '+num(m.prediction.brier,3)+' wobec '+num(m.rate.brier,3)+' dla historii portfela. Niższy Brier to mniejszy błąd prognozy. Wyższe AUC oznacza lepsze rozróżnianie przypadków.</small>';
+    const s=r.statuses;
+    $('mi_scope').innerHTML='<p>'+num(s.matched)+' rozliczonych pozycji · '+num(s.unclosed)+' bez pełnego wyjścia · '+num(s.unknown_inventory)+' z nieznanym stanem początkowym · '+num(s.oversold)+' z nadwyżką sprzedaży · '+num(s.mixed_quote)+' z różnymi walutami · '+num(s.ambiguous_second)+' z nieznaną kolejnością.</p>'+
+      '<small>Model analizuje pierwszy zaobserwowany zakup portfela na tokenie. Częściowa sprzedaż też się liczy. Lista portfeli była dobierana po fakcie. Brakujące swapy i selekcja portfeli mogą zniekształcać wyniki.</small>';
+    const previous=$('mi_select').value;
+    $('mi_select').innerHTML=[...data.wallets].sort((a,b)=>b.entries-a.entries).map(w=>'<option value="'+esc(w.wallet)+'">'+esc(short(w.wallet))+' · '+num(w.entries)+' wejść</option>').join('');
+    if(previous) $('mi_select').value=previous;
+    wallets(); pairs();
+  }
+  async function progress(){
+    if(running) return;
+    running=true;
+    try {
+      const d=await adminCall('/api/micro-ai?part=progress'),s=d.states,total=Object.values(s).reduce((a,b)=>a+b,0),got=s.data||0;
+      const names={gmgn:'GMGN',dex:'DexScreener',gecko_pools:'Gecko · pule',candles:'Gecko · świece'};
+      $('mi_progress').innerHTML='<div class="cards">'+card('Okna z danymi',num(got),'z '+num(total))+card('Zapisane świece',num(d.bars),'Interwał 1 min')+
+        card('Oczekujące',num(s.pending||0),'Błędy końcowe · '+num(s.error||0))+card('Bez danych',num((s.empty||0)+(s.no_pool||0)),'Puste okna lub brak puli')+'</div>'+
+        '<section class="mi-section"><h3>Postęp kolejki · '+(total?num((total-(s.pending||0))*100/total,2)+'%':'—')+'</h3>'+
+        '<progress aria-label="Przetworzone okna" value="'+(total-(s.pending||0))+'" max="'+(total||1)+'"></progress><small>Ostatni zapis bazy · '+adminTime(d.updated)+'</small>'+
+        d.limits.map(l=>'<p class="warn">'+esc(l.source)+' · przerwa do '+adminTime(l.until)+'</p>').join('')+
+        '<div class="mi-scroll">'+table(['Źródło','HTTP','Zapytania'],d.requests.map(r=>[esc(names[r.source]||r.source),r.status||'Brak odpowiedzi',num(r.n)]))+'</div></section>';
+    } catch(e){$('mi_progress').textContent=e.message;} finally{running=false;}
+  }
+  function tab(name){
+    for(const b of $('mi_tabs').children){
+      const on=b.dataset.mitab===name;
+      b.setAttribute('aria-pressed',String(on));
+      $('mi_'+b.dataset.mitab).hidden=!on;
+    }
+    if(name==='data') progress();
+  }
+  async function details(id){
+    selected=id;
+    tab('wallets');
+    const el=$('mi_detail');
+    el.hidden=false;
+    el.textContent='Ładowanie wyników…';
+    el.scrollIntoView({block:'nearest'});
+    try{
+      const d=await adminCall('/api/micro-ai?part=details&wallet='+encodeURIComponent(id));
+      if(selected!==id) return;
+      const rows=d.rows.sort((a,b)=>b.ts-a.ts);
+      el.innerHTML='<div class="mi-row mi-title"><span class="mi-full">'+esc(id)+'</span><button data-sim="1">Otwórz w symulatorze</button></div>'+
+        '<h3>Zakupy w teście · '+num(rows.length)+'</h3><div class="mi-scroll">'+table(['Token','Zakup','Prognoza','Sprzedaż ≤60 s'],
+        rows.map(r=>['<a class="mi-link" target="_blank" rel="noopener noreferrer" href="https://solscan.io/token/'+encodeURIComponent(r.mint)+'">'+esc(short(r.mint))+'</a>',adminTime(r.ts),pct(r.prediction),r.fast?'Tak':'Nie']))+'</div>';
+      el.scrollIntoView({block:'start'});
+    }catch(e){if(selected===id) el.textContent=e.message;}
+  }
+  function reset(){revision++; $('mi_result').textContent='Oblicz wynik dla ustawionych parametrów.';}
+  $('mi_hour').value=new Date().getUTCHours();
+  $('mi_form').oninput=reset;
+  $('mi_form').onsubmit=async e=>{
+    e.preventDefault();
+    const ticket=++revision;
+    const q=new URLSearchParams({wallet:$('mi_select').value,cost:$('mi_cost').value,hour:$('mi_hour').value,others:$('mi_others').value});
+    try{
+      const r=await adminCall('/api/micro-ai?'+q);
+      if(ticket===revision) $('mi_result').innerHTML='<strong>'+pct(r.prediction)+'</strong>Szansa sprzedaży w 60 s · '+num(r.prior)+' historycznych wejść<br><small>'+(r.prior?'Wygładzona częstość w historii · '+pct(r.rate):'Brak historii wejść. Ocena opiera się na pozostałych cechach.')+'</small>';
+    }catch(err){if(ticket===revision) $('mi_result').textContent=err.message;}
+  };
+  $('view-micro').addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if(!b) return;
+    if(b.dataset.mitab) tab(b.dataset.mitab);
+    if(b.dataset.wallet) details(b.dataset.wallet);
+    if(b.dataset.sim){tab('model');$('mi_select').value=selected;reset();$('mi_form').scrollIntoView({block:'center'});}
+  });
+  for(const key of ['mi_search','mi_min','mi_sort']) $(key).oninput=wallets;
+  for(const key of ['mi_pair_search','mi_pair_sort']) $(key).oninput=pairs;
+  async function load(){
+    $('mi_error').textContent='';
+    if(!$('mi_data').hidden) progress();
+    try{data=await adminCall('/api/micro-ai');render();reset();}
+    catch(e){$('mi_error').textContent=e.message;$('mi_period').textContent='Raport niedostępny';}
+  }
+  $('mi_refresh').onclick=load;
+  setInterval(()=>{if(!document.hidden && $('view-micro').classList.contains('active') && !$('mi_data').hidden) progress();},30000);
+  return {load};
+})();
 function showView(name) {
   const target = $('view-' + name) ? name : 'ov';
   const navTarget = {pos: 'tx', shl: 'shadow'}[target] || target;
@@ -3025,6 +3248,7 @@ function showView(name) {
   });
   try { history.replaceState(null, '', '#' + target); } catch (e) {}
   window.scrollTo(0, 0);
+  if (target === 'micro') microAI.load();
   if (target === 'sc') loadScanner(true);
   if (target === 'shadow' || target === 'shl') forwardLoad();
   if (target === 'ss') ssLoad();

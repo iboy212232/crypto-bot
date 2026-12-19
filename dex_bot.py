@@ -54,6 +54,7 @@ import trade_retention
 import helius_webhook
 import wallet_discovery
 import token_intel
+import gmgn
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
     ExecutionResult, default_ledger_path, initialize_ledger, new_position_id)
@@ -183,7 +184,7 @@ MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka 
 MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
 if MAX_POSITION_USD <= 0:
     MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
-SCAN_SOURCES_ALL = ("wallets", "geckoterminal", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
+SCAN_SOURCES_ALL = ("wallets", "geckoterminal", "gmgn", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
 SCAN_SOURCES_DEFAULT = "geckoterminal,dexscreener_boosts"   # dotychczasowe zachowanie
 SCAN_SOURCES = [x for x in (s.strip() for s in os.getenv("SCAN_SOURCES", "geckoterminal,dexscreener_boosts").split(","))
                 if x in SCAN_SOURCES_ALL] or SCAN_SOURCES_DEFAULT.split(",")
@@ -700,6 +701,10 @@ class LiveSource:
                 p["_via"] = via
         return pairs
 
+    def _gmgn_pools(self):
+        mints = gmgn.trending()
+        return [p for p in self._ds_tokens(mints, via="gmgn") if p.get("mint") in mints] if mints else []
+
     def _ds_boosts(self):
         boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
         addrs = [b["tokenAddress"] for b in [b for b in boosts if b.get("chainId") == "solana"][:20]
@@ -717,6 +722,7 @@ class LiveSource:
     def new_pools(self):
         """Zwraca świeże pule z włączonych źródeł (SCAN_SOURCES), bez duplikatów po mint."""
         fetchers = {"geckoterminal": self._gt_new_pools,       # kolejność = pierwszeństwo przy duplikatach
+                    "gmgn": self._gmgn_pools,
                     "dexscreener_boosts": self._ds_boosts,
                     "pumpportal_migration": lambda: self._pump_pools("pumpportal_migration"),
                     "pumpportal_new_token": lambda: self._pump_pools("pumpportal_new_token")}

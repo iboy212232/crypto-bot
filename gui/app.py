@@ -45,6 +45,8 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import envfile
+from gui import micro_ai
+import gmgn
 envfile.load()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
@@ -235,7 +237,7 @@ def _resolve_pool_from_mint(mint):
 
 
 def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100, timeframe="minute", aggregate=1):
-    """Read-only GeckoTerminal candles for a pool.
+    """Read-only GMGN token candles with GeckoTerminal pool fallback.
 
     Supports minute/hour/day timeframes and a ``before`` timestamp (unix
     seconds) for historical ranges.  Returns
@@ -267,13 +269,30 @@ def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100,
     if pool and not _valid_base58(pool):
         return {"candles": [], "stale": False, "error": "invalid pool"}
 
+    if before is None:
+        before = before_timestamp
+    if mint and timeframe == "minute" and aggregate == 1 and gmgn.available():
+        key = ("gmgn", mint, limit, before)
+        now = time.time()
+        with _OHLCV_LOCK:
+            saved = _OHLCV_CACHE.get(key)
+            if saved and now - saved["ts"] < OHLCV_CACHE_TTL:
+                return {"candles": saved["candles"], "source": "gmgn", "stale": False, "error": None}
+        try:
+            stop = int(before) if before is not None else int(now) + 1
+            candles = gmgn.candles(mint, stop - limit * 60, stop, key=config_get("GMGN_API_KEY", ""))
+        except (gmgn.Unavailable, ValueError, TypeError):
+            candles = []
+        if candles:
+            with _OHLCV_LOCK:
+                _cache_put_bounded(_OHLCV_CACHE, key, {"ts": now, "candles": candles}, OHLCV_CACHE_MAX)
+            return {"candles": candles, "source": "gmgn", "stale": False, "error": None}
+
     if not pool:
         pool, err = _resolve_pool_from_mint(mint)
         if not pool:
             return {"candles": [], "stale": False, "error": err or "pool not found"}
 
-    if before is None:
-        before = before_timestamp
     cache_key = (pool, timeframe, aggregate, limit, before)
     now = time.time()
     with _OHLCV_LOCK:
@@ -865,6 +884,8 @@ def snapshot(include_copy=True):
         jupiter=bool(config_get("JUPITER_API_KEY", "")),
         dexscreener=bool(config_get("DEXSCREENER_API_KEY", "")),
         rugcheck=bool(config_get("RUGCHECK_API_KEY", "")),
+        gmgn_custom=bool(config_get("GMGN_API_KEY", "")),
+        gmgn_enabled=gmgn.available(),
         min_age=config_get("MIN_AGE_MIN", "10"),
         min_liq=config_get("MIN_LIQ", "15000"),
         scan_sec=config_get("SCAN_SEC", "150"),
@@ -2198,6 +2219,16 @@ def save_setup(data):
     if rc_key:
         values["RUGCHECK_API_KEY"] = rc_key
 
+    gmgn_key = data.get("gmgn_api_key") or ""
+    if not isinstance(gmgn_key, str) or (gmgn_key and not gmgn.valid_key(gmgn_key)):
+        return False, "Nieprawidłowy klucz API GMGN.", {}
+    if data.get("gmgn_public") is True and gmgn_key:
+        return False, "Wybierz demo lub własny klucz GMGN.", {}
+    if gmgn_key or data.get("gmgn_public") is True:
+        values["GMGN_API_KEY"] = gmgn_key
+    if isinstance(data.get("gmgn_enabled"), bool):
+        values["GMGN_ENABLED"] = "true" if data["gmgn_enabled"] else "false"
+
     # --- Doradca AI ---
     ai_mode = str(data.get("ai_mode") or "off").strip().lower()
     if ai_mode not in ("off", "shadow", "veto", "helper"):
@@ -2413,6 +2444,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "brak pliku biblioteki wykresu"}, 404)
             else:
                 self._send(body, "text/javascript; charset=utf-8", cache="private, max-age=86400")
+        elif route == "/api/micro-ai":
+            self._json(micro_ai.payload(parse_qs(urlparse(self.path).query)))
         elif route == "/api/ohlcv":
             qs = parse_qs(urlparse(self.path).query)
             mint = (qs.get("mint") or [""])[0]
