@@ -2618,6 +2618,18 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/admin/settings":
             if self._admin_ok():
                 self._json({"ok": True, "settings": admin_settings_view()})
+        elif route in ("/api/admin/memory", "/api/admin/memory/export"):
+            if self._admin_ok():
+                import memory as mem
+                try:
+                    if route.endswith("/export"):
+                        self._json({"ok": True, "data": mem.export_data()})
+                    else:
+                        d = mem.export_data()
+                        self._json({"ok": True, "enabled": mem.enabled(),
+                                    "lessons": len(d["lessons"]), "events": len(d["events"])})
+                except Exception as e:
+                    self._json({"ok": False, "msg": str(e)[:300]}, 503)
         elif route == "/api/admin/backups":
             if self._admin_ok():
                 from settings_admin import maintenance
@@ -2730,6 +2742,26 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.loads(self._read_small() or b"{}")
                 out = settings_admin.reset_config(apply=bool(payload.get("apply")),
                                                   confirm=str(payload.get("confirm") or ""))
+            except Exception as e:
+                self._json({"ok": False, "msg": str(e)[:300]}, 400)
+                return
+            self._json({"ok": True, **out})
+            return
+        if self.path in ("/api/admin/memory/toggle", "/api/admin/memory/import", "/api/admin/memory/clear"):
+            if not self._admin_ok():
+                return
+            try:
+                import memory as mem
+                payload = json.loads(self._read_small(16 * 1024 * 1024) or b"{}")
+                action = self.path.rsplit("/", 1)[1]
+                if action == "toggle":
+                    out = {"enabled": mem.set_enabled(bool(payload.get("enabled")))}
+                elif action == "import":
+                    out = mem.import_data(payload.get("data"), replace=bool(payload.get("replace")))
+                else:
+                    if payload.get("confirm") != "WYCZYSC PAMIEC":
+                        raise PermissionError("wpisz potwierdzenie: WYCZYSC PAMIEC")
+                    out = mem.clear()
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return

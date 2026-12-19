@@ -413,6 +413,8 @@ def _store_cooldown(now, arm, liq, age_min, pc_m5, minutes=30):
 
 
 def check(arm, liq, age_min, pc_m5):
+    if not enabled():
+        return True, ""
     try:
         con = _connect()
     except Exception as e:
@@ -441,6 +443,8 @@ def check(arm, liq, age_min, pc_m5):
 
 
 def pattern(arm, liq, age_min, pc_m5):
+    if not enabled():
+        return False
     try:
         con = _connect()
     except Exception as e:
@@ -466,6 +470,8 @@ def pattern(arm, liq, age_min, pc_m5):
 
 def pattern_keys():
     """Active PATTERN bucket keys in one query (for ranking many pools at once)."""
+    if not enabled():
+        return set()
     try:
         con = _connect()
     except Exception:
@@ -510,6 +516,123 @@ def trim():
             con.close()
         except Exception:
             pass
+
+
+_EN_CACHE = (0.0, True)
+_LESSON_COLS = ("lesson_key", "arm", "n", "wins", "pnl_sum", "created", "updated", "kind", "ttl",
+                "ema_win", "ema_pnl", "shock", "instance_id")
+_EVENT_COLS = ("event_id", "ts", "arm", "bucket_key", "pnl_pct", "reason", "hold_min", "name", "mint",
+               "instance_id")
+
+
+def enabled():
+    """Czy pamięć blokuje wejścia. Wyłączona nadal zapisuje wyniki (uczy się), tylko nie blokuje.
+    MEMORY_ENABLED=false w env albo przełącznik w panelu (adaptive_state, odświeżany co 5 s)."""
+    global _EN_CACHE
+    if os.getenv("MEMORY_ENABLED", "true").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    stamp, val = _EN_CACHE
+    if _now() - stamp < 5:
+        return val
+    try:
+        con = _connect()
+        try:
+            row = con.execute("SELECT value FROM adaptive_state WHERE key='memory_disabled'").fetchone()
+        finally:
+            con.close()
+        val = not (row and str(row[0]) == "1")
+    except Exception:
+        val = True      # shortcut: brak bazy = pamięć jak dotąd (check() i tak jej wtedy nie zablokuje)
+    _EN_CACHE = (_now(), val)
+    return val
+
+
+def set_enabled(on):
+    global _EN_CACHE
+    con = _connect()
+    try:
+        con.execute(
+            """INSERT INTO adaptive_state (key, value, updated_at) VALUES ('memory_disabled', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+            ("0" if on else "1", _now()))
+        con.commit()
+    finally:
+        con.close()
+    _EN_CACHE = (0.0, True)
+    return enabled()
+
+
+def export_data():
+    con = _connect()
+    try:
+        lessons = [dict(zip(_LESSON_COLS, (r[c] for c in _LESSON_COLS)))
+                   for r in con.execute("SELECT * FROM memory_lessons")]
+        events = [dict(zip(_EVENT_COLS, (r[c] for c in _EVENT_COLS)))
+                  for r in con.execute("SELECT * FROM memory_events ORDER BY ts")]
+    finally:
+        con.close()
+    return {"format": "cryptobot-memory", "version": 1, "exported": _now(),
+            "lessons": lessons, "events": events}
+
+
+def import_data(data, replace=False):
+    """Wczytaj eksport. replace=True czyści pamięć przed importem; inaczej scala (lekcje nadpisują ten sam klucz)."""
+    if not isinstance(data, dict) or data.get("format") != "cryptobot-memory":
+        raise ValueError("to nie jest eksport pamięci CryptoBot")
+    lessons, events = data.get("lessons"), data.get("events")
+    if not isinstance(lessons, list) or not isinstance(events, list):
+        raise ValueError("brak list lessons/events")
+    lrows = []
+    for l in lessons:
+        if not isinstance(l, dict) or not l.get("lesson_key") or not l.get("arm"):
+            raise ValueError("lekcja bez lesson_key/arm")
+        lrows.append([l.get(c) for c in _LESSON_COLS])
+    erows = []
+    for e in events:
+        if (not isinstance(e, dict) or not e.get("event_id") or not e.get("arm")
+                or not e.get("bucket_key") or e.get("pnl_pct") is None or e.get("ts") is None):
+            raise ValueError("zdarzenie bez wymaganych pól")
+        erows.append([e.get(c) for c in _EVENT_COLS])
+    con = _connect()
+    try:
+        if replace:
+            con.execute("DELETE FROM memory_lessons")
+            con.execute("DELETE FROM memory_events")
+        for r in lrows:
+            r[2:7] = [r[2] or 0, r[3] or 0, r[4] or 0.0, r[5] or 0.0, r[6] or 0.0]   # n, wins, pnl_sum, created, updated
+            r[8] = r[8] or 0
+            r[11] = int(bool(r[11]))
+            con.execute(
+                f"""INSERT INTO memory_lessons ({",".join(_LESSON_COLS)}) VALUES ({",".join("?" * len(_LESSON_COLS))})
+                    ON CONFLICT(lesson_key) DO UPDATE SET {",".join(f"{c}=excluded.{c}" for c in _LESSON_COLS[1:])}""", r)
+        for r in erows:
+            con.execute(
+                f"""INSERT INTO memory_events ({",".join(_EVENT_COLS)}) VALUES ({",".join("?" * len(_EVENT_COLS))})
+                    ON CONFLICT(event_id) DO NOTHING""", r)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return {"lessons": len(lrows), "events": len(erows), "replaced": bool(replace)}
+
+
+def clear():
+    """Usuń lekcje i zdarzenia pamięci (bez zdarzeń rebuild() odtworzyłby lekcje)."""
+    con = _connect()
+    try:
+        n = [con.execute("SELECT COUNT(*) FROM memory_lessons").fetchone()[0],
+             con.execute("SELECT COUNT(*) FROM memory_events").fetchone()[0]]
+        con.execute("DELETE FROM memory_lessons")
+        con.execute("DELETE FROM memory_events")
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return {"lessons": n[0], "events": n[1]}
 
 
 def summary(limit=8):

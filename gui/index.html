@@ -514,6 +514,15 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <h3>Kopie zapasowe</h3>
     <div class="actions"><button id="a_backup">Utwórz kopię</button></div>
     <pre id="a_backups" class="hint"></pre>
+    <h3>Pamięć (blokady wejść)</h3>
+    <div id="a_mem" class="hint"></div>
+    <div class="actions">
+      <button id="a_mem_toggle">Włącz / wyłącz</button>
+      <button id="a_mem_export">Eksport</button>
+      <button id="a_mem_import">Import</button>
+      <button id="a_mem_clear" class="danger">Wyczyść</button>
+      <input id="a_mem_file" type="file" accept="application/json,.json" hidden>
+    </div>
     <h3>Reset</h3>
     <div class="field">
       <select id="a_scope">
@@ -2168,7 +2177,44 @@ async function adminCall(route, body) {
 }
 const adminTime = (t) => t ? new Date(t * 1000).toLocaleString() : '';
 function adminMsg(t, bad) { const m = $('a_msg'); m.textContent = t; m.style.color = bad ? 'var(--bad, #e66)' : ''; }
+let memEnabled = true;
+async function memLoad() {
+  const m = await adminCall('/api/admin/memory');
+  memEnabled = m.enabled;
+  $('a_mem').textContent = `Pamięć ${m.enabled ? 'WŁĄCZONA (blokuje wejścia)' : 'WYŁĄCZONA (tylko zapisuje wyniki)'}: ${m.lessons} lekcji, ${m.events} zdarzeń.`;
+}
+$('a_mem_toggle').onclick = async () => {
+  try { await adminCall('/api/admin/memory/toggle', {enabled: !memEnabled}); await memLoad(); adminMsg('Zmieniono, bot zauważy w ciągu ok. 5 s'); }
+  catch (e) { adminMsg(e.message, true); }
+};
+$('a_mem_export').onclick = async () => {
+  try {
+    const j = await adminCall('/api/admin/memory/export');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(j.data)], {type: 'application/json'}));
+    a.download = 'cryptobot-memory-' + new Date().toISOString().slice(0, 10) + '.json';
+    a.click(); URL.revokeObjectURL(a.href);
+  } catch (e) { adminMsg(e.message, true); }
+};
+$('a_mem_import').onclick = () => $('a_mem_file').click();
+$('a_mem_file').onchange = async (ev) => {
+  const f = ev.target.files[0]; ev.target.value = '';
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const replace = confirm('OK = zastąp całą pamięć importem; Anuluj = scal z obecną.');
+    const j = await adminCall('/api/admin/memory/import', {data, replace});
+    await memLoad(); adminMsg(`Zaimportowano ${j.lessons} lekcji i ${j.events} zdarzeń`);
+  } catch (e) { adminMsg(e.message, true); }
+};
+$('a_mem_clear').onclick = async () => {
+  const c = prompt('Usunąć całą pamięć? Zrób najpierw eksport. Wpisz: WYCZYSC PAMIEC');
+  if (!c) return;
+  try { const j = await adminCall('/api/admin/memory/clear', {confirm: c}); await memLoad(); adminMsg(`Usunięto ${j.lessons} lekcji i ${j.events} zdarzeń`); }
+  catch (e) { adminMsg(e.message, true); }
+};
 async function adminLoad() {
+  memLoad().catch(e => adminMsg(e.message, true));
   try {
     const bk = await adminCall('/api/admin/backups');
     $('a_backups').textContent = (bk.backups || []).slice(0, 5).map(b => `${adminTime(b.created)} ${b.name}`).join('\n') || 'brak kopii';

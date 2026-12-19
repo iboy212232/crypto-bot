@@ -1603,7 +1603,7 @@ class Engine:
             if (w.get("safe") and w["safe"][0] and cheap_ok(p)
                     and (memory is None or memory.db_available())):
                 events.append(self._scan_event_from_pool(p, "shortlisted", "PASS", None))
-                self._entries(pool, p)
+                events[-1]["reason"] = self._entries(pool, p)
             elif w.get("safe") and w["safe"][0] and cheap_ok(p):
                 log.warning("shared DB unavailable; new paper entries paused")
         try:
@@ -1877,6 +1877,7 @@ class Engine:
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         allowed_arms = self._adaptive_allowed_arms() - PAPER_DISABLED_ARMS
+        nosig = []
         for arm, c in ARMS.items():
             if arm not in allowed_arms:
                 continue
@@ -1890,6 +1891,7 @@ class Engine:
                         or not self._matches_pattern(p, self._pattern_keys(), (arm,))):
                     continue
             if not entry_signal(c, p):
+                nosig.append(arm)
                 continue
             live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
             if (PAPER_SINGLE_PER_MINT and not live_decision and
@@ -2075,6 +2077,11 @@ class Engine:
                      f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})"
                      + (f" | PATTERN: dodatkowy slot {open_n + 1}/{MAX_OPEN_PER_ARM + PATTERN_EXTRA_SLOTS}"
                         if open_n >= MAX_OPEN_PER_ARM else ""))
+        if nosig and not any(k.startswith(pool + "|") for k in self.pos):
+            # Powód, dla którego token wisi na shortliście bez wejścia (widoczny w dzienniku skanera).
+            return (f"NO_SIGNAL: m5={p.get('pc_m5', 0):+.1f}% h1={p.get('pc_h1', 0):+.1f}% "
+                    f"buy/sell={p.get('buys', 0)}/{p.get('sells', 0)} buyers={p.get('buyers')}, "
+                    f"{len(nosig)} ramion bez sygnału")
 
     def _jupiter_adapter(self):
         """Jedna wspólna instancja JupiterQuoteAdapter (copy + shadow): limit keyless jest na
