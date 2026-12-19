@@ -209,3 +209,42 @@ def test_http_date_and_distinct_provider_gates(monkeypatch):
     assert db.execute("SELECT ready FROM limits WHERE provider='gecko'").fetchone() == (
         1900,
     )
+
+
+def test_api_selection(monkeypatch, tmp_path):
+    from gui import candle_control
+    from ml import gecko_history as g
+
+    path = tmp_path / "source"
+    monkeypatch.setattr(candle_control, "SOURCE", path)
+    assert g.read_source(path) == "auto"
+    assert not candle_control.execute("other")["ok"]
+    calls = []
+
+    class Fake:
+        def dex(self, mint):
+            calls.append("dex")
+            return []
+
+        def get(self, url):
+            calls.append("gecko")
+            return []
+
+    monkeypatch.setattr(g.gmgn, "available", lambda: True)
+    monkeypatch.setattr(g.gmgn, "candles", lambda *a: calls.append("gmgn") or [])
+    for mode, expected in [
+        ("auto", ["gmgn", "dex", "gecko"]),
+        ("gmgn", ["gmgn"]),
+        ("gecko", ["gecko"]),
+        ("hybrid", ["dex", "gecko"]),
+    ]:
+        calls.clear()
+        assert candle_control.execute(mode)["ok"]
+        client = Fake()
+        client.mode = g.read_source(path)
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE trades(mint,ts,wallet)")
+        prepare(db, db)
+        g.collect_window(db, client, "mint", 0, 60)
+        assert calls == expected
+        db.close()

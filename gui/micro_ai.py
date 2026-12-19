@@ -73,7 +73,7 @@ CONTROL = Path("/app/data/micro/control.sock")
 
 
 def control(action):
-    if action not in ("status", "start", "stop"):
+    if action not in ("status", "start", "stop", "auto", "gmgn", "hybrid", "gecko"):
         return {"ok": False, "msg": "Nieznana akcja"}
     try:
         with socket.socket(socket.AF_UNIX) as client:

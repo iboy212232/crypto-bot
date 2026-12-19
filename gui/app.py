@@ -2658,7 +2658,7 @@ class Handler(BaseHTTPRequestHandler):
                 action = json.loads(self._read_small()).get("action")
             except (ValueError, AttributeError):
                 action = None
-            if action not in ("start", "stop"):
+            if action not in ("start", "stop", "auto", "gmgn", "hybrid", "gecko"):
                 self._json({"ok": False, "msg": "Nieznana akcja"}, 400)
                 return
             self._json(micro_ai.control(action))

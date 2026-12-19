@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import math
+from pathlib import Path
 import sqlite3
 import time
 import urllib.error
@@ -69,9 +70,20 @@ def retry_seconds(value):
         return 0
 
 
+def read_source(path=Path("/data/candle-source")):
+    try:
+        mode = path.read_text().strip()
+    except FileNotFoundError:
+        return "auto"
+    if mode not in ("auto", "gmgn", "hybrid", "gecko"):
+        raise ValueError("Invalid candle source")
+    return mode
+
+
 class Client:
     def __init__(self, db):
         self.db = db
+        self.mode = "auto"
 
     def request(self, kind, url):
         dex = kind == "dex"
@@ -149,7 +161,10 @@ def pool_candidates(db, client, mint, start, stop):
     gecko = db.execute("SELECT addresses FROM pools WHERE mint=?", (mint,)).fetchone()
     dex = db.execute("SELECT addresses FROM dex_pools WHERE mint=?", (mint,)).fetchone()
     seen = set()
-    for provider in ("gecko", "dex") if gecko and not dex else ("dex", "gecko"):
+    providers = ("gecko", "dex") if gecko and not dex else ("dex", "gecko")
+    if getattr(client, "mode", "auto") == "gecko":
+        providers = ("gecko",)
+    for provider in providers:
         if provider == "dex":
             pools = json.loads(dex[0]) if dex else client.dex(mint)
             if not dex:
@@ -226,7 +241,8 @@ def collect(db, client, mint, start, stop):
 def collect_window(db, client, mint, start, stop):
     """Use token candles first. Keep pool-specific Gecko observations separate."""
     if (
-        gmgn.available()
+        getattr(client, "mode", "auto") in ("auto", "gmgn")
+        and gmgn.available()
         and not db.execute(
             "SELECT 1 FROM misses WHERE mint=? AND start=? AND pool='gmgn'",
             (mint, start),
@@ -265,6 +281,12 @@ def collect_window(db, client, mint, start, stop):
             print("gmgn", status, "bars", len(rows or []), flush=True)
             if rows:
                 return "data", "gmgn", len(rows)
+    if getattr(client, "mode", "auto") == "gmgn":
+        if db.execute("SELECT 1 FROM misses WHERE mint=? AND start=? AND pool='gmgn'",
+                      (mint, start)).fetchone():
+            return "empty", "gmgn", 0
+        # Keep the job pending on rate limits or transient errors.
+        return "pending", None, 0
     return collect(db, client, mint, start, stop)
 
 
@@ -297,7 +319,11 @@ def main():
                 time.sleep(3600)
         mint, start, stop, attempts = job
         try:
+            client.mode = read_source()
             state, pool, n = collect_window(db, client, mint, start, stop)
+            if state == "pending":
+                time.sleep(5)
+                continue
         except (OSError, ValueError, KeyError, TypeError) as error:
             code = getattr(error, "code", None)
             print("error", code, type(error).__name__, mint, flush=True)

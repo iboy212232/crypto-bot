@@ -68,3 +68,10 @@ with zipfile.ZipFile("ml/data/gmgn_worker.pyz", "w") as archive:
     archive.write("ml/gecko_history.py", "__main__.py")
 PYTHON
 ```
+
+WebUI → Mikro AI → Pobieranie świec zapisuje wybór w /data/candle-source
+przez usługę cryptobot-candles. Domyślnie auto (GMGN, potem Dex + Gecko).
+Tryb gmgn czeka na limit GMGN bez przełączenia, hybrid szuka pul przez
+DexScreener i GeckoTerminal, gecko korzysta tylko z GeckoTerminal.
+Zmiana od następnego okna, bez ponownego pobierania zakończonych zadań.
+W archiwum pobieracza /job.py plik __main__.py odpowiada ml/gecko_history.py.

@@ -8,7 +8,16 @@ from pathlib import Path
 from gui.micro_ai import progress
 
 
+SOURCE = Path("/mnt/storage/cryptobot-gecko/data/candle-source")
+MODES = ("auto", "gmgn", "hybrid", "gecko")
+
+
 def execute(action):
+    if action in MODES:
+        tmp = SOURCE.with_suffix(".tmp")
+        tmp.write_text(action)
+        tmp.replace(SOURCE)
+        return {"ok": True, "source": action}
     if action not in ("start", "stop", "status"):
         return {"ok": False, "msg": "Nieznana akcja"}
     if action != "status":
@@ -20,6 +29,7 @@ def execute(action):
     if action == "status":
         result = progress()
         result["collector"] = state
+        result["source"] = SOURCE.read_text().strip() if SOURCE.exists() else "auto"
         return result
     if (action == "start" and state != "running") or (action == "stop" and state != "exited"):
         return {"ok": False, "msg": "Nie potwierdzono zmiany stanu pobieracza"}
