@@ -562,6 +562,14 @@ def set_enabled(on):
     return enabled()
 
 
+def _wait_for_writer(con):
+    # Bot pisze do tej samej bazy; domyślne 5 s czekania na blokadę bywa za mało dla DELETE/importu.
+    try:
+        con.execute("PRAGMA busy_timeout=60000")
+    except Exception:
+        pass    # Postgres: bez tego pragma
+
+
 def export_data():
     con = _connect()
     try:
@@ -594,6 +602,7 @@ def import_data(data, replace=False):
             raise ValueError("zdarzenie bez wymaganych pól")
         erows.append([e.get(c) for c in _EVENT_COLS])
     con = _connect()
+    _wait_for_writer(con)
     try:
         if replace:
             con.execute("DELETE FROM memory_lessons")
@@ -621,6 +630,7 @@ def import_data(data, replace=False):
 def clear():
     """Usuń lekcje i zdarzenia pamięci (bez zdarzeń rebuild() odtworzyłby lekcje)."""
     con = _connect()
+    _wait_for_writer(con)
     try:
         n = [con.execute("SELECT COUNT(*) FROM memory_lessons").fetchone()[0],
              con.execute("SELECT COUNT(*) FROM memory_events").fetchone()[0]]
