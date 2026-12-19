@@ -473,10 +473,10 @@ SHADOW_ENABLED = os.getenv("SHADOW_ENABLED", "true").strip().lower() in ("1", "t
 
 # ---------- Ramiona strategii ----------
 ARMS = {
-    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.10, trail=0.05, sl=0.10, max_min=15),
-    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.12, trail=0.06, sl=0.12, max_min=15),
-    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.08, trail=0.04, sl=0.10, max_min=15),
-    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.10, trail=0.05, sl=0.10, max_min=15),
+    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.50, trail=0.05, sl=0.10, max_min=15),
+    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.50, trail=0.06, sl=0.12, max_min=15),
+    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.50, trail=0.04, sl=0.10, max_min=15),
+    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.50, trail=0.05, sl=0.10, max_min=15),
 }
 
 if PHONE:
@@ -2438,12 +2438,13 @@ class Engine:
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60
         arm = pos.get("phone_rules") or ARMS[pos["arm"]]
-        target = pos["ref"] * (1 + pos.get("paper_tp", arm["tp"]))
+        # SL i TP od faktycznej ceny wejścia (z poślizgiem), jak LIVE od sol_in.
+        target = pos["entry"] * (1 + pos.get("paper_tp", arm["tp"]))
         reason = None
         # limit czasu na końcu: spadek poniżej stopu ma być policzony jako stop, nie "czas"
         if p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
             reason = "liq-collapse"
-        elif price <= pos["ref"] * (1 - arm["sl"]):
+        elif price <= pos["entry"] * (1 - arm["sl"]):
             reason = "stop"
         elif (pos["peak"] >= target
               and price <= pos["peak"] * (1 - arm["trail"])):
@@ -2491,7 +2492,7 @@ class Engine:
             slip = min(raw_slip, 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
-            sl_price = (pos.get("ref") or 0) * (1 - ARMS[pos["arm"]]["sl"])
+            sl_price = (pos.get("entry") or 0) * (1 - ARMS[pos["arm"]]["sl"])
             if exit_p < sl_price:
                 log.info(f"[GAP] {pos['name']} ({reason}): SL {sl_price:.6g}, cena {price:.6g}, "
                          f"wyjście {exit_p:.6g}, {(exit_p / sl_price - 1) * 100:+.1f}% względem SL")

@@ -634,13 +634,13 @@ def _arm_params(arm):
     return _ARM_PARAMS.get(arm) or {}
 
 
-def exit_levels(arm, ref, peak=None, *, take_profit=None):
+def exit_levels(arm, entry, peak=None, *, take_profit=None):
     """Ceny wyjścia papierowej pozycji, liczone jak w dex_bot.Engine._manage.
 
-    TP i SL są względem ``ref`` (cena bez poślizgu); trailing stop działa dopiero,
+    TP i SL są względem ceny wejścia (z poślizgiem); trailing stop działa dopiero,
     gdy szczyt przekroczył TP, i wynosi ``peak * (1 - trail)``. None = brak danych.
     """
-    params, ref = _arm_params(arm), num(ref)
+    params, ref = _arm_params(arm), num(entry)
     if not params or ref <= 0:
         return None
     try:
@@ -789,7 +789,7 @@ def snapshot(include_copy=True):
             entry_ts=num(p.get("t0")) or None,
             # LIVE liczy wyjścia w SOL (live_tick), więc linie TP/SL tylko dla papieru.
             levels=None if p.get("real") else exit_levels(
-                p.get("arm") or key.rsplit("|", 1)[-1], p.get("ref") or entry, p.get("peak"),
+                p.get("arm") or key.rsplit("|", 1)[-1], entry, p.get("peak"),
                 take_profit=p.get("paper_tp")),
             candles=trail_candles(p.get("trail")),
         ))
@@ -1788,7 +1788,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
     }
 
     params = r.get("params") or {}
-    ref = _num(params.get("ref")) or entry_price
+    ref = entry_price
     levels = exit_levels(arm, ref, take_profit=params.get("tp")) if ref else None
     return {
         "available": True,

@@ -128,9 +128,9 @@ class ExitRuleTests(unittest.TestCase):
     def test_trailing_exit_fires_before_target(self):
         engine = dex_bot.Engine(persist=False)
         with patch.object(engine, "now", return_value=1.0):
-            self._open(engine, peak=1.20)
+            self._open(engine, peak=1.60)
             engine._close_position = MagicMock()
-            engine._manage("pool-1|momentum_fast", pool(price=1.10, liq=50_000.0))
+            engine._manage("pool-1|momentum_fast", pool(price=1.50, liq=50_000.0))
         self.assertEqual(engine._close_position.call_args.args[3], "trailing")
 
     def test_target_fires_when_price_jumps_through_tp(self):
@@ -138,7 +138,7 @@ class ExitRuleTests(unittest.TestCase):
         with patch.object(engine, "now", return_value=1.0):
             self._open(engine)
             engine._close_position = MagicMock()
-            engine._manage("pool-1|momentum_fast", pool(price=1.10, liq=50_000.0))
+            engine._manage("pool-1|momentum_fast", pool(price=1.50, liq=50_000.0))
         self.assertEqual(engine._close_position.call_args.args[3], "target")
 
     def test_missing_price_keeps_position_open(self):
