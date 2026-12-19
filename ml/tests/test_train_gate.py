@@ -1,6 +1,8 @@
 """Bramka treningu: model przechodzi tylko przy realnej przewadze nad medianą."""
 
+import tempfile
 import unittest
+from importlib.util import find_spec
 from unittest.mock import patch
 
 try:
@@ -13,6 +15,9 @@ from ml.ml_base import train as T
 from ml.ml_base.schema import CATEGORICAL_COLUMNS, FEATURE_COLUMNS
 
 ML_DEPS = np is not None
+requires_estimator = unittest.skipUnless(
+    find_spec("sklearn") and find_spec("joblib"), "wymaga scikit-learn i joblib (ml/requirements-ml.txt)"
+)
 
 
 def frame(n_mints=80, per_mint=4, signal=True, seed=0):
@@ -33,11 +38,25 @@ def frame(n_mints=80, per_mint=4, signal=True, seed=0):
 @unittest.skipUnless(ML_DEPS, "wymaga numpy i pandas (requirements-ml.txt)")
 class TrainGateTests(unittest.TestCase):
     def run_train(self, data):
-        import tempfile
+        directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(directory.cleanup)
         with patch.object(T, "load_frame", return_value=data), \
              patch.object(T, "MIN_ROWS", 50), patch.object(T, "MIN_MINTS", 20):
-            return T.train(db_path="unused", output_dir=tempfile.mkdtemp())
+            return T.train(db_path="unused", output_dir=directory.name)
 
+    @requires_estimator
+    def test_many_strategies_and_unseen_category_at_prediction(self):
+        data = frame(n_mints=20)
+        data["strategy"] = [f"arm-{i % 24}" for i in range(len(data))]
+        columns = ["liquidity_usd"]
+        model = T._fit_candidate(data, columns)
+        sample = data.loc[:1, columns + CATEGORICAL_COLUMNS].copy()
+        sample.loc[1, "strategy"] = "new-arm"
+        predictions = model.predict(sample)
+        self.assertEqual(predictions.shape, (2,))
+        self.assertTrue(np.isfinite(predictions).all())
+
+    @requires_estimator
     def test_real_signal_is_accepted_with_cv_evidence(self):
         report = self.run_train(frame(signal=True))
         self.assertLess(report["mae"], report["baseline_mae"])
@@ -45,10 +64,12 @@ class TrainGateTests(unittest.TestCase):
         self.assertGreater(report["cv_folds_won"] * 2, report["cv_folds"])
         self.assertFalse(report["auto_deploy"])
 
+    @requires_estimator
     def test_pure_noise_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "did not beat baseline|no stable edge"):
             self.run_train(frame(signal=False, seed=3))
 
+    @requires_estimator
     def test_empty_and_holdout_only_features_are_dropped_and_reported(self):
         data = frame()
         data.loc[data.ts >= 6400, "kol_count"] = 1.0

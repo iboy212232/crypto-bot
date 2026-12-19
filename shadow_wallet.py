@@ -32,6 +32,15 @@ def connection(path, write=False):
                          uri=not write, timeout=3)
     db.row_factory = sqlite3.Row
     try:
+        try:
+            db.execute("SELECT json_extract('{}', '$.costs.total')")
+        except sqlite3.OperationalError:
+            def extract(raw, key):
+                obj = json.loads(raw)
+                for component in key.split(".")[1:]:
+                    obj = obj.get(component) if isinstance(obj, dict) else None
+                return obj
+            db.create_function("json_extract", 2, extract)
         with db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
@@ -39,12 +48,12 @@ def connection(path, write=False):
         db.close()
 
 
-def initialize(path, arms):
+def initialize(path, arms, *, mode="shadow"):
     with connection(path, True) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS control(
             id INTEGER PRIMARY KEY, config TEXT, revision INTEGER, heartbeat REAL, seconds REAL,
             changed REAL)""")
-        db.execute("INSERT OR IGNORE INTO control VALUES(1,?,0,0,0,0)", (json.dumps(DEFAULTS),))
+        db.execute("INSERT OR IGNORE INTO control VALUES(1,?,0,0,0,0)", (json.dumps(dict(DEFAULTS, mode=mode)),))
         db.execute("""CREATE TABLE IF NOT EXISTS accounts(
             arm TEXT PRIMARY KEY, cash INTEGER, high INTEGER, day TEXT, daily INTEGER,
             position TEXT, note TEXT, skipped INTEGER)""")

@@ -101,7 +101,7 @@ def _fit_candidate(train_frame, feature_columns):
         ("categorical", Pipeline([
             ("imputer", SimpleImputer(strategy="most_frequent")),
             ("onehot", OneHotEncoder(handle_unknown="ignore"))]), CATEGORICAL_COLUMNS),
-    ])
+    ], sparse_threshold=0.0)  # HistGradientBoosting wymaga gęstej macierzy również przy wielu strategiach.
     model = Pipeline([("features", prep), ("model", HistGradientBoostingRegressor(
         loss="absolute_error", max_iter=200, learning_rate=0.05, min_samples_leaf=20,
         random_state=42))])
