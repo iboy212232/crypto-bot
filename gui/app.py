@@ -2654,6 +2654,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
         if self.path == "/api/micro-ai/collector":
+            if not GUI_AUTH_TOKEN:
+                self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
+                return
             try:
                 action = json.loads(self._read_small()).get("action")
             except (ValueError, AttributeError):

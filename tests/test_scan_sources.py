@@ -19,9 +19,10 @@ def _run(sources, ds_pairs=()):
 
 
 def test_default_sources_keep_old_behaviour():
-    assert dex_bot.SCAN_SOURCES == ["geckoterminal", "dexscreener_boosts"]
-    out = _run(dex_bot.SCAN_SOURCES, [_pair("BM", 5)])
-    assert [p["mint"] for p in out] == ["GM", "BM"]
+    assert dex_bot.SCAN_SOURCES == ["geckoterminal", "gmgn", "dexscreener_boosts"]
+    with patch.object(dex_bot.LiveSource, "_gmgn_pools", lambda s: [{"pool": "X", "mint": "XM", "_source": "dexscreener"}]):
+        out = _run(dex_bot.SCAN_SOURCES, [_pair("BM", 5)])
+    assert [p["mint"] for p in out] == ["GM", "XM", "BM"]
 
 
 def test_pumpportal_source_only_when_selected_and_tagged():
