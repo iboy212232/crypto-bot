@@ -723,7 +723,7 @@ class LiveSource:
         return pairs
 
     def _gmgn_pools(self):
-        mints = gmgn.trending()
+        mints = gmgn.trending(paper=LIVE_MODE == "quote")
         return [p for p in self._ds_tokens(mints, via="gmgn") if p.get("mint") in mints] if mints else []
 
     def _ds_boosts(self):
@@ -2328,6 +2328,10 @@ class Engine:
             if pool.get("_holders") is None:
                 pool["_holders"] = self._holders_for(pool.get("mint") or pos.get("mint"))
             features = features_from_pool(pos["arm"], pool)
+            if LIVE_MODE == "quote" and "gmgn" in SCAN_SOURCES:
+                for key, value in gmgn.paper_features(pos["mint"]).items():
+                    if features.get(key) is None:
+                        features[key] = value
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )

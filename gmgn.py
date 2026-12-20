@@ -126,15 +126,58 @@ def candles(mint, start, stop, key=None):
     return [result[t] for t in sorted(result)]
 
 
-def trending():
+_rank_snapshot = (0.0, {})
+
+
+def _measurement(value, count=False):
+    if isinstance(value, bool):
+        return None
     try:
-        data = _request("market/rank", interval="1h")
+        n = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(n) or n < 0:
+        return None
+    if count:
+        return int(n) if n.is_integer() and n <= 2**53 else None
+    return n if n <= 1 else None
+
+
+def paper_features(mint):
+    """Use only the last successful scan. Never fetch after the decision."""
+    stamp, rows = _rank_snapshot
+    if not available() or not 0 <= time.monotonic() - stamp < 120:
+        return {}
+    return rows.get(mint, {}).copy()
+
+
+def trending(*, paper=False):
+    global _rank_snapshot
+    try:
+        data = _request("market/rank", interval="1h", **({"limit": 100} if paper else {}))
     except Unavailable:
         return []
     rank = data.get("data", data)
     rows = rank.get("rank") if isinstance(rank, dict) else None
     if not isinstance(rows, list):
         return []
+    if paper:
+        snapshot = {}
+        for row in rows:
+            if not isinstance(row, dict) or row.get("chain") != "sol":
+                continue
+            mint = row.get("address")
+            if not isinstance(mint, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint):
+                continue
+            snapshot.setdefault(mint, {
+                "smart_money_count": _measurement(row.get("smart_degen_count"), True),
+                "kol_count": _measurement(row.get("renowned_count"), True),
+                "rug_ratio": _measurement(row.get("rug_ratio")),
+                "bundler_rate": _measurement(row.get("bundler_rate")),
+            })
+        _rank_snapshot = (time.monotonic(), snapshot)
+        # Keep the original API default of ten rows for discovery.
+        rows = rows[:10]
     return list(
         dict.fromkeys(
             r["address"]
