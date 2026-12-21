@@ -1,6 +1,6 @@
 # Portfele w Laboratorium strategii
 
-Moduł działa w procesie PAPER w trybie `quote`. Nie wystawia zleceń ani nie włącza copy tradingu. Nie pobiera dodatkowych raportów posiadaczy. Korzysta z odpowiedzi RugCheck, które już pobiera bot.
+Moduł działa w procesie PAPER w trybie `quote`. Nie wystawia zleceń ani nie włącza copy tradingu. Oprócz raportów pobieranych przez bota Lab prowadzi [ograniczone próbkowanie udziałów](ML_TURNIEJ.md#portfele).
 
 ## Czas i źródła
 

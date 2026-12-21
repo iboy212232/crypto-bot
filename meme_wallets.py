@@ -21,9 +21,11 @@ def ownership(report):
     if not isinstance(holders, list):
         return {}
     pools = {m.get('pubkey') for m in report.get('markets') or [] if isinstance(m,dict)}
+    vaults = {m.get(k) for m in report.get('markets') or [] if isinstance(m,dict)
+              for k in ('liquidityA','liquidityB') if isinstance(m.get(k),str)}
     owners = defaultdict(float)
     for h in holders:
-        if not isinstance(h, dict):
+        if not isinstance(h, dict) or h.get("address") in vaults:
             continue
         owner, pct = h.get('owner'), numeric(h.get('pct'))
         if isinstance(owner,str) and owner and owner not in pools and pct and 0<pct<=100:
@@ -64,6 +66,26 @@ class WalletIndex:
         self.launches = defaultdict(list)
         self.flows = defaultdict(list)
         self.latest_flow = 0
+        self.samples = defaultdict(list)
+
+    def refresh_lab(self, root):
+        from contextlib import closing
+        import sqlite3
+        path = root/'lab-wallets.sqlite3'
+        if not path.exists():
+            return
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ownership'").fetchone():
+                return
+            for i,m,t,raw in db.execute('SELECT rowid,* FROM ownership WHERE rowid>? ORDER BY rowid',
+                                        (self.cursor['ownership'],)):
+                self.samples[m].append((t,json.loads(raw)))
+                self.cursor['ownership']=i
+            for i,m,w,t,s,v in db.execute('SELECT rowid,mint,wallet,observed,saved,amount FROM deltas WHERE rowid>? ORDER BY rowid',
+                                          (self.cursor['deltas'],)):
+                self.flows[m].append((s,t,w,'buy' if v>0 else 'sell',abs(v)))
+                self.latest_flow=max(self.latest_flow,s)
+                self.cursor['deltas']=i
 
     def refresh(self, db):
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -96,6 +118,11 @@ class WalletIndex:
             self.flows[mint].append((ts,observed,addr,action,numeric(amount)))
 
     def attach(self, mint, ts, x):
+        for seen,values in reversed(self.samples.get(mint,())):
+            if seen < ts:
+                if ts-seen<=WINDOW:
+                    x.update(values)
+                break
         known,addr = self.creator.get(mint,(None,None))
         if known is not None and known < ts:
             launches = self.launches.get(addr,())
@@ -125,7 +152,7 @@ def coverage(rows):
     def count(*keys):
         return sum(any(k in x for k in keys) for x in xs)
     return dict(n=len(xs), creator=count('w_dev_known','w_dev_pct'), repeat=count('w_dev_prior'),
-                developer_flow=count('w_dev_in','w_dev_out','w_dev_delta_pp'),
+                developer_flow=sum(any(x.get(k,0) for k in ('w_dev_in','w_dev_out','w_dev_delta_pp')) for x in xs),
                 tracked=count('w_tracked_in','w_tracked_out'),
-                large=count('w_large_in','w_large_out','w_large_up_pp','w_large_down_pp'),
+                large=sum(any(x.get(k,0) for k in ('w_large_in','w_large_out','w_large_up_pp','w_large_down_pp')) for x in xs),
                 holdings=count('w_top_pct'), any=sum(any(k.startswith('w_') for k in x) for x in xs))

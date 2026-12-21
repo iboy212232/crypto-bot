@@ -237,6 +237,7 @@ def run(log,root,path):
         while True:
             try:
                 wallets.refresh(db)
+                wallets.refresh_lab(root)
                 if time.time()>=refresh:
                     now=time.time()
                     data=dataset(db,store,root,now)

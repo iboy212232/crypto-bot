@@ -1,6 +1,8 @@
 """Passive PAPER lab. No order execution, no writes to the trading stores."""
 import json
 import paper_reaction
+import lab_tournament
+import lab_wallet_feed
 import math
 import re
 import sqlite3
@@ -260,6 +262,9 @@ def run(log):
         if not db.execute('SELECT 1 FROM epoch').fetchone():
             db.execute('INSERT INTO epoch VALUES(?)',(time.time(),))
     db.execute('CREATE TABLE IF NOT EXISTS meme_ticks(id TEXT,ts REAL,price REAL,liq REAL,PRIMARY KEY(id,ts))')
+    for worker in (lab_wallet_feed,lab_tournament):
+        threading.Thread(target=worker.run,args=(log,ROOT,DB/'ml_events.sqlite3'),
+                         name=worker.__name__,daemon=True).start()
     threading.Thread(target=meme_worker,args=(log,),name='memecoin-ml',daemon=True).start()
     since=db.execute('SELECT min(start) FROM epoch').fetchone()[0]
     retry=0
@@ -288,18 +293,13 @@ def run(log):
             payload=dict(start=start,since=since,updated=time.time(),n=len(closed),pending=len(rows)-len(closed),
                 variants=variants(closed),groups=buckets(closed),best=ranked[:5],worst=ranked[::-1][:5],
                 study=study(rows,ticks,time.time(),since), observed=observed,backoff=retry>time.time())
-            try:
-                payload['rejection_ml'] = json.loads((ROOT/'rejection-ml.json').read_text())
-            except (OSError, ValueError):
-                pass
-            try:
-                payload['meme_ml'] = json.loads((ROOT/'meme-ml.json').read_text())
-            except (OSError,ValueError):
-                pass
-            try:
-                payload['reactions'] = json.loads((ROOT/'paper-reactions.json').read_text())
-            except (OSError,ValueError):
-                pass
+            for key,filename in (('rejection_ml','rejection-ml'),('meme_ml','meme-ml'),
+                                 ('reactions','paper-reactions'),('tournament','tournament'),
+                                 ('wallet_feed','lab-wallets')):
+                try:
+                    payload[key] = json.loads((ROOT/(filename+'.json')).read_text())
+                except (OSError,ValueError):
+                    pass
             tmp=REPORT.with_suffix('.tmp')
             tmp.write_text(json.dumps(payload,allow_nan=False))
             tmp.replace(REPORT)

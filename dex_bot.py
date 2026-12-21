@@ -3511,7 +3511,13 @@ class Engine:
             log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
             return []
         if "wallets" in SCAN_SOURCES:
-            return self.discovery.receive(tx, watched) if LIVE_MODE == "quote" else []
+            if LIVE_MODE == "quote":
+                try:
+                    strategy_lab.lab_wallet_feed.receive(tx, watched)
+                except Exception as exc:
+                    log.warning("PAPER wallet feed: %s", type(exc).__name__)
+                return self.discovery.receive(tx, watched)
+            return []
         self._copy_trader.auto_copy = COPY_AUTO_COPY
         self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
         sig, out = helius_webhook.signature(tx), []

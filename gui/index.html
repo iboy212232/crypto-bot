@@ -1112,10 +1112,75 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 #view-lab .labchart text{fill:var(--dim);font:13px var(--mono)}
 #view-lab .labcols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 @media(max-width:950px){#view-lab .labcols{grid-template-columns:1fr;gap:0}#view-lab section{padding:12px}}
+
+#view-lab .labtabs{display:flex;flex-wrap:wrap;gap:6px}
+#view-lab #labnav{margin:14px 0;padding-bottom:12px;border-bottom:1px solid var(--line)}
+#view-lab .labtabs button{border:1px solid transparent;color:var(--dim);background:transparent;cursor:pointer;border-radius:8px;font-size:13px;font-weight:600}
+#view-lab .labtabs button:hover{color:var(--txt);border-color:var(--line)}
+#view-lab .labtabs button[aria-pressed=true]{color:var(--active-txt);background:var(--active);border-color:var(--accent)}
+#view-lab #cupscope button{min-height:32px;font-size:12px}
+#view-lab details{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+#view-lab summary{cursor:pointer;color:var(--active-txt);font-weight:600}
+#view-lab #cuprank{margin:16px 0}
+#view-lab .labpane .ls th:first-child,#view-lab .labpane .ls td:first-child{position:sticky;left:0;background:var(--panel);z-index:1}
+#view-lab .cupkey{font-weight:650;display:inline-flex;gap:8px;align-items:center}
+#view-lab .cupkey i{width:9px;height:9px;border-radius:50%}
+#view-lab .cupkeys{display:flex;gap:14px;flex-wrap:wrap;margin:8px 0}
+#view-lab #cupplot svg{max-height:270px}
+#view-lab #cupstats .labstat,#view-lab #walletstatus .labstat{background:var(--bg);padding:12px 15px}
+@media(max-width:680px){
+ #view-lab #labnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ #view-lab #labnav button{font-size:11px;padding:5px 2px}
+ #view-lab .labgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ #view-lab .labstat strong{font-size:17px}
+ #view-lab td,#view-lab th{font-size:11px;padding:9px 7px}
+}
 </style>
 <div class="barlab"><div><b style="color:var(--pos)">PAPER</b> · Laboratorium strategii<br><small role="status" id="labstatus">Pobieranie danych…</small></div>
 <button id="labrefresh">Odśwież</button></div>
-<div id="labstats" class="labgrid"></div>
+<nav class="labtabs" id="labnav" aria-label="Raporty Lab"><button data-pane="cup" aria-controls="pane-cup" aria-pressed="true">Turniej</button><button data-pane="net" aria-controls="pane-net" aria-pressed="false">Wynik PAPER</button><button data-pane="meme" aria-controls="pane-meme" aria-pressed="false">Memecoiny</button><button data-pane="wallet" aria-controls="pane-wallet" aria-pressed="false">Portfele</button><button data-pane="reject" aria-controls="pane-reject" aria-pressed="false">Odrzucone</button><button data-pane="filters" aria-controls="pane-filters" aria-pressed="false">Filtry i wyjścia</button></nav>
+<div id="pane-cup" class="labpane"><section>
+<div class="barlab"><h3>Turniej pięciu modeli</h3>
+<div id="cupscope" class="labtabs" role="group" aria-label="Okres turnieju">
+<button data-scope="live" aria-pressed="true">Od wdrożenia</button><button data-scope="back" aria-pressed="false">Historia</button></div></div>
+<p id="cupnote" role="status">Czekamy na pierwszy trening…</p>
+<div id="cupstats" class="labgrid"></div>
+<div id="cuprank"></div>
+<div id="cupplot"></div>
+<details><summary>Jak liczymy wynik i co robią modele?</summary>
+<p>Każdy startuje ze 100 USD. Stawka wynosi 10 USD, limit to trzy pozycje jednocześnie. Na każdą stronę przypada 0,5% opłaty i 1% poślizgu powiększone o wpływ kwoty na płynność. Przy załamaniu płynności odejmujemy połowę wartości wyjścia. Obsunięcie mierzymy po zamknięciach. Pominięte zyski to suma dodatnich wyników bazowych na pominiętych okazjach.</p>
+<p><b>A · Bot</b> używa czasów wejścia i wyjścia PAPER ze wspólną stawką i kosztami. <b>B · Defender</b> wymaga przynajmniej 10% szansy na zysk. <b>C · Sniper</b> wymaga przynajmniej 25% szansy na wzrost o 50% przed stopem w 5 minut.</p>
+<p><b>D · Exit</b> może wyjść wcześniej. Cel to 20% lub 45%, stop 6% lub 10%, a od wzrostu o 15% działa stop kroczący. Wyjście następuje na kolejnym odczycie lub przy wyjściu bota. <b>E · Hybrid</b> łączy B, C i D, wymaga dodatniej prognozy netto, ryzyka straty ≥30% poniżej 25% i braku nietypowej aktywności.</p>
+<p>Historia obejmuje okres od początku ostatnich 20% zamkniętych wejść z próbkami cen. Trening kończy się przed tym okresem. Okno historii przesuwa się co 5 minut. W teście od wdrożenia spóźnione prognozy i braki danych wykluczamy jednakowo dla całej piątki. Wyniki wirtualne nie uwzględniają niezrealizowanych strat ani gwarancji sprzedaży.</p>
+</details></section>
+<section><h3>Ostatnie prognozy od wdrożenia</h3><div id="cuprecent"></div>
+<details><summary>Jak czytać prognozy?</summary><p>Potencjalny zysk i strata to średnie prognozy zależne od wyniku, ograniczone w treningu do 100%. Rynek pokazuje odsetek zyskownych zamknięć PAPER z poprzedniej godziny. Flaga aktywności wymaga co najmniej 5 zakupów na kupującego oraz wysokiego obrotu względem płynności lub przewagi zakupów. To poszlaka, nie dowód manipulacji.</p></details></section></div>
+<div id="pane-net" class="labpane" hidden><section><h3>ML · wynik transakcji PAPER</h3>
+<div id="paperpaired" role="status">Oczekiwanie na prognozy…</div>
+<p>Obie wersje szacują szansę dodatniego wyniku netto. Wariant testowy uwzględnia wielkość pozycji względem płynności, presję zakupową i dostępne dane o portfelach. Większą wagę mają nowsze transakcje, mniejszą powtarzające się tokeny. Ryzyko oznacza szansę straty co najmniej 30%. Niższy wynik Briera oznacza mniejszy błąd prawdopodobieństwa. Te prognozy nie sterują botem.</p></section>
+</div>
+<div id="pane-meme" class="labpane" hidden><section><h3>ML · memecoiny</h3>
+<p id="memostate" role="status">Przygotowywanie historii cen…</p>
+<label>Okno obserwacji <select id="memokind"><option value="fast">15–70 sekund</option><option value="path">Ścieżka do 5 min</option><option value="late">22–35 minut</option></select></label>
+<div id="memoinfo"></div>
+<h4>Prognozy zapisane przed wynikiem</h4><div id="memofwd"></div>
+<h4>Test historyczny · ostatnie 20% tokenów</h4><div id="memoback"></div>
+<p>Osobny model dla każdego okna. Próg sygnału wynosi 25%. Jeden przykład na token w danym oknie. Brak danych wyklucza ocenę. Wyniki dotyczą obserwowanych cen i mogą pomijać krótkie skoki.</p>
+</section>
+</div>
+<div id="pane-wallet" class="labpane" hidden><section><div class="barlab"><h3>Twórcy i duże portfele</h3><select id="walletkind" aria-label="Okno dla portfeli"><option value="fast">15–70 sekund</option><option value="path">Ścieżka do 5 min</option><option value="late">22–35 minut</option></select></div><div id="walletstatus"></div><h4>Dane przy wejściu do modelu</h4><div id="memowallets"></div>
+<p>Liczymy wcześniejsze premiery twórcy i zmiany udziałów tych samych właścicieli. Duży udział oznacza co najmniej 1% w poprzednim raporcie. Osobno wykrywamy zmiany salda o szacowanej wartości od 1000 USD w ostatnich 5 minutach. Zmiana salda nie potwierdza transakcji. Brak danych nie oznacza braku ruchu.</p>
+</section></div>
+<div id="pane-reject" class="labpane" hidden><section><h3>ML · odrzucone tokeny</h3>
+<p id="rmlstate" role="status">Trwa zbieranie danych.</p>
+<label>Wzrost ceny <select id="rmllevel"><option>+50%</option><option>+100%</option><option>+200%</option></select></label>
+<h4>Prognozy zapisane po uruchomieniu</h4><div id="rmlforward"></div>
+<h4>Test historyczny · ostatnie 20% próby</h4><div id="rmlback"></div>
+<p>Każdy przedział ma własny model. Liczy się pierwszy dostępny pomiar tokena w przedziale od chwili odrzucenia, bez górnej granicy włącznie. Sygnał oznacza szacunek co najmniej 25%. Baza pokazuje odsetek wzrostów wśród wszystkich ocenionych. Brak ceny wyklucza ocenę. Wynik może zależeć od dostępności danych.</p>
+<p>Symulacja dla 10 USD uwzględnia po 0,5% opłaty na stronę i szacowany poślizg zależny od płynności. Pomija brak płynności i wejścia z poślizgiem ponad 4%. Sprzedaż nie jest potwierdzona. Model nie składa zleceń.</p></section>
+<section><h3>Odrzucone przez bota</h3><div id="labreject"></div><p>Zmiana ceny brutto w chwili obserwacji. Brak ceny nie oznacza straty. To oddzielna próba, bez zleceń i bez zmiany zabezpieczeń.</p></section>
+</div>
+<div id="pane-filters" class="labpane" hidden><div id="labstats" class="labgrid"></div>
 <section><div class="barlab"><h3>Wynik skumulowany · USD</h3><select id="labvariant" aria-label="Wariant do porównania"></select></div>
 <div id="labplot"></div><div id="labmiss"></div></section>
 <section><h3>Porównanie wejść</h3><div id="labrows"></div>
@@ -1125,28 +1190,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 <section><h3>Wzrost po wejściu · 15 minut</h3><div id="labhigh"></div></section>
 <section><h3>Elastyczne wyjście · 15 minut</h3><div id="labexit"></div></section>
 <section><h3>Wyniki według warunków wejścia</h3><div id="labbuckets"></div></section>
-<section><h3>ML · wynik transakcji PAPER</h3>
-<div id="paperpaired" role="status">Oczekiwanie na prognozy…</div>
-<p>Obie wersje szacują szansę dodatniego wyniku netto. Wariant testowy uwzględnia wielkość pozycji względem płynności, presję zakupową i dostępne dane o portfelach. Większą wagę mają nowsze transakcje, mniejszą powtarzające się tokeny. Ryzyko oznacza szansę straty co najmniej 30%. Niższy wynik Briera oznacza mniejszy błąd prawdopodobieństwa. Te prognozy nie sterują botem.</p></section>
-<section><h3>ML · memecoiny</h3>
-<p id="memostate" role="status">Przygotowywanie historii cen…</p>
-<label>Okno obserwacji <select id="memokind"><option value="fast">15–70 sekund</option><option value="path">Ścieżka do 5 min</option><option value="late">22–35 minut</option></select></label>
-<div id="memoinfo"></div>
-<h4>Twórcy i duże portfele</h4>
-<div id="memowallets"></div>
-<p>Liczymy wcześniejsze premiery twórcy i zmiany udziałów tych samych właścicieli. Duży udział oznacza co najmniej 1% w poprzednim raporcie. Osobno wykrywamy zmiany salda o szacowanej wartości od 1000 USD w ostatnich 5 minutach. Zmiana salda nie potwierdza transakcji. Brak danych nie oznacza braku ruchu.</p>
-<h4>Prognozy zapisane przed wynikiem</h4><div id="memofwd"></div>
-<h4>Test historyczny · ostatnie 20% tokenów</h4><div id="memoback"></div>
-<p>Osobny model dla każdego okna. Próg sygnału wynosi 25%. Jeden przykład na token w danym oknie. Brak danych wyklucza ocenę. Wyniki dotyczą obserwowanych cen i mogą pomijać krótkie skoki.</p>
-</section>
-<section><h3>ML · odrzucone tokeny</h3>
-<p id="rmlstate" role="status">Trwa zbieranie danych.</p>
-<label>Wzrost ceny <select id="rmllevel"><option>+50%</option><option>+100%</option><option>+200%</option></select></label>
-<h4>Prognozy zapisane po uruchomieniu</h4><div id="rmlforward"></div>
-<h4>Test historyczny · ostatnie 20% próby</h4><div id="rmlback"></div>
-<p>Każdy przedział ma własny model. Liczy się pierwszy dostępny pomiar tokena w przedziale od chwili odrzucenia, bez górnej granicy włącznie. Sygnał oznacza szacunek co najmniej 25%. Baza pokazuje odsetek wzrostów wśród wszystkich ocenionych. Brak ceny wyklucza ocenę. Wynik może zależeć od dostępności danych.</p>
-<p>Symulacja dla 10 USD uwzględnia po 0,5% opłaty na stronę i szacowany poślizg zależny od płynności. Pomija brak płynności i wejścia z poślizgiem ponad 4%. Sprzedaż nie jest potwierdzona. Model nie składa zleceń.</p></section>
-<section><h3>Odrzucone przez bota</h3><div id="labreject"></div><p>Zmiana ceny brutto w chwili obserwacji. Brak ceny nie oznacza straty. To oddzielna próba, bez zleceń i bez zmiany zabezpieczeń.</p></section>
+</div>
 </main>
 
 <main class="view" id="view-micro">
@@ -3426,6 +3470,69 @@ const strategyLab = (() => {
     $('labmiss').innerHTML='<b>Pominięte zyski</b> '+fmt(v.lost,' USD')+' · '+v.missed+' wejść　 <b>Uniknięte straty</b> '+fmt(v.saved,' USD')+(v.top.length?'<p>Największe pominięte zyski</p>'+ranking(v.top):'');
     $('labrows').innerHTML=table(['Wariant','Dane','Wejścia','Wygrane','Śr. netto','Netto USD','Δ USD','Pominięte zyski USD','Uniknięte straty USD'],data.variants.map((x,j)=>['<button data-lab="'+j+'" aria-pressed="'+(j===i)+'">'+esc(x.name)+'</button>',x.available,x.n,x.wins,signed(x.avg,'%'),signed(x.available?last(x):null),signed(x.available?x.delta:null),fmt(x.available?x.lost:null),fmt(x.available?x.saved:null)]),i);
   }
+  let scope='live';
+  const cupColors=['#91a6c7','#38d8ac','#f9b561','#b7a3ff','#61bafa'];
+  const cupKey=(name,i)=>'<span class="cupkey"><i style="background:'+cupColors[i]+'"></i>'+String.fromCharCode(65+i)+' · '+esc(name)+'</span>';
+  const labCards=items=>items.map(([k,v])=>'<div class="labstat"><small>'+k+'</small><strong>'+v+'</strong></div>').join('');
+  const percent=v=>v==null?'—':fmt(100*v,'%');
+  function cupChart(models,n){
+    const active=models.filter(m=>m.n);
+    if(!active.length)return '';
+    const values=active.flatMap(m=>m.curve);
+    const lo=values.reduce((a,b)=>Math.min(a,b),0),hi=values.reduce((a,b)=>Math.max(a,b),0);
+    const w=Math.max(300,$('cupplot').clientWidth||660),h=214;
+    const X=i=>61+(w-77)*i/(n+1),Y=y=>14+166*(hi-y)/(hi-lo||1);
+    let g='<svg class="labchart" role="img" aria-label="Skumulowany wynik netto w USD" viewBox="0 0 '+w+' '+h+'">';
+    for(let i=0;i<5;i++){
+      const v=hi-(hi-lo)*i/4,y=Y(v);
+      g+='<path d="M61 '+y+' H'+(w-16)+'" stroke="var(--line)"/><text x="54" text-anchor="end" y="'+(y+4)+'">'+v.toFixed(1)+'</text>';
+    }
+    models.forEach((m,j)=>{
+      if(m.n)g+='<polyline stroke="'+cupColors[j]+'" stroke-width="2" fill="none" points="'+m.curve.map((v,i)=>X(i)+','+Y(v)).join(' ')+'"><title>'+esc(m.name)+'</title></polyline>';
+    });
+    return '<h4>Wynik po zamknięciach · USD</h4><div class="cupkeys">'+models.map((m,i)=>m.n?cupKey(m.name,i):'').join('')+'</div>'+g+'<text x="61" y="205">Start</text><text x="'+(w-16)+'" text-anchor="end" y="205">'+n+' okazji</text></svg>';
+  }
+  function renderCup(){
+    const feed=data?.wallet_feed;
+    if(feed){
+      const state=({limit:'Limit zapytań',idle:'Brak nowych tokenów',ok:'Odczyt poprawny',missing:'Brak udziałów',unavailable:'Źródło niedostępne'})[feed.state]||'Brak danych';
+      $('walletstatus').innerHTML='<p>Ostatnia godzina · '+state+' · '+stamp(feed.updated)+(Date.now()/1000-feed.updated>90?' · raport opóźniony':'')+'</p><div class="labgrid">'+labCards([['Raporty udziałów',feed.samples],['Tokeny',feed.tokens],['Pomiary porównawcze',feed.paired],['Ze zmianą udziału',feed.moved],['Zmiany sald z webhooka',feed.flows]])+'</div><p>RugCheck · '+(feed.seen?stamp(feed.seen):'brak raportu')+'　Webhook · '+(feed.last?stamp(feed.last):'brak zmian sald w ostatniej godzinie')+'</p>';
+    }
+    const t=data?.tournament;
+    if(!t)return;
+    const x=t[scope];
+    $('cuprecent').innerHTML=table(['Czas','Strategia','Szansa zysku','Wzrost +50%','Zysk','Strata','Śr. netto','Rynek','Aktywność'],(t.recent||[]).map(r=>[stamp(r.ts),esc(r.arm),percent(r.win),percent(r.peak),signed(r.gain,'%'),signed(r.loss==null?null:-r.loss,'%'),signed(r.ev,'%'),percent(r.market),r.unusual?'Nietypowa':'—']));
+    if(!x){
+      $('cupnote').textContent='Za mało rozliczonych próbek cen do wspólnego porównania.';
+      for(const id of ['cupstats','cuprank','cupplot'])$(id).replaceChildren();
+      return;
+    }
+    const sorted=x.models.map((m,i)=>({...m,i})).sort((a,b)=>Number(!!b.n)-Number(!!a.n)||b.net-a.net);
+    const best=sorted.find(m=>m.n);
+    $('cupnote').textContent=(scope==='live'?'Start '+stamp(t.start)+' · '+t.saved+' prognoz':'Powtórka historyczna · oddzielna od nowych prognoz')+' · '+x.missing+' wykluczonych · '+x.pending+' otwartych'+(Date.now()/1000-t.updated>90?' · raport opóźniony':'');
+    $('cupstats').innerHTML=labCards([['Ocenione okazje',x.n],['Najwyższy wynik',best?esc(best.name):'—'],['Netto lidera',best?signed(best.net,' USD'):'—'],['Kapitał na start','100 USD']]);
+    $('cuprank').innerHTML=table(['Model','Netto USD','Saldo USD','Wejścia','Wygrane','Skuteczność','Obsunięcie USD','Pominięte zyski USD','Limit','Wcześniejsze wyjścia'],sorted.map(m=>[cupKey(m.name,m.i),m.n?signed(m.net):'—',fmt(100+m.net),m.n,m.wins,m.n?percent(m.wins/m.n):'—',fmt(m.dd),fmt(m.missed),m.blocked,m.early]))+
+      '<p>Modele bez wejść pozostają poza klasyfikacją. Limit oznacza liczbę wejść zablokowanych przez dostępny kapitał lub liczbę pozycji.</p><p>Modele osobne · '+(t.arms||[]).map(esc).join(', ')+'　Pozostałe strategie korzystają ze wspólnego modelu.</p>';
+    $('cupplot').innerHTML=cupChart(x.models,x.n);
+  }
+  $('labnav').onclick=e=>{
+    const button=e.target.closest('[data-pane]');
+    if(!button)return;
+    for(const b of $('labnav').querySelectorAll('button')){
+      b.setAttribute('aria-pressed',String(b===button));
+      $(b.getAttribute('aria-controls')).hidden=b!==button;
+    }
+    if(data){renderCup();plot()}
+  };
+  $('cupscope').onclick=e=>{
+    const button=e.target.closest('[data-scope]');
+    if(!button)return;
+    scope=button.dataset.scope;
+    for(const b of $('cupscope').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===button));
+    renderCup();
+  };
+  $('walletkind').addEventListener('change',memeReport);
+
   function memeReport(){
     const report=data?.meme_ml;
     if(!report)return;
@@ -3434,16 +3541,17 @@ const strategyLab = (() => {
     const desc=k==='path'?'Min. 10 pomiarów z płynnością, odstępy do 40 s. Stop przy spadku ceny o 30% lub płynności o połowę. Liczy się kolejność odczytów od 15. sekundy.':'Liczy się pierwszy odczyt w oknie względem ceny początkowej. Górna granica czasu jest wyłączona.';
     $('memoinfo').innerHTML='<p>'+b.n+' tokenów · PAPER '+b.paper+' · odrzucone '+(b.n-b.paper)+' · zapisane prognozy '+b.saved+'</p><p>Wiek poniżej 2 min · '+(a.launch||0)+'　2–10 min · '+(a.early||0)+'　10–30 min · '+(a.momentum||0)+'　od 30 min · '+(a.older||0)+'　brak · '+(a.unknown||0)+'</p><p>'+desc+'</p>';
     const rate=(t,n)=>n?fmt(100*t/n,'%'):'—';
-    const w=b.wallets;
+    const wb=report.groups[$('walletkind').value];
+    const w=wb.wallets;
     if(w){
       const last=report.last_wallet_flow;
       $('memowallets').innerHTML=table(['Tokeny','Znany twórca','Wcześniejsze premiery','Ruch twórcy','Śledzone salda','Duże zmiany','Udziały','Z dowolną cechą'],
         [[w.n,w.creator,w.repeat,w.developer_flow,w.tracked,w.large,w.holdings,w.any]])+
         '<p>Ostatni odczyt zmiany salda w bazie · '+(last?stamp(last):'brak')+
         (!last||Date.now()/1000-last>300?' · brak świeżych sygnałów salda':'')+'</p>'+
-        (b.baseline?table(['Test na tych samych tokenach','Trafione / sygnały bez cech','Precyzja bez cech','Trafione / sygnały z cechami','Precyzja z cechami'],
-          b.baseline.stats.map(([name,,,c,t],j)=>{
-            const [,,,nc,nt]=b.back.stats[j];
+        (wb.baseline?table(['Test na tych samych tokenach','Trafione / sygnały bez cech','Precyzja bez cech','Trafione / sygnały z cechami','Precyzja z cechami'],
+          wb.baseline.stats.map(([name,,,c,t],j)=>{
+            const [,,,nc,nt]=wb.back.stats[j];
             return [esc(name),t+' / '+c,rate(t,c),nt+' / '+nc,rate(nt,nc)];
           })):'');
     }
@@ -3476,6 +3584,7 @@ const strategyLab = (() => {
   $('rmllevel').addEventListener('change',rejectionReport);
   function render(d){
     data=d;
+    renderCup();
     const pair=d.reactions;
     if(pair){
       const metric=(title,x)=>[title,x.n,x.wins??'—',...(x.brier||[null,null]).map(v=>v==null?'—':Number(v).toFixed(4))];
