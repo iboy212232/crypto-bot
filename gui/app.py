@@ -2444,6 +2444,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "brak pliku biblioteki wykresu"}, 404)
             else:
                 self._send(body, "text/javascript; charset=utf-8", cache="private, max-age=86400")
+        elif route == "/api/strategy-lab":
+            try:
+                with open("/app/data/strategy-lab.json", encoding="utf-8") as lab_file:
+                    body = lab_file.read()
+                self._send(body, "application/json; charset=utf-8")
+            except FileNotFoundError:
+                self._json({"ok": False}, 503)
         elif route == "/api/micro-ai":
             self._json(micro_ai.payload(parse_qs(urlparse(self.path).query)))
         elif route == "/api/ohlcv":

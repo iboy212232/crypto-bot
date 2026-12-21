@@ -483,6 +483,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   <button class="nav" data-view="tx" aria-label="Transakcje" title="Transakcje"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg><span class="nav-label">Transakcje</span></button>
   <button class="nav" data-view="mem" aria-label="Pamięć" title="Pamięć"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 5.8 6.3.8-4.6 4.4 1.2 6.2L12 17.1 6.4 20.2l1.2-6.2L3 9.6l6.3-.8z"/></svg><span class="nav-label">Pamięć</span></button>
   <button class="nav" data-view="lc" aria-label="Kontrola LIVE" title="Kontrola LIVE"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg><span class="nav-label">Kontrola LIVE</span></button>
+  <button class="nav" data-view="lab" aria-label="Laboratorium strategii" title="Laboratorium strategii"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8M10 3v7L4 20h16l-6-10V3M8 14h8"/></svg><span class="nav-label">Laboratorium strategii</span></button>
   <button class="nav" data-view="micro" aria-label="Mikro AI" title="Mikro AI"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 6-12 6V6M6 6h12M6 18h12"/><circle cx="6" cy="6" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2"/></svg><span class="nav-label">Mikro AI</span></button>
   <button class="nav" data-view="ai" aria-label="AI pomocnik" title="AI pomocnik"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10h8"/></svg><span class="nav-label">AI pomocnik</span></button>
 </aside>
@@ -1089,6 +1090,62 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       </div>
   </div></section>
 </main>
+<main class="view" id="view-lab">
+<style>
+#view-lab{line-height:1.55;font-size:13px;min-width:0}
+#view-lab .barlab{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#view-lab section,#view-lab .labstat{padding:18px;border:1px solid var(--line);border-radius:14px;background:var(--panel);min-width:0}
+#view-lab section{margin-top:14px}
+#view-lab h3{margin:0 0 8px;font-size:16px}
+#view-lab .labgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin-top:14px}
+#view-lab .labstat strong{display:block;font:600 22px var(--mono);margin-top:5px}
+#view-lab small,#view-lab p{color:var(--dim);font-size:12px;margin:6px 0}
+#view-lab .ls{overflow:auto;max-height:420px}
+#view-lab table{font-variant-numeric:tabular-nums;width:100%;white-space:nowrap}
+#view-lab td,#view-lab th{text-align:right;padding:10px 12px}
+#view-lab td:first-child,#view-lab th:first-child{text-align:left}
+#view-lab tr.chosen{background:var(--active)}
+#view-lab button,#view-lab select{max-width:100%;min-height:40px;padding:7px 12px}
+#view-lab button:focus-visible,#view-lab select:focus-visible{outline:2px solid var(--accent)}
+#view-lab .up{color:var(--pos)}#view-lab .down{color:var(--neg)}
+#view-lab .labchart{width:100%;height:auto;display:block}
+#view-lab .labchart text{fill:var(--dim);font:13px var(--mono)}
+#view-lab .labcols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:950px){#view-lab .labcols{grid-template-columns:1fr;gap:0}#view-lab section{padding:12px}}
+</style>
+<div class="barlab"><div><b style="color:var(--pos)">PAPER</b> · Laboratorium strategii<br><small role="status" id="labstatus">Pobieranie danych…</small></div>
+<button id="labrefresh">Odśwież</button></div>
+<div id="labstats" class="labgrid"></div>
+<section><div class="barlab"><h3>Wynik skumulowany · USD</h3><select id="labvariant" aria-label="Wariant do porównania"></select></div>
+<div id="labplot"></div><div id="labmiss"></div></section>
+<section><h3>Porównanie wejść</h3><div id="labrows"></div>
+<p>Symulacja na zamkniętych wejściach PAPER od początku testu. Dane to liczba wejść z dostępnym sygnałem. Różnica dotyczy tych samych wejść bez filtra. Kwoty netto uwzględniają koszty PAPER. Brak reinwestowania i zastępowania pominiętych pozycji.</p>
+<p>Mniejsza pozycja ogranicza kwotę do 1,5% płynności. Wynik skaluje się proporcjonalnie bez zakładania lepszego wykonania. Tempo porównuje ostatnie 5 min z poprzednimi 55 min. Liczba kupujących jest porównywana z odczytem sprzed 45–120 s z tego samego źródła. Presja zakupowa to udział zakupów w liczbie transakcji.</p></section>
+<div class="labcols"><section><h3>Najlepsze wejścia</h3><div id="labbest"></div></section><section><h3>Najsłabsze wejścia</h3><div id="labworst"></div></section></div>
+<section><h3>Wzrost po wejściu · 15 minut</h3><div id="labhigh"></div></section>
+<section><h3>Elastyczne wyjście · 15 minut</h3><div id="labexit"></div></section>
+<section><h3>Wyniki według warunków wejścia</h3><div id="labbuckets"></div></section>
+<section><h3>ML · memecoiny</h3>
+<p id="memostate" role="status">Przygotowywanie historii cen…</p>
+<label>Okno obserwacji <select id="memokind"><option value="fast">15–70 sekund</option><option value="path">Ścieżka do 5 min</option><option value="late">22–35 minut</option></select></label>
+<div id="memoinfo"></div>
+<h4>Twórcy i duże portfele</h4>
+<div id="memowallets"></div>
+<p>Liczymy wcześniejsze premiery twórcy i zmiany udziałów tych samych właścicieli. Duży udział oznacza co najmniej 1% w poprzednim raporcie. Osobno wykrywamy zmiany salda o szacowanej wartości od 1000 USD w ostatnich 5 minutach. Zmiana salda nie potwierdza transakcji. Brak danych nie oznacza braku ruchu.</p>
+<h4>Prognozy zapisane przed wynikiem</h4><div id="memofwd"></div>
+<h4>Test historyczny · ostatnie 20% tokenów</h4><div id="memoback"></div>
+<p>Osobny model dla każdego okna. Próg sygnału wynosi 25%. Jeden przykład na token w danym oknie. Brak danych wyklucza ocenę. Wyniki dotyczą obserwowanych cen i mogą pomijać krótkie skoki.</p>
+</section>
+<section><h3>ML · odrzucone tokeny</h3>
+<p id="rmlstate" role="status">Trwa zbieranie danych.</p>
+<label>Wzrost ceny <select id="rmllevel"><option>+50%</option><option>+100%</option><option>+200%</option></select></label>
+<h4>Prognozy zapisane po uruchomieniu</h4><div id="rmlforward"></div>
+<h4>Test historyczny · ostatnie 20% próby</h4><div id="rmlback"></div>
+<p>Każdy przedział ma własny model. Liczy się pierwszy dostępny pomiar tokena w przedziale od chwili odrzucenia, bez górnej granicy włącznie. Sygnał oznacza szacunek co najmniej 25%. Baza pokazuje odsetek wzrostów wśród wszystkich ocenionych. Brak ceny wyklucza ocenę. Wynik może zależeć od dostępności danych.</p>
+<p>Symulacja dla 10 USD uwzględnia po 0,5% opłaty na stronę i szacowany poślizg zależny od płynności. Pomija brak płynności i wejścia z poślizgiem ponad 4%. Sprzedaż nie jest potwierdzona. Model nie składa zleceń.</p></section>
+<section><h3>Odrzucone przez bota</h3><div id="labreject"></div><p>Zmiana ceny brutto w chwili obserwacji. Brak ceny nie oznacza straty. To oddzielna próba, bez zleceń i bez zmiany zabezpieczeń.</p></section>
+</main>
+
 <main class="view" id="view-micro">
   <div class="mi-row mi-title"><div><b>Historia portfeli Solana</b> <span class="b p">Analiza offline</span><br><small id="mi_period">Ładowanie raportu…</small></div>
     <button id="mi_refresh">Odśwież dane</button></div>
@@ -3337,6 +3394,118 @@ const microAI = (() => {
   setInterval(()=>{if(!document.hidden && $('view-micro').classList.contains('active') && !$('mi_data').hidden) progress();},30000);
   return {load};
 })();
+const strategyLab = (() => {
+  let data, busy=false;
+  const variant=$('labvariant'), status=$('labstatus');
+  const stamp=t=>new Date(t*1000).toLocaleString('pl-PL');
+  const fmt=(v,u='')=>v==null?'—':Number(v).toFixed(2)+u;
+  const signed=(v,u='')=>v==null?'—':'<span class="'+(v>0?'up':v<0?'down':'')+'">'+(v>0?'+':'')+fmt(v,u)+'</span>';
+  const last=v=>v.curve[v.curve.length-1];
+  const table=(head,rows,sel=-1)=>rows.length?'<div class="ls" tabindex="0"><table><thead><tr>'+head.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map((row,i)=>'<tr class="'+(sel===i?'chosen':'')+'">'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p>Brak rozliczonych danych.</p>';
+  const ranking=rows=>table(['Token / strategia','Poślizg','Netto','USD'],rows.map(r=>['<b title="'+esc(r.mint)+'">'+esc(r.name)+'</b><br><small>'+esc(r.arm)+' · '+stamp(r.ts)+'</small>',fmt(r.slip,'%'),signed(r.ret,'%'),signed(r.usd)]));
+  function plot(){
+    if(!data)return;
+    const i=+variant.value, v=data.variants[i], base=data.variants[0];
+    const series=[v.reference,v.curve], colors=['#91a6c7','#38d8ac'];
+    let lo=0,hi=0;
+    for(const a of series)for(const x of a){lo=Math.min(lo,x);hi=Math.max(hi,x)}
+    if(lo===hi)hi++;
+    const w=Math.max(300,$('labplot').clientWidth||660),h=225;
+    const X=n=>78+n*(w-94)/Math.max(1,data.n),Y=x=>14+166*(hi-x)/(hi-lo);
+    let g='<svg role="img" aria-label="Skumulowany wynik netto w kolejności zamknięć" class="labchart" viewBox="0 0 '+w+' '+h+'">';
+    for(let k=0;k<=4;k++){
+      const n=lo+(hi-lo)*k/4,y=Y(n);
+      g+='<path stroke="var(--line)" d="M78 '+y+' H'+(w-16)+'"/><text x="70" text-anchor="end" y="'+(y+4)+'">'+n.toFixed(1)+'</text>';
+    }
+    series.forEach((a,j)=>{g+='<polyline stroke="'+colors[j]+'" stroke-width="2.5" '+(j?'':'stroke-dasharray="6 4"')+' fill="none" points="'+a.map((x,k)=>X(k)+','+Y(x)).join(' ')+'"/>'});
+    g+='<text x="78" y="208">Start</text><text x="'+(w-16)+'" text-anchor="end" y="208">'+data.n+' zamknięć</text></svg>';
+    $('labplot').innerHTML=v.available?'<p style="color:#91a6c7">┄ Bez zmian na tej samej próbie · '+fmt(last(v)-v.delta,' USD')+'　<span style="color:#38d8ac">━ '+esc(v.name)+' · '+fmt(last(v),' USD')+'</span></p>'+g:'<p>Czekamy na pierwsze wejścia z danymi dla tego wariantu.</p>';
+    $('labmiss').innerHTML='<b>Pominięte zyski</b> '+fmt(v.lost,' USD')+' · '+v.missed+' wejść　 <b>Uniknięte straty</b> '+fmt(v.saved,' USD')+(v.top.length?'<p>Największe pominięte zyski</p>'+ranking(v.top):'');
+    $('labrows').innerHTML=table(['Wariant','Dane','Wejścia','Wygrane','Śr. netto','Netto USD','Δ USD','Pominięte zyski USD','Uniknięte straty USD'],data.variants.map((x,j)=>['<button data-lab="'+j+'" aria-pressed="'+(j===i)+'">'+esc(x.name)+'</button>',x.available,x.n,x.wins,signed(x.avg,'%'),signed(x.available?last(x):null),signed(x.available?x.delta:null),fmt(x.available?x.lost:null),fmt(x.available?x.saved:null)]),i);
+  }
+  function memeReport(){
+    const report=data?.meme_ml;
+    if(!report)return;
+    const k=$('memokind').value,b=report.groups[k],a=b.phases;
+    $('memostate').textContent=report.unique+' różnych tokenów · trening co 5 min · '+stamp(report.updated)+(Date.now()/1000-report.updated>450?' · opóźnienie raportu':'');
+    const desc=k==='path'?'Min. 10 pomiarów z płynnością, odstępy do 40 s. Stop przy spadku ceny o 30% lub płynności o połowę. Liczy się kolejność odczytów od 15. sekundy.':'Liczy się pierwszy odczyt w oknie względem ceny początkowej. Górna granica czasu jest wyłączona.';
+    $('memoinfo').innerHTML='<p>'+b.n+' tokenów · PAPER '+b.paper+' · odrzucone '+(b.n-b.paper)+' · zapisane prognozy '+b.saved+'</p><p>Wiek poniżej 2 min · '+(a.launch||0)+'　2–10 min · '+(a.early||0)+'　10–30 min · '+(a.momentum||0)+'　od 30 min · '+(a.older||0)+'　brak · '+(a.unknown||0)+'</p><p>'+desc+'</p>';
+    const rate=(t,n)=>n?fmt(100*t/n,'%'):'—';
+    const w=b.wallets;
+    if(w){
+      const last=report.last_wallet_flow;
+      $('memowallets').innerHTML=table(['Tokeny','Znany twórca','Wcześniejsze premiery','Ruch twórcy','Śledzone salda','Duże zmiany','Udziały','Z dowolną cechą'],
+        [[w.n,w.creator,w.repeat,w.developer_flow,w.tracked,w.large,w.holdings,w.any]])+
+        '<p>Ostatni odczyt zmiany salda w bazie · '+(last?stamp(last):'brak')+
+        (!last||Date.now()/1000-last>300?' · brak świeżych sygnałów salda':'')+'</p>'+
+        (b.baseline?table(['Test na tych samych tokenach','Trafione / sygnały bez cech','Precyzja bez cech','Trafione / sygnały z cechami','Precyzja z cechami'],
+          b.baseline.stats.map(([name,,,c,t],j)=>{
+            const [,,,nc,nt]=b.back.stats[j];
+            return [esc(name),t+' / '+c,rate(t,c),nt+' / '+nc,rate(nt,nc)];
+          })):'');
+    }
+    function result(x){
+      if(!x)return 'Za mało danych do testu.';
+      let html=table(['Zdarzenie','Ocenione','Wystąpiło','Baza','Sygnały','Trafione','Precyzja'],x.stats.map(([name,n,h,c,t])=>[esc(name),n,h,rate(h,n),c,t,rate(t,c)]));
+      if(k==='path')html+='<p>Symulacja po 10 USD · '+x.n+' pozycji'+(x.n?' · wynik '+signed(x.usd,' USD')+' · mediana '+signed(x.med,' USD')+' · maks. obsunięcie '+fmt(x.dd,' USD'):'')+'</p>';
+      return html;
+    }
+    $('memofwd').innerHTML=result(b.forward);
+    $('memoback').innerHTML=result(b.back)+(k==='path'?'<p>Symulacja wymaga sygnału +50% bez sygnału stopu. Jedna pozycja przez okno, wejście od 15 s, wyjście na następnym odczycie po celu lub stopie albo na końcu próby. Opłaty 0,5% na stronę i szacowany poślizg. Brak potwierdzenia sprzedaży.</p>':'');
+  }
+  $('memokind').addEventListener('change',memeReport);
+  function rejectionReport(){
+    const report=data?.rejection_ml;
+    if(!report)return;
+    const i=$('rmllevel').selectedIndex;
+    $('rmlstate').textContent=report.tokens+' tokenów · '+report.total+' przykładów, w tym '+report.extra+' dodatkowych ze skanów · trening co 15 min · '+stamp(report.updated)+(Date.now()/1000-report.updated>1200?' · opóźnienie raportu':'');
+    const rate=(a,b)=>b?fmt(100*a/b,'%'):'—';
+    for(const mode of ['forward','test']){
+      const live=mode==='forward';
+      $(live?'rmlforward':'rmlback').innerHTML=table(
+        ['Minuty',live?'Zapisane':'Trening','Ocenione','Wzrosty','Baza','Sygnały','Trafione','Precyzja','Symulacje','Mediana USD'],
+        report.bands.map(b=>{
+          const [,n,h,c,t,e,net]=b[mode][i];
+          return [b.band.join('–'),live?b.saved:b.train,n,h,rate(h,n),c,t,rate(t,c),e,signed(net)];
+        }));
+    }
+  }
+  $('rmllevel').addEventListener('change',rejectionReport);
+  function render(d){
+    data=d;
+    memeReport();
+    rejectionReport();
+    status.textContent='Start '+stamp(d.start)+' · aktualizacja '+stamp(d.updated)+(Date.now()/1000-d.updated>100?' · sprawdź opóźnienie raportu':'');
+    if(!variant.options.length){variant.innerHTML=d.variants.map((v,i)=>'<option value="'+i+'">'+esc(v.name)+'</option>').join('');variant.value='3'}
+    const b=d.variants[0],s=d.study;
+    $('labstats').innerHTML=[['Zamknięte PAPER',d.n],['Otwarte',d.pending],['Wynik bazowy',signed(d.n?last(b):null,' USD')],['Wygrane',b.wins+' / '+d.n]].map(a=>'<div class="labstat"><small>'+a[0]+'</small><strong>'+a[1]+'</strong></div>').join('');
+    plot();
+    $('labbest').innerHTML=ranking(d.best);$('labworst').innerHTML=ranking(d.worst);
+    $('labbuckets').innerHTML=table(['Grupa','Zakres','Wejścia','Wygrane','Średnia','Netto USD'],d.groups.map(a=>[...a.slice(0,4),signed(a[4],'%'),signed(a[5])]));
+    $('labreject').innerHTML=table(['Planowany czas','Zakończone','Z dwiema cenami','Wzrost ≥ 50%'],d.observed.map(x=>[x.h+' min',x.n,x.ok,x.up]));
+    $('labhigh').innerHTML='<p>Od '+stamp(d.since)+' · pełne okna '+s.n+' · w toku '+s.waiting+' · luki '+s.missing+(d.backoff?' · przerwa w pobieraniu cen':'')+'</p>'+
+      table(['Próg','Osiągnięty','Prognozy','Faktyczne wzrosty z prognozą','Sygnały','Trafione','Precyzja','Wykryto'],s.metrics.map(([l,n,a,h,c,t])=>['+'+l+'%',n,a,h,c,t,c?fmt(100*t/c,'%'):'—',h?fmt(100*t/h,'%'):'—']))+
+      '<p>Model 20 najbliższych sąsiadów uczy się z wcześniejszych pełnych okien innych tokenów. Start po 30 różnych tokenach poza ocenianym. Zebrano '+s.tokens+'. Sygnał od 25% podobnych przypadków. Wzrost ceny brutto względem wejścia, bez gwarancji realizacji. Kreska oznacza brak danych.</p>'+
+      table(['Ostatnie wejścia','Najwyższa zmiana','Szacunek +50%','+100%','+200%'],s.recent.map(x=>[esc(x.name),signed(x.high,'%'),...[0,1,2].map(j=>x.pred?fmt(x.pred[j]*100,'%'):'—')]));
+    $('labexit').innerHTML='<div class="labgrid">'+[['Stały cel +25%',s.fixed],['Kroczący po +25%',s.trailing],['Różnica',s.trailing-s.fixed]].map(a=>'<div class="labstat">'+a[0]+'<strong>'+signed(s.n?a[1]:null,' USD')+'</strong></div>').join('')+'</div><p>Symulacja na tych samych pełnych oknach. Stop −10%, po osiągnięciu +25% wyjście od razu lub przy cofnięciu o 15% od szczytu. Zamknięcie na ostatniej próbce do 15 min. Koszty według formuły PAPER. Odczyty co ok. 20 s mogą pominąć krótkie skoki. Minimum 15 próbek, przerwy do 90 s.</p>';
+  }
+  async function load(){
+    if(busy)return;
+    busy=true;
+    try{
+      const r=await fetch('/api/strategy-lab',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+      if(!r.ok)throw Error('HTTP '+r.status);
+      render(await r.json());
+    }catch(e){status.textContent='Raport chwilowo niedostępny. Ponowienie za 20 s. '+e.message}
+    finally{busy=false}
+  }
+  variant.onchange=plot;
+  $('labrows').onclick=e=>{const b=e.target.closest('[data-lab]');if(b){variant.value=b.dataset.lab;plot();variant.focus()}};
+  $('labrefresh').onclick=load;
+  setInterval(()=>{if(!document.hidden&&$('view-lab').classList.contains('active'))load()},20000);
+  return {load};
+})();
+
 function showView(name) {
   const target = $('view-' + name) ? name : 'ov';
   const navTarget = {pos: 'tx', shl: 'shadow'}[target] || target;
@@ -3349,6 +3518,7 @@ function showView(name) {
   });
   try { history.replaceState(null, '', '#' + target); } catch (e) {}
   window.scrollTo(0, 0);
+  if (target === 'lab') strategyLab.load();
   if (target === 'micro') microAI.load();
   if (target === 'sc') loadScanner(true);
   if (target === 'shadow' || target === 'shl') forwardLoad();

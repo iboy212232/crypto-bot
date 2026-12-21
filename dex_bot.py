@@ -609,6 +609,10 @@ def _liquidity_metadata(raw):
     return {"liq_reported": True, "liq_received_at": time.time()}
 
 
+import lab as strategy_lab
+import meme_wallets
+
+
 def parse_pool(it):
     """Zamienia odpowiedź GeckoTerminal na wspólny słownik puli używany przez bota."""
     a = it.get("attributes") or {}
@@ -627,7 +631,8 @@ def parse_pool(it):
                 pc_m5=_to_float(pc.get("m5")), pc_h1=_to_float(pc.get("h1")),
                 buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
                 buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
-                _source="geckoterminal", _flow_window="m5")
+                _source="geckoterminal", _flow_window="m5",
+                _lab=strategy_lab.flow("gt", a.get("address"), a.get("volume_usd") or {}, tx.get("buyers")) if LIVE_MODE=="quote" else {})
 
 
 def parse_ds_pair(it):
@@ -666,6 +671,7 @@ def parse_ds_pair(it):
         buyers=buyers,
         sellers=sellers,
         _source="dexscreener", _flow_window="m5",
+        _lab=strategy_lab.flow("ds", it.get("pairAddress"), vol, buyers) if LIVE_MODE=="quote" else {},
     )
 
 # klucz z ustawień -> nazwa ryzyka "danger" w odpowiedzi RugCheck
@@ -1157,6 +1163,7 @@ class Engine:
         if self._stage is not None:
             _apply_stage(self._stage.stage)
         self.watch, self.pos, self.done, self.trades = {}, {}, OrderedSet(), []
+        self._lab_owners = {}
         self._holder_cache = {}          # mint -> (liczba holderów albo None, kiedy)
         # Historia transakcji (PAPER) żyje w ledgerze; bez zapisu (persist=False) nic nie trafia do bazy.
         self.ledger = open_trade_ledger() if persist else None
@@ -1537,7 +1544,10 @@ class Engine:
                             reason_text=text, provider=None,
                             metadata={"liq": p.get("liq"), "age": p.get("age"),
                                       "sells": p.get("sells"), "buyers": p.get("buyers"),
-                                      "price": p.get("price")},
+                                      "price": p.get("price"),
+                                      **({k: p.get(k) for k in ("buys","sellers","pc_m5","pc_h1")}
+                                         if LIVE_MODE=="quote" else {}),
+                                      **(p.get("_lab") or {})},
                         )
                         events.append(self._scan_event_from_pool(p, "rejected", "UNKNOWN", f"{code}: {text}"))
                 elif start >= w.get("safety_retry_at", 0):
@@ -2310,6 +2320,17 @@ class Engine:
                      headers={"X-API-Key": RUGCHECK_API_KEY} if RUGCHECK_API_KEY else None,
                      timeout=SAFE_HTTP_TIMEOUT, tries=1, silent=True)
         intel = token_intel.extract_intel(j, mint)
+        if LIVE_MODE == "quote" and isinstance(j, dict):
+            try:
+                seen = self.now()
+                values, sample = meme_wallets.snapshot(j, self._lab_owners.get(mint), seen)
+                if sample[1]:
+                    if len(self._lab_owners) >= 5000:
+                        self._lab_owners.clear()
+                    self._lab_owners[mint] = sample
+                    intel["lab_ownership"] = dict(values, seen=seen)
+            except (TypeError, ValueError, AttributeError):
+                log.debug("PAPER holder snapshot unavailable")
         if len(self._holder_cache) > 5000:
             self._holder_cache.clear()
         self._holder_cache[mint] = (intel, now)
@@ -2332,6 +2353,11 @@ class Engine:
                 for key, value in gmgn.paper_features(pos["mint"]).items():
                     if features.get(key) is None:
                         features[key] = value
+            ownership = {}
+            if LIVE_MODE == "quote":
+                cached = self._holder_cache.get(pos["mint"])
+                if cached and cached[0]:
+                    ownership = cached[0].get("lab_ownership") or {}
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
@@ -2365,6 +2391,10 @@ class Engine:
                         "risk_multiplier": pos.get("risk"),
                         "position_usd": pos.get("usd"),
                         "entry_reference_price": pos.get("ref"),
+                        "lab": pool.get("_lab") or {},
+                        "lab_ownership": ownership,
+                        "lab_pool": pos.get("pool"),
+                        "lab_name": pos.get("name"),
                         "liquidity_usd": features.get("liquidity_usd"),
                         "signal_features": features,
                     })
@@ -3596,7 +3626,7 @@ def _start_rejection_observer():
                     )
             except Exception as e:
                 log.debug(f"rejection observer: {e}")
-            time.sleep(OBSERVER_TICK_SEC)
+            time.sleep(min(OBSERVER_TICK_SEC, 30) if LIVE_MODE == "quote" else OBSERVER_TICK_SEC)
 
     threading.Thread(target=loop, daemon=True, name="rejection-observer").start()
     return observer
@@ -3774,6 +3804,10 @@ def main():
 
 def _start_server_workers():
     _start_rejection_observer()
+    if LIVE_MODE == "quote":
+        threading.Thread(target=strategy_lab.run, args=(log,), name="strategy-lab", daemon=True).start()
+        from paper_filters import run as compare_filters
+        threading.Thread(target=compare_filters, args=(log,), daemon=True, name="paper-filters").start()
     token_intel.start_stream(log)
     try:
         from settings_admin import notify
