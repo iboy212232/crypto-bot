@@ -2398,6 +2398,8 @@ class Engine:
                         "liquidity_usd": features.get("liquidity_usd"),
                         "signal_features": features,
                     })
+                    if LIVE_MODE == "quote":
+                        strategy_lab.paper_reaction.WAKE.set()
                     if record_strategy_manifest and _manifest is not None:
                         try:
                             record_strategy_manifest(_manifest)

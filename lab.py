@@ -1,5 +1,6 @@
 """Passive PAPER lab. No order execution, no writes to the trading stores."""
 import json
+import paper_reaction
 import math
 import re
 import sqlite3
@@ -247,6 +248,8 @@ def meme_worker(log):
 
 def run(log):
     import threading
+    threading.Thread(target=paper_reaction.run, args=(log,ROOT,DB/'ml_events.sqlite3'),
+                     name='paper-reaction',daemon=True).start()
     threading.Thread(target=rejection_worker, args=(log,), name='rejection-ml', daemon=True).start()
     filters=ROOT/'paper-filters-20261221.json'
     start=json.loads(filters.read_text())['start'] if filters.exists() else time.time()
@@ -291,6 +294,10 @@ def run(log):
                 pass
             try:
                 payload['meme_ml'] = json.loads((ROOT/'meme-ml.json').read_text())
+            except (OSError,ValueError):
+                pass
+            try:
+                payload['reactions'] = json.loads((ROOT/'paper-reactions.json').read_text())
             except (OSError,ValueError):
                 pass
             tmp=REPORT.with_suffix('.tmp')

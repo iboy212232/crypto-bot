@@ -1125,6 +1125,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 <section><h3>Wzrost po wejściu · 15 minut</h3><div id="labhigh"></div></section>
 <section><h3>Elastyczne wyjście · 15 minut</h3><div id="labexit"></div></section>
 <section><h3>Wyniki według warunków wejścia</h3><div id="labbuckets"></div></section>
+<section><h3>ML · wynik transakcji PAPER</h3>
+<div id="paperpaired" role="status">Oczekiwanie na prognozy…</div>
+<p>Obie wersje szacują szansę dodatniego wyniku netto. Wariant testowy uwzględnia wielkość pozycji względem płynności, presję zakupową i dostępne dane o portfelach. Większą wagę mają nowsze transakcje, mniejszą powtarzające się tokeny. Ryzyko oznacza szansę straty co najmniej 30%. Niższy wynik Briera oznacza mniejszy błąd prawdopodobieństwa. Te prognozy nie sterują botem.</p></section>
 <section><h3>ML · memecoiny</h3>
 <p id="memostate" role="status">Przygotowywanie historii cen…</p>
 <label>Okno obserwacji <select id="memokind"><option value="fast">15–70 sekund</option><option value="path">Ścieżka do 5 min</option><option value="late">22–35 minut</option></select></label>
@@ -3473,6 +3476,13 @@ const strategyLab = (() => {
   $('rmllevel').addEventListener('change',rejectionReport);
   function render(d){
     data=d;
+    const pair=d.reactions;
+    if(pair){
+      const metric=(title,x)=>[title,x.n,x.wins??'—',...(x.brier||[null,null]).map(v=>v==null?'—':Number(v).toFixed(4))];
+      $('paperpaired').innerHTML='<p>Trening · '+pair.train+' transakcji z 7 dni · '+stamp(pair.cutoff)+' · zapisano '+pair.saved+' · otwarte '+pair.pending+' · wykluczone '+(pair.saved-pair.pending-pair.forward.n)+'</p>'+
+        table(['Próba','Ocenione','Zyskowne','Brier bazowy','Brier testowy'],[metric('Nowe wejścia',pair.forward),metric('Ostatnie 20% historii',pair.back)])+
+        table(['Wejście','Strategia','Szansa zysku · baza','Szansa zysku · test','Ryzyko','Wynik netto'],pair.recent.map(([t,arm,a,b,risk,closed,net])=>[stamp(t),esc(arm),fmt(100*a,'%'),fmt(100*b,'%'),fmt(100*risk,'%'),closed==null?'otwarta':net==null?'wykluczona':signed(net,'%')]));
+    }
     memeReport();
     rejectionReport();
     status.textContent='Start '+stamp(d.start)+' · aktualizacja '+stamp(d.updated)+(Date.now()/1000-d.updated>100?' · sprawdź opóźnienie raportu':'');
