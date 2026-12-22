@@ -24,4 +24,8 @@ dex_execution.jsonl
 dex_live_decisions.jsonl
 ai_audit.jsonl
 ai_review.md
+dex_shadow.jsonl
+ai_asks.jsonl
+server_export
+ml/data
 android

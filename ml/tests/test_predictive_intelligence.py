@@ -1,7 +1,7 @@
 import tempfile, unittest
 from pathlib import Path
 
-from ml.ml_base.predict import predict_candidate, latest_candidate, latest_classifier
+from ml.ml_base.predict import predict_candidate, latest_candidate
 from ml.ml_base.shadow import on_paper_decision
 from ml.ml_base.store import record_decision, record_shadow_prediction, shadow_metrics, connect
 
@@ -46,9 +46,6 @@ class TestPredictiveIntelligence(unittest.TestCase):
         m = shadow_metrics(self.db)
         self.assertIn("predictions", m)
         self.assertEqual(m["predictions"], 0)
-
-    def test_latest_classifier_none(self):
-        self.assertIsNone(latest_classifier(self.model_dir))
 
 
 if __name__ == "__main__":

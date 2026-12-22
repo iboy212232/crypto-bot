@@ -8,6 +8,7 @@ from unittest.mock import patch
 try:
     import numpy as np
     import pandas as pd
+    import sklearn  # noqa: F401
 except ImportError:  # obraz produkcyjny nie ma zależności ML
     np = pd = None
 

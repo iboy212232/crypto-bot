@@ -227,23 +227,33 @@ def import_dry_run(name, root=None, target=None):
     return out
 
 
-def start(root=None):
-    """Uruchamia kopię w tle (duża baza ML). Zwraca op_id do odczytu statusu."""
+def start_op(work, name):
+    """Uruchamia ``work`` w tle. Zwraca op_id do odczytu statusu."""
     op = uuid.uuid4().hex[:8]
     _OPS[op] = dict(status="running", started=time.time())
 
     def run():
         try:
-            _OPS[op].update(status="done", manifest=create(root))
+            _OPS[op].update(result=work(), status="done")
         except Exception as e:
-            _OPS[op].update(status="failed", error=str(e)[:300])
+            _OPS[op].update(error=str(e)[:300], status="failed")
+    threading.Thread(target=run, name=name, daemon=True).start()
+    return op
+
+
+def start(root=None):
+    """Uruchamia kopię w tle (duża baza ML)."""
+    def work():
+        try:
+            return create(root)
+        except Exception as e:
             try:
                 from . import notify
-                notify.emit("backup_failed", op, "Kopia zapasowa nieudana", str(e)[:200])
+                notify.emit("backup_failed", uuid.uuid4().hex[:8], "Kopia zapasowa nieudana", str(e)[:200])
             except Exception:
                 pass
-    threading.Thread(target=run, name="backup", daemon=True).start()
-    return op
+            raise
+    return start_op(work, "backup")
 
 
 def status(op):

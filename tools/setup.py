@@ -152,7 +152,21 @@ def set_key(lines, key, value):
     return out
 
 
+ENV_BACKUPS_KEEP = 5
+
+
+def _env_backups():
+    """Kopie zrobione przez write_env, od najstarszej."""
+    folder, name = os.path.split(os.path.abspath(ENV))
+    pattern = re.compile(re.escape(name) + r"\.bak\.\d{8}-\d{6}")
+    return [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if pattern.fullmatch(f)]
+
+
 def write_env(values):
+    # Znak nowej linii w wartości dopisałby do .env osobną zmienną (np. LIVE_CONFIRM=YES).
+    bad = [key for key, value in values.items() if str(value).splitlines() not in ([], [str(value)])]
+    if bad:
+        raise SystemExit(f"Wartość nie może zawierać nowej linii: {', '.join(bad)}")
     if os.path.exists(ENV):
         backup = f"{ENV}.bak.{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         try:
@@ -160,6 +174,8 @@ def write_env(values):
                 dst.write(src.read())
             os.chmod(backup, 0o600)
             print(f"\nKopia poprzedniego .env: {backup}")
+            for old in _env_backups()[:-ENV_BACKUPS_KEEP]:      # kopie zawierają klucze
+                os.remove(old)
         except OSError as e:
             print(f"UWAGA: nie mogę zrobić kopii .env: {e}")
 

@@ -519,31 +519,6 @@ def record_strategy_manifest(manifest, db_path=DEFAULT_DB):
     return manifest_id
 
 
-def get_strategy_manifest(strategy_id, version=None, db_path=DEFAULT_DB):
-    con = connect(db_path)
-    try:
-        if version is None:
-            row = con.execute(
-                "SELECT * FROM strategy_manifests WHERE strategy_id=? ORDER BY version DESC, created_at DESC LIMIT 1",
-                (str(strategy_id),),
-            ).fetchone()
-        else:
-            row = con.execute(
-                "SELECT * FROM strategy_manifests WHERE strategy_id=? AND version=? LIMIT 1",
-                (str(strategy_id), int(version)),
-            ).fetchone()
-        if row is None:
-            return None
-        out = dict(row)
-        try:
-            out["manifest"] = json.loads(out.get("manifest_json") or "{}")
-        except Exception:
-            out["manifest"] = {}
-        return out
-    finally:
-        con.close()
-
-
 def list_strategy_manifests(db_path=DEFAULT_DB, status=None):
     con = connect(db_path)
     try:
@@ -609,34 +584,6 @@ def record_strategy_signal(signal, db_path=DEFAULT_DB):
     finally:
         con.close()
     return signal_id
-
-
-def list_strategy_signals(db_path=DEFAULT_DB, strategy_id=None, limit=100):
-    con = connect(db_path)
-    try:
-        if strategy_id is None:
-            rows = con.execute(
-                "SELECT * FROM strategy_signals ORDER BY timestamp DESC LIMIT ?",
-                (int(limit),),
-            ).fetchall()
-        else:
-            rows = con.execute(
-                "SELECT * FROM strategy_signals WHERE strategy_id=? ORDER BY timestamp DESC LIMIT ?",
-                (str(strategy_id), int(limit)),
-            ).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            for key in ("reasons_json", "reason_codes_json", "entry_levels_json",
-                        "exit_levels_json", "metadata_json"):
-                try:
-                    d[key] = json.loads(d.get(key) or ("[]" if key.endswith("reasons_json") or key.endswith("reason_codes_json") else "{}"))
-                except Exception:
-                    pass
-            out.append(d)
-        return out
-    finally:
-        con.close()
 
 
 # ---------------------------------------------------------------------------

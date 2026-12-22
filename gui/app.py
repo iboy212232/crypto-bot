@@ -357,14 +357,10 @@ def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100,
                                OHLCV_CACHE_MAX)
     return {"candles": parsed, "stale": False, "error": None}
 
-def get_ohlcv(*args, **kwargs):
-    return fetch_ohlcv(*args, **kwargs)
-
 
 ohlcv = fetch_ohlcv
 
 # Backwards-friendly aliases used by tests / future UI code.
-fetch_position_ohlcv = fetch_ohlcv
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
 # Historia PAPER jest w ledgerze (baza), nie w CSV; LIVE nadal w CSV.
@@ -712,7 +708,6 @@ def _stage_file():
         os.path.dirname(path(STATE_FILE)), "dex_live_stage.json")
 
 
-
 def _live_readiness(state, mode, wallet):
     """Diagnostyka konfiguracji bez odczytu klucza i bez połączeń RPC."""
     blockers = []
@@ -925,7 +920,7 @@ def snapshot(include_copy=True):
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
         trade_sol=num(config_get("TRADE_SOL", "0.05")),
         status=status, pid=pid, ext_pid=ext,
-        state_age=state_age, champion=champion_from(paper),
+        state_age=state_age, champion=champion_from(paper[::-1]),     # silnik oczekuje od najstarszej
         live_net=round(num(state.get("live_net")), 6),
         fx=_fx_payload(), stage=_stage_payload(), shadow=_shadow_payload(),
         positions=positions, paper=paper_sum,
@@ -1123,27 +1118,11 @@ def _copy_trading_payload() -> dict:
         metrics = copy_observability_snapshot()
         decisions = list_copy_decisions(limit=100) or []
         paper = {"available": False, "positions": [], "summary": None}
-        live = {"available": False, "status": "LIVE_DISABLED", "orders": []}
         try:
             from ml.ml_base.copy_paper import PaperPositionManager
             pm = PaperPositionManager()
             paper = {"available": True, "positions": pm.positions(),
                      "fills": pm.fills(limit=100), "summary": pm.summary()}
-        except Exception:
-            pass
-        try:
-            from ml.ml_base.copy_live import LiveExecutionAdapter, LiveKillSwitch
-            live_adapter = LiveExecutionAdapter()
-            h = live_adapter.health()
-            live = {
-                "available": True,
-                "status": "LIVE_ARMED" if h["live_ready"] else "LIVE_DISABLED",
-                "reason": ", ".join(h["reasons"]) if h["reasons"] else None,
-                "key_status": h["key_status"],
-                "orders": live_adapter.list_orders(limit=100),
-                "reconciliations": live_adapter.list_reconciliations(limit=100),
-                "kill_switch_active": LiveKillSwitch().is_active(),
-            }
         except Exception:
             pass
         jupiter = {"available": False, "status": "UNKNOWN"}
@@ -1172,8 +1151,7 @@ def _copy_trading_payload() -> dict:
             "paper": True,
             "module_status": module,
             "mode": "PAPER",
-            "live_status": live["status"],
-            "live": live,
+            "live_status": "LIVE_DISABLED",
             "paper_positions": paper,
             "decisions": decisions,
             "jupiter": jupiter,
@@ -1189,44 +1167,6 @@ def _copy_trading_payload() -> dict:
         return {"available": False}
 
 
-_MARKET_DATA_HEALTH = {
-    "geckoterminal": {"provider": "geckoterminal", "status": "UNKNOWN", "last_success": None,
-                      "last_error": None, "consecutive_failures": 0, "stale": True},
-    "dexscreener": {"provider": "dexscreener", "status": "UNKNOWN", "last_success": None,
-                    "last_error": None, "consecutive_failures": 0, "stale": True},
-}
-
-
-def _record_market_data_health(provider, ok, status_code=None, error=None, latency_ms=None):
-    p = str(provider or "").lower()
-    if p not in _MARKET_DATA_HEALTH:
-        _MARKET_DATA_HEALTH[p] = {"provider": p, "status": "UNKNOWN", "last_success": None,
-                                   "last_error": None, "consecutive_failures": 0, "stale": True}
-    h = _MARKET_DATA_HEALTH[p]
-    now = time.time()
-    if ok:
-        h["status"] = "OK"
-        h["last_success"] = now
-        h["last_error"] = None
-        h["consecutive_failures"] = 0
-        h["stale"] = False
-    else:
-        h["consecutive_failures"] = int(h.get("consecutive_failures") or 0) + 1
-        h["last_error"] = f"HTTP {status_code}" if isinstance(status_code, int) else "provider request failed"
-        if status_code == 429:
-            h["status"] = "RATE_LIMITED"
-        elif status_code and int(status_code) >= 500:
-            h["status"] = "DEGRADED"
-        elif error and "dns" in str(error).lower():
-            h["status"] = "DNS_FAILURE"
-        else:
-            h["status"] = "DOWN" if h["consecutive_failures"] >= 2 else "DEGRADED"
-        h["stale"] = True
-    if latency_ms is not None:
-        h["last_latency_ms"] = latency_ms
-    return dict(h)
-
-
 def _provider_health_payload(rpc_health: dict = None) -> dict:
     """Provider health panel (C4/D1): RPC, market data, wallet data."""
     if rpc_health is None:
@@ -1234,17 +1174,12 @@ def _provider_health_payload(rpc_health: dict = None) -> dict:
             "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
         }
     out = {"rpc": rpc_health, "market_data": {}, "wallet_data": {}}
-    # Market data sources (per capability, never RPC substitutes).
-    market_sources = {name: dict(info) for name, info in _MARKET_DATA_HEALTH.items()}
-    out["market_data_sources"] = market_sources
     out["capabilities"] = {
         "solana_rpc": {
             "status": "OK" if (rpc_health.get("providers") and any(p.get("status") == "healthy" for p in rpc_health.get("providers", []))) else ("DOWN" if rpc_health.get("providers") else "UNKNOWN"),
             "active": rpc_health.get("active"),
             "failover_count": rpc_health.get("failover_count", 0),
         },
-        "geckoterminal": market_sources.get("geckoterminal", {"status": "UNKNOWN"}),
-        "dexscreener": market_sources.get("dexscreener", {"status": "UNKNOWN"}),
     }
     try:
         if _HAVE_ONCHAIN and onchain_summary is not None:
@@ -1253,37 +1188,6 @@ def _provider_health_payload(rpc_health: dict = None) -> dict:
                 "available": True,
                 "last_success": summ.get("last_success"),
                 "last_error": "provider request failed" if summ.get("last_error") else None,
-                "stale": bool(summ.get("stale", False)),
-            }
-        else:
-            out["market_data"] = {"available": False, "stale": True}
-    except Exception:
-        out["market_data"] = {"available": False, "stale": True}
-    try:
-        if _HAVE_ONCHAIN and WALLET_ADDRESS:
-            latest = latest_wallet_snapshot(WALLET_ADDRESS)
-            if isinstance(latest, dict) and latest.get("ts") is not None:
-                age = max(0.0, time.time() - float(latest.get("ts")))
-                out["wallet_data"] = {
-                    "available": True,
-                    "last_success": latest.get("ts"),
-                    "last_poll_age_sec": age,
-                    "stale": age > 300.0,
-                }
-            else:
-                out["wallet_data"] = {"available": False, "stale": True}
-        else:
-            out["wallet_data"] = {"available": False, "stale": True}
-    except Exception:
-        out["wallet_data"] = {"available": False, "stale": True}
-    return out
-    try:
-        if _HAVE_ONCHAIN and onchain_summary is not None:
-            summ = onchain_summary() or {}
-            out["market_data"] = {
-                "available": True,
-                "last_success": summ.get("last_success"),
-                "last_error": summ.get("last_error"),
                 "stale": bool(summ.get("stale", False)),
             }
         else:
@@ -1482,29 +1386,31 @@ def _position_detail_payload(position_id=None, **kwargs):
 
 def _stats_payload(mode="paper", day=None):
     """Raport dzienny z historii transakcji: lista dni + szczegóły jednego dnia (czas lokalny serwera)."""
-    rows = read_live_rows() if mode == "live" else read_paper_rows()[0]
+    live = mode == "live"                  # LIVE rozlicza się w SOL i nie ma pnl_usd
+    rows = read_live_rows() if live else read_paper_rows()[0]
+    pnl_key, digits = ("pnl_sol", 6) if live else ("pnl_usd", 2)
+    money = lambda v: round(v, digits)
     days, by_day = {}, {}
     for r in rows:
         try:
-            ts, pnl = float(r.get("ts")), float(r.get("pnl_usd") or 0)
-            pct = float(r.get("pnl_pct") or 0)
+            ts, pnl = float(r.get("ts")), float(r.get(pnl_key) or 0)
         except (TypeError, ValueError):
             continue
         if not r.get("arm"):
             continue
         d = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-        by_day.setdefault(d, []).append((ts, pnl, pct, r))
+        by_day.setdefault(d, []).append((ts, pnl, r))
     for d, t in by_day.items():
-        days[d] = {"day": d, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
-                   "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1)}
-    out = {"mode": mode, "days": [days[d] for d in sorted(days)], "detail": None, "months": [], "weeks": []}
+        days[d] = {"day": d, "trades": len(t), "pnl": money(sum(x[1] for x in t)),
+                   "win_rate": round(100 * sum(1 for x in t if x[1] > 0) / len(t), 1)}
+    out = {"mode": mode, "unit": "SOL" if live else "USD", "days": [days[d] for d in sorted(days)], "detail": None, "months": [], "weeks": []}
     for key, fmt in (("months", "%Y-%m"), ("weeks", "%G-W%V")):
         g = {}
         for d, t in by_day.items():
             k = datetime.strptime(d, "%Y-%m-%d").strftime(fmt)
             g.setdefault(k, []).extend(t)
-        out[key] = [{"period": k, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
-                     "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1),
+        out[key] = [{"period": k, "trades": len(t), "pnl": money(sum(x[1] for x in t)),
+                     "win_rate": round(100 * sum(1 for x in t if x[1] > 0) / len(t), 1),
                      "days": sum(1 for d in by_day if datetime.strptime(d, "%Y-%m-%d").strftime(fmt) == k)}
                     for k, t in sorted(g.items())]
     day = day if day in by_day else (max(by_day) if by_day else None)
@@ -1512,34 +1418,34 @@ def _stats_payload(mode="paper", day=None):
         return out
     t = sorted(by_day[day], key=lambda x: x[0])
     cum, curve, hours, arms, reasons = 0.0, [], [0.0] * 24, {}, {}
-    for ts, pnl, pct, r in t:
+    for ts, pnl, r in t:
         cum += pnl
-        curve.append({"ts": ts, "cum": round(cum, 2)})
+        curve.append({"ts": ts, "cum": money(cum)})
         hours[datetime.fromtimestamp(ts).hour] += pnl
         a = arms.setdefault(r["arm"], {"arm": r["arm"], "trades": 0, "pnl": 0.0, "wins": 0})
-        a["trades"] += 1; a["pnl"] += pnl; a["wins"] += pct > 0
+        a["trades"] += 1; a["pnl"] += pnl; a["wins"] += pnl > 0
         k = r.get("reason") or "?"
         q = reasons.setdefault(k, {"reason": k, "trades": 0, "pnl": 0.0})
         q["trades"] += 1; q["pnl"] += pnl
     pnls = [x[1] for x in t]
-    holds = [float(x[3]["hold_min"]) for x in t if x[3].get("hold_min") not in (None, "")]
+    holds = [float(x[2]["hold_min"]) for x in t if x[2].get("hold_min") not in (None, "")]
     peak, dd = 0.0, 0.0
     for c in curve:
         peak = max(peak, c["cum"]); dd = min(dd, c["cum"] - peak)
     wins = [p for p in pnls if p > 0]; losses = [p for p in pnls if p <= 0]
     best = max(t, key=lambda x: x[1]); worst = min(t, key=lambda x: x[1])
-    brief = lambda x: {"name": x[3].get("name"), "arm": x[3].get("arm"), "pnl": round(x[1], 2)}
+    brief = lambda x: {"name": x[2].get("name"), "arm": x[2].get("arm"), "pnl": money(x[1])}
     out["detail"] = {
-        "day": day, "trades": len(t), "pnl": round(sum(pnls), 2),
+        "day": day, "trades": len(t), "pnl": money(sum(pnls)),
         "win_rate": round(100 * len(wins) / len(t), 1), "wins": len(wins), "losses": len(losses),
-        "avg_win": round(sum(wins) / len(wins), 2) if wins else None,
-        "avg_loss": round(sum(losses) / len(losses), 2) if losses else None,
+        "avg_win": money(sum(wins) / len(wins)) if wins else None,
+        "avg_loss": money(sum(losses) / len(losses)) if losses else None,
         "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
-        "max_drawdown": round(dd, 2), "avg_hold_min": round(sum(holds) / len(holds), 1) if holds else None,
+        "max_drawdown": money(dd), "avg_hold_min": round(sum(holds) / len(holds), 1) if holds else None,
         "best": brief(best), "worst": brief(worst), "curve": curve,
-        "hours": [round(h, 2) for h in hours],
-        "arms": sorted(({**a, "pnl": round(a["pnl"], 2)} for a in arms.values()), key=lambda a: -a["pnl"]),
-        "reasons": sorted(({**q, "pnl": round(q["pnl"], 2)} for q in reasons.values()), key=lambda q: -q["trades"]),
+        "hours": [money(h) for h in hours],
+        "arms": sorted(({**a, "pnl": money(a["pnl"])} for a in arms.values()), key=lambda a: -a["pnl"]),
+        "reasons": sorted(({**q, "pnl": money(q["pnl"])} for q in reasons.values()), key=lambda q: -q["trades"]),
     }
     return out
 
@@ -1805,9 +1711,6 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
     }
 
 # Backwards-friendly aliases.
-_trade_history_chart_payload = _trade_chart_payload
-_closed_trade_chart_payload = _trade_chart_payload
-_history_chart_payload = _trade_chart_payload
 
 def _strategy_intelligence_payload() -> dict:
     """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
@@ -1982,6 +1885,7 @@ class Bot:
         self.proc = None
         self.logs = deque(maxlen=500)
         self.lock = threading.RLock()      # restart i nadzorca wołają start/stop pod blokadą
+        self._reset_op = None
         self._desired = None               # wartość z tej sesji, ważniejsza niż plik
         self._reset_backoff()
 
@@ -2062,8 +1966,25 @@ class Bot:
             self.pump(line.rstrip())
         self.pump(f"GUI: proces zakończony (kod {proc.wait()})")
 
+    def start_reset(self, work):
+        """Reset w tle (kopia bazy trwa minuty). Do jego końca ``start`` odmawia."""
+        from settings_admin import maintenance
+        with self.lock:
+            if self.resetting():
+                raise RuntimeError("reset już trwa")
+            if self.running() or external_pids():
+                raise RuntimeError("zatrzymaj bota przed resetem")
+            self._reset_op = maintenance.start_op(work, "reset")
+            return self._reset_op
+
+    def resetting(self):
+        from settings_admin import maintenance
+        return (maintenance.status(self._reset_op) or {}).get("status") == "running"
+
     def start(self, supervised=False):
         with self.lock:
+            if self.resetting():
+                return False, "trwa reset danych, poczekaj na jego koniec"
             if self.running():
                 return False, f"już działa (PID {self.proc.pid})"
             pids = external_pids()
@@ -2713,14 +2634,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
-                    if payload.get("apply") and (BOT.running() or external_pids()):
-                        raise RuntimeError("zatrzymaj bota przed resetem ML")
-                    from settings_admin import maintenance
-                    scope = {"ml-events": "events", "ml-evaluations": "evaluations",
-                             "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
-                    out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
-                                                      confirm=str(payload.get("confirm") or ""), scope=scope)
+                from settings_admin import maintenance
+                scope = {"ml-events": "events", "ml-evaluations": "evaluations",
+                         "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
+                confirm = str(payload.get("confirm") or "")
+                if payload.get("apply"):
+                    out = {"op": BOT.start_reset(lambda: maintenance.reset_ml_events(
+                        apply=True, confirm=confirm, scope=scope))}
+                else:
+                    out = maintenance.reset_ml_events(scope=scope)
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2731,12 +2653,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
-                    if payload.get("apply") and (BOT.running() or external_pids()):
-                        raise RuntimeError("zatrzymaj bota przed resetem PAPER")
-                    from settings_admin import maintenance
-                    out = maintenance.reset_paper(apply=bool(payload.get("apply")),
-                                                  confirm=str(payload.get("confirm") or ""))
+                from settings_admin import maintenance
+                confirm = str(payload.get("confirm") or "")
+                if payload.get("apply"):
+                    out = {"op": BOT.start_reset(lambda: maintenance.reset_paper(
+                        apply=True, confirm=confirm))}
+                else:
+                    out = maintenance.reset_paper()
             except Exception as e:                      # w tym odmowa blokady zapisu ledgera
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2874,28 +2797,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             action = str(payload.get("action") or "").strip().lower()
             # Live may never be enabled through the GUI/API.
-            if "live" in action and action not in ("kill_live", "live_kill"):
+            if "live" in action:
                 self._json({"ok": False, "msg": "LIVE cannot be enabled from GUI/API"}, 400)
                 return
             try:
                 from ml.ml_base.copy_trading import (
                     set_copy_module_status, set_copy_wallet_status)
-                from ml.ml_base.store import DEFAULT_DB
                 if action == "pause_module":
                     result = set_copy_module_status("PAUSED", reason=str(payload.get("reason") or ""))
                 elif action == "resume_module":
                     result = set_copy_module_status("ACTIVE", reason=str(payload.get("reason") or ""))
                 elif action == "emergency_stop":
                     result = set_copy_module_status("EMERGENCY", reason=str(payload.get("reason") or ""))
+                elif action == "reset_emergency":
+                    result = set_copy_module_status("PAUSED", reason="reset z panelu", reset_emergency=True)
                 elif action in ("pause_wallet", "resume_wallet"):
                     result = set_copy_wallet_status(
                         str(payload.get("address") or "").strip(),
                         "PAUSED" if action == "pause_wallet" else "ACTIVE")
-                elif action in ("kill_live", "live_kill"):
-                    from ml.ml_base.copy_live import LiveKillSwitch
-                    LiveKillSwitch(db_path=DEFAULT_DB).activate(
-                        str(payload.get("reason") or "gui kill switch"), "gui")
-                    result = {"kill_switch": "ACTIVE"}
                 else:
                     self._json({"ok": False, "msg": "nieznana akcja copy"}, 400)
                     return

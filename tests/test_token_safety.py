@@ -26,5 +26,16 @@ class LiveBuySafetyTests(unittest.TestCase):
         self.assertEqual(engine.pos, {})
 
 
+class TokenExtensionTests(unittest.TestCase):
+    def verdict(self, *extensions):
+        return dex_bot.LiveSource._hard_verdict({"data": {"parsed": {"type": "mint", "info": {
+            "decimals": 6, "supply": "1", "mintAuthority": None, "freezeAuthority": None,
+            "extensions": [{"extension": e} for e in extensions]}}}})[0]
+
+    def test_pausable_token_is_rejected(self):
+        self.assertTrue(self.verdict("metadataPointer", "tokenMetadata"))
+        self.assertFalse(self.verdict("metadataPointer", "pausableConfig"))
+
+
 if __name__ == "__main__":
     unittest.main()

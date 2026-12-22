@@ -139,7 +139,7 @@ class EngineTests(unittest.TestCase):
     def test_decision_failure_never_logs_the_rpc_url(self):
         del self.engine._copy_act
         self.engine._copy_paper_positions = None
-        decider = self.engine._copy_decider = MagicMock()
+        decider = self.engine._copy_decider = MagicMock(db_path=self.db)
         decider.decide_signals.side_effect = OSError(HELIUS_RPC)
         with patch.object(self.engine, "_jupiter_adapter"), \
                 patch.object(dex_bot, "COPY_DECISION_ENABLED", True), \
@@ -152,7 +152,7 @@ class EngineTests(unittest.TestCase):
         del self.engine._copy_act                        # prawdziwa metoda
         self.engine._copy_paper_positions = None         # domyślna baza projektu
         self.engine._copy_paper = None
-        decider = self.engine._copy_decider = MagicMock()
+        decider = self.engine._copy_decider = MagicMock(db_path=self.db)
         decider.decide_signals.side_effect = [OSError("database is locked"), []]
         t = self.buy()
         with patch.object(self.engine, "_jupiter_adapter"), \

@@ -413,7 +413,6 @@ def _stability_folds(test_frame, candidate_pred, baseline_pred, champion_pred, n
     return folds
 
 
-
 def _stability_folds_arrays(y_true, candidate_pred, baseline_pred, champion_pred, n_folds=5):
     n = len(y_true)
     if n == 0:
@@ -601,17 +600,6 @@ def _split_hash(train_frame, test_frame):
         return hashlib.sha256(payload.encode()).hexdigest()
     except Exception:
         return None
-
-
-def _by_regime_metrics(test_frame, candidate_pred, baseline_pred, champion_pred, db_path):
-    # map decision rows? We don't have decision_id in frame. Use regime from audits by mint? Best-effort.
-    # If no mapping, return {}.
-    return {}
-
-
-def _regime_from_db(db_path):
-    cov = _audit_regime_coverage(db_path)
-    return cov
 
 
 def evaluate(
@@ -1034,14 +1022,6 @@ def champion_challenger_report(*a, **k):
     return evaluate(*a, **k)
 
 
-def compare_challenger(*a, **k):
-    return evaluate(*a, **k)
-
-
-def compare_candidate(*a, **k):
-    return evaluate(*a, **k)
-
-
 def compare_to_baseline(*a, **k):
     return evaluate(*a, **k)
 
@@ -1058,55 +1038,11 @@ def evaluate_model(*a, **k):
     return evaluate(*a, **k)
 
 
-def evaluate_challenger(*a, **k):
-    return evaluate(*a, **k)
-
-
-def evaluate_champion(*a, **k):
-    return evaluate(*a, **k)
-
-
 def run_evaluation(*a, **k):
     return evaluate(*a, **k)
 
 
 def evaluation_report(*a, **k):
-    return evaluate(*a, **k)
-
-
-def full_evaluation(*a, **k):
-    return evaluate(*a, **k)
-
-
-def extended_evaluation(*a, **k):
-    return evaluate(*a, **k)
-
-
-def ml_evaluation(*a, **k):
-    return evaluate(*a, **k)
-
-
-def ml_evaluate(*a, **k):
-    return evaluate(*a, **k)
-
-
-def evaluate_ml(*a, **k):
-    return evaluate(*a, **k)
-
-
-def model_evaluation(*a, **k):
-    return evaluate(*a, **k)
-
-
-def evaluate_baseline(*a, **k):
-    return evaluate(*a, **k)
-
-
-def evaluate_holdout(*a, **k):
-    return evaluate(*a, **k)
-
-
-def evaluate_candidate_model(*a, **k):
     return evaluate(*a, **k)
 
 
@@ -1122,9 +1058,6 @@ def calibration_metrics(y_true=None, y_pred=None, predictions=None, actuals=None
 
 
 calibration = calibration_metrics
-calibration_report = calibration_metrics
-calibration_analysis = calibration_metrics
-compute_calibration = calibration_metrics
 
 
 def stability_metrics(*a, **k):
@@ -1138,8 +1071,6 @@ def stability_metrics(*a, **k):
 
 stability_over_time = stability_metrics
 temporal_stability = stability_metrics
-stability_report = stability_metrics
-compute_stability = stability_metrics
 
 
 def drift_metrics(*a, **k):
@@ -1148,9 +1079,7 @@ def drift_metrics(*a, **k):
 
 
 data_drift = drift_metrics
-detect_drift = drift_metrics
 drift_report = drift_metrics
-compute_drift = drift_metrics
 
 
 def sample_metrics(*a, **k):
@@ -1159,9 +1088,7 @@ def sample_metrics(*a, **k):
 
 
 sample_report = sample_metrics
-coverage_metrics = sample_metrics
 coverage_report = sample_metrics
-label_distribution_report = sample_metrics
 
 
 def rollback_artifact(db_path=DEFAULT_DB, evaluation_id=None, champion_id=None,
@@ -1181,20 +1108,7 @@ def rollback_artifact(db_path=DEFAULT_DB, evaluation_id=None, champion_id=None,
 
 
 rollback = rollback_artifact
-rollback_to_champion = rollback_artifact
 rollback_to_baseline = rollback_artifact
-perform_rollback = rollback_artifact
-
-
-def version_artifact(*a, **k):
-    rep = evaluate(*a, **k) if a or k.get("db_path") or k.get("predictions") is not None else None
-    if rep is None:
-        return {"evaluation_version": EVAL_VERSION, "schema_version": SCHEMA_VERSION}
-    return rep.get("version")
-
-
-artifact_version = version_artifact
-version_info_report = version_artifact
 
 
 # Persistence helpers
@@ -1223,19 +1137,6 @@ def record_evaluation(report, db_path=DEFAULT_DB):
     finally:
         con.close()
     return report.get("evaluation_id")
-
-
-def save_evaluation(*a, **k):
-    if a and isinstance(a[0], dict):
-        report = a[0]
-        db_path = k.get("db_path", DEFAULT_DB)
-        return record_evaluation(report, db_path)
-    rep = evaluate(*a, **k)
-    return record_evaluation(rep, k.get("db_path", DEFAULT_DB))
-
-
-persist_evaluation = save_evaluation
-store_evaluation = save_evaluation
 
 
 def evaluation_summary(db_path=DEFAULT_DB, period=None):
@@ -1268,7 +1169,6 @@ def evaluation_summary(db_path=DEFAULT_DB, period=None):
 
 
 evaluation_status = evaluation_summary
-evaluation_report_summary = evaluation_summary
 get_evaluation_summary = evaluation_summary
 
 
@@ -1292,38 +1192,10 @@ def list_evaluations(db_path=DEFAULT_DB, limit=100, **kwargs):
     return out
 
 
-list_evaluation_reports = list_evaluations
-get_evaluations = list_evaluations
-
 # Autopsy-style summary alias
-def autopsy_summary_evaluation(db_path=DEFAULT_DB):
-    return evaluation_summary(db_path)
 
 
 # Classes for detector-like usage
-class MLEvaluator:
-    def __init__(self, db_path=DEFAULT_DB, **kwargs):
-        self.db_path = db_path
-        self.kwargs = kwargs
-
-    def evaluate(self, *a, **k):
-        return evaluate(db_path=self.db_path, **self.kwargs, **k)
-
-    def run(self, *a, **k):
-        return self.evaluate(*a, **k)
-
-
-class EvaluationEngine(MLEvaluator):
-    pass
-
-
-class ChampionChallenger(MLEvaluator):
-    def champion_challenger(self, *a, **k):
-        return evaluate(db_path=self.db_path, **self.kwargs, **k)
-
-
-class ModelEvaluator(MLEvaluator):
-    pass
 
 
 # Export all

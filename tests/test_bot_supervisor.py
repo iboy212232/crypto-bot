@@ -209,17 +209,34 @@ class LockTests(Base):
         thread.join()
         return not got[0]
 
-    def test_resets_run_under_the_bot_lock(self):
+    def test_reset_runs_in_background_and_blocks_only_the_start(self):
         from settings_admin import maintenance
+        self.bot.start = gui_app.Bot.start.__get__(self.bot)
         for route, name in (("/api/admin/reset/paper", "reset_paper"),
                             ("/api/admin/reset/ml-events", "reset_ml_events")):
-            held = []
-            with patch.object(maintenance, name,
-                              side_effect=lambda **_: held.append(self.held_elsewhere()) or {}), \
+            release = threading.Event()
+            with patch.object(maintenance, name, side_effect=lambda **_: release.wait(10) and {"n": 1}), \
+                    patch.object(gui_app.subprocess, "Popen") as popen, \
                     patch.object(gui_app.Handler, "_admin_ok", return_value=True), \
                     patch.object(gui_app.Handler, "_read_small", return_value=b'{"apply": true}'):
-                self.assertTrue(self.post(route)["ok"], route)
-            self.assertEqual(held, [True], route)
+                op = self.post(route)["op"]
+                self.assertFalse(self.held_elsewhere(), route)       # panel odpowiada w trakcie
+                self.assertFalse(self.bot.start()[0], route)
+                self.assertFalse(self.post(route)["ok"], route)      # drugi reset naraz
+                popen.assert_not_called()
+                release.set()
+                for _ in range(200):
+                    if not self.bot.resetting():
+                        break
+                    threading.Event().wait(0.01)
+            self.assertEqual(maintenance.status(op)["result"], {"n": 1})
+            self.assertFalse(self.bot.resetting())
+
+    def test_reset_is_refused_while_the_bot_runs(self):
+        self.bot.running.return_value = True
+        with patch.object(gui_app.Handler, "_admin_ok", return_value=True), \
+                patch.object(gui_app.Handler, "_read_small", return_value=b'{"apply": true}'):
+            self.assertFalse(self.post("/api/admin/reset/paper")["ok"])
 
     def test_start_and_stop_are_atomic_with_desired(self):
         for route, name in (("/api/start", "start"), ("/api/stop", "stop")):

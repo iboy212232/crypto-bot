@@ -87,6 +87,12 @@ class AuditTests(unittest.TestCase):
             finally:
                 con.close()
 
+    def test_outbox_lives_next_to_the_memory_state(self):
+        import memory
+        with patch.object(memory, "STATE_FILE", str(self.root / "dex_memory.json")):
+            memory._queue_outbox({"action": "record"})
+        self.assertTrue((self.root / "dex_memory_outbox.sqlite3").is_file())
+
     def test_outage_does_not_extend_cooldown(self):
         import memory
         from contextlib import chdir

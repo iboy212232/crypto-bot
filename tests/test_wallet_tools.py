@@ -52,7 +52,7 @@ class GrowthReportTests(DedupeCase):
         source = (ROOT / "tools" / "wallet_growth_report.py").read_text(encoding="utf-8")
         proc = subprocess.run(
             [sys.executable, "-I", "-B", "-", "--db", self.db, "--hours", "48", "--json"],
-            input=source, capture_output=True, text=True, timeout=60, cwd="/")
+            input=source, capture_output=True, encoding="utf-8", timeout=60, cwd="/")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("wallets", json.loads(proc.stdout))
         self.assertEqual(hashlib.sha256(open(self.db, "rb").read()).hexdigest(), before)

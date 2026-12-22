@@ -88,7 +88,7 @@ def _connect():
             _LAST_DB_ERROR = str(e)
             raise
     import sqlite3
-    path = Path("dex_memory.sqlite3")
+    path = Path(STATE_FILE).with_name("dex_memory.sqlite3")      # na wolumenie danych
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path))
     con.row_factory = sqlite3.Row
@@ -689,7 +689,7 @@ def sync_outbox():
     dbm = _db_module()
     if dbm is None:
         return 0
-    path = Path("dex_memory_outbox.sqlite3")
+    path = Path(STATE_FILE).with_name("dex_memory_outbox.sqlite3")
     if not path.exists():
         return 0
     import sqlite3
@@ -732,7 +732,7 @@ def sync_outbox():
 
 def _queue_outbox(payload):
     import sqlite3
-    path = Path("dex_memory_outbox.sqlite3")
+    path = Path(STATE_FILE).with_name("dex_memory_outbox.sqlite3")
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path))
     try:

@@ -2,7 +2,7 @@
 
 Aktualny `docker-compose.yml` ma dwie usługi: `webui` (panel + bot) i `ntfy`.
 **Postgres i Redis zostały usunięte ze stacku**: kod ich nie używa. Poprzedni
-plik z Postgresem jest zachowany jako `docker-compose.old.yml`.
+plik z Postgresem jest w historii gita: `git show 1eb8a1f:docker-compose.old.yml`.
 
 ## 1. Gdzie są dane
 
@@ -40,7 +40,7 @@ instancji bota ze wspólną pamięcią. Przy jednej instancji SQLite jest prosts
 i wystarcza.
 
 Żeby go włączyć, trzeba dodać serwis `postgres:16-alpine` do compose
-(wzór w `docker-compose.old.yml`), ustawić `POSTGRES_PASSWORD` i `DATABASE_URL`
+(wzór: `git show 1eb8a1f:docker-compose.old.yml`), ustawić `POSTGRES_PASSWORD` i `DATABASE_URL`
 oraz osobno zmigrować dane z SQLite. `ml/ml_base/db.py` wywołuje `init_schema()`
 przy każdym `connect()`, więc **nigdy nie kieruj `DATABASE_URL` do bazy Market Data**.
 
@@ -79,5 +79,5 @@ Backup sprzed migracji (Etap 2D-A, zweryfikowany, nieodtwarzany):
 ## 6. Rollback
 
 1. `docker compose down` (bez `-v`).
-2. Przywróć `docker-compose.old.yml` jako `docker-compose.yml`.
+2. `git show 1eb8a1f:docker-compose.old.yml > docker-compose.yml`
 3. `docker compose up -d --build` (to przywraca też serwis `db` i wymaga `POSTGRES_PASSWORD`).
