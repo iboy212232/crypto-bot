@@ -2029,16 +2029,6 @@ def copy_observability_snapshot(db_path=DEFAULT_DB) -> dict:
             row = con.execute(sql, params).fetchone()
             return int(row[0]) if row and row[0] is not None else 0
 
-        def has_table(name):
-            try:
-                if "postgres" in str(getattr(con, "backend", "")).lower():
-                    sql = "SELECT 1 FROM information_schema.tables WHERE table_name=?"
-                else:
-                    sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
-                return con.execute(sql, (name,)).fetchone() is not None
-            except Exception:
-                return False
-
         decisions = {}
         for row in con.execute(
                 f"SELECT decision,COUNT(*) FROM {COPY_DECISIONS_TABLE} "
@@ -2058,9 +2048,6 @@ def copy_observability_snapshot(db_path=DEFAULT_DB) -> dict:
             "quote_stale_rate": None,
             "provider_error_rate": None,
             "duplicates_blocked": reasons.get(REASON_DUPLICATE, 0),
-            "reconciliation_mismatch": None if not has_table("copy_live_reconciliations")
-            else count("SELECT COUNT(*) FROM copy_live_reconciliations "
-                       "WHERE status IN ('RECONCILIATION_REQUIRED','UNKNOWN')"),
         }
     finally:
         con.close()

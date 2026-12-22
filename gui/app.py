@@ -338,14 +338,10 @@ def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100,
                                OHLCV_CACHE_MAX)
     return {"candles": parsed, "stale": False, "error": None}
 
-def get_ohlcv(*args, **kwargs):
-    return fetch_ohlcv(*args, **kwargs)
-
 
 ohlcv = fetch_ohlcv
 
 # Backwards-friendly aliases used by tests / future UI code.
-fetch_position_ohlcv = fetch_ohlcv
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
 # Historia PAPER jest w ledgerze (baza), nie w CSV; LIVE nadal w CSV.
@@ -691,7 +687,6 @@ def _shadow_payload():
 def _stage_file():
     return config_get("DEX_LIVE_STAGE_FILE", "") or os.path.join(
         os.path.dirname(path(STATE_FILE)), "dex_live_stage.json")
-
 
 
 def _live_readiness(state, mode, wallet):
@@ -1100,27 +1095,11 @@ def _copy_trading_payload() -> dict:
         metrics = copy_observability_snapshot()
         decisions = list_copy_decisions(limit=100) or []
         paper = {"available": False, "positions": [], "summary": None}
-        live = {"available": False, "status": "LIVE_DISABLED", "orders": []}
         try:
             from ml.ml_base.copy_paper import PaperPositionManager
             pm = PaperPositionManager()
             paper = {"available": True, "positions": pm.positions(),
                      "fills": pm.fills(limit=100), "summary": pm.summary()}
-        except Exception:
-            pass
-        try:
-            from ml.ml_base.copy_live import LiveExecutionAdapter, LiveKillSwitch
-            live_adapter = LiveExecutionAdapter()
-            h = live_adapter.health()
-            live = {
-                "available": True,
-                "status": "LIVE_ARMED" if h["live_ready"] else "LIVE_DISABLED",
-                "reason": ", ".join(h["reasons"]) if h["reasons"] else None,
-                "key_status": h["key_status"],
-                "orders": live_adapter.list_orders(limit=100),
-                "reconciliations": live_adapter.list_reconciliations(limit=100),
-                "kill_switch_active": LiveKillSwitch().is_active(),
-            }
         except Exception:
             pass
         jupiter = {"available": False, "status": "UNKNOWN"}
@@ -1149,8 +1128,7 @@ def _copy_trading_payload() -> dict:
             "paper": True,
             "module_status": module,
             "mode": "PAPER",
-            "live_status": live["status"],
-            "live": live,
+            "live_status": "LIVE_DISABLED",
             "paper_positions": paper,
             "decisions": decisions,
             "jupiter": jupiter,
@@ -1166,44 +1144,6 @@ def _copy_trading_payload() -> dict:
         return {"available": False}
 
 
-_MARKET_DATA_HEALTH = {
-    "geckoterminal": {"provider": "geckoterminal", "status": "UNKNOWN", "last_success": None,
-                      "last_error": None, "consecutive_failures": 0, "stale": True},
-    "dexscreener": {"provider": "dexscreener", "status": "UNKNOWN", "last_success": None,
-                    "last_error": None, "consecutive_failures": 0, "stale": True},
-}
-
-
-def _record_market_data_health(provider, ok, status_code=None, error=None, latency_ms=None):
-    p = str(provider or "").lower()
-    if p not in _MARKET_DATA_HEALTH:
-        _MARKET_DATA_HEALTH[p] = {"provider": p, "status": "UNKNOWN", "last_success": None,
-                                   "last_error": None, "consecutive_failures": 0, "stale": True}
-    h = _MARKET_DATA_HEALTH[p]
-    now = time.time()
-    if ok:
-        h["status"] = "OK"
-        h["last_success"] = now
-        h["last_error"] = None
-        h["consecutive_failures"] = 0
-        h["stale"] = False
-    else:
-        h["consecutive_failures"] = int(h.get("consecutive_failures") or 0) + 1
-        h["last_error"] = f"HTTP {status_code}" if isinstance(status_code, int) else "provider request failed"
-        if status_code == 429:
-            h["status"] = "RATE_LIMITED"
-        elif status_code and int(status_code) >= 500:
-            h["status"] = "DEGRADED"
-        elif error and "dns" in str(error).lower():
-            h["status"] = "DNS_FAILURE"
-        else:
-            h["status"] = "DOWN" if h["consecutive_failures"] >= 2 else "DEGRADED"
-        h["stale"] = True
-    if latency_ms is not None:
-        h["last_latency_ms"] = latency_ms
-    return dict(h)
-
-
 def _provider_health_payload(rpc_health: dict = None) -> dict:
     """Provider health panel (C4/D1): RPC, market data, wallet data."""
     if rpc_health is None:
@@ -1211,17 +1151,12 @@ def _provider_health_payload(rpc_health: dict = None) -> dict:
             "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
         }
     out = {"rpc": rpc_health, "market_data": {}, "wallet_data": {}}
-    # Market data sources (per capability, never RPC substitutes).
-    market_sources = {name: dict(info) for name, info in _MARKET_DATA_HEALTH.items()}
-    out["market_data_sources"] = market_sources
     out["capabilities"] = {
         "solana_rpc": {
             "status": "OK" if (rpc_health.get("providers") and any(p.get("status") == "healthy" for p in rpc_health.get("providers", []))) else ("DOWN" if rpc_health.get("providers") else "UNKNOWN"),
             "active": rpc_health.get("active"),
             "failover_count": rpc_health.get("failover_count", 0),
         },
-        "geckoterminal": market_sources.get("geckoterminal", {"status": "UNKNOWN"}),
-        "dexscreener": market_sources.get("dexscreener", {"status": "UNKNOWN"}),
     }
     try:
         if _HAVE_ONCHAIN and onchain_summary is not None:
@@ -1230,37 +1165,6 @@ def _provider_health_payload(rpc_health: dict = None) -> dict:
                 "available": True,
                 "last_success": summ.get("last_success"),
                 "last_error": "provider request failed" if summ.get("last_error") else None,
-                "stale": bool(summ.get("stale", False)),
-            }
-        else:
-            out["market_data"] = {"available": False, "stale": True}
-    except Exception:
-        out["market_data"] = {"available": False, "stale": True}
-    try:
-        if _HAVE_ONCHAIN and WALLET_ADDRESS:
-            latest = latest_wallet_snapshot(WALLET_ADDRESS)
-            if isinstance(latest, dict) and latest.get("ts") is not None:
-                age = max(0.0, time.time() - float(latest.get("ts")))
-                out["wallet_data"] = {
-                    "available": True,
-                    "last_success": latest.get("ts"),
-                    "last_poll_age_sec": age,
-                    "stale": age > 300.0,
-                }
-            else:
-                out["wallet_data"] = {"available": False, "stale": True}
-        else:
-            out["wallet_data"] = {"available": False, "stale": True}
-    except Exception:
-        out["wallet_data"] = {"available": False, "stale": True}
-    return out
-    try:
-        if _HAVE_ONCHAIN and onchain_summary is not None:
-            summ = onchain_summary() or {}
-            out["market_data"] = {
-                "available": True,
-                "last_success": summ.get("last_success"),
-                "last_error": summ.get("last_error"),
                 "stale": bool(summ.get("stale", False)),
             }
         else:
@@ -1784,9 +1688,6 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
     }
 
 # Backwards-friendly aliases.
-_trade_history_chart_payload = _trade_chart_payload
-_closed_trade_chart_payload = _trade_chart_payload
-_history_chart_payload = _trade_chart_payload
 
 def _strategy_intelligence_payload() -> dict:
     """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
@@ -2774,13 +2675,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             action = str(payload.get("action") or "").strip().lower()
             # Live may never be enabled through the GUI/API.
-            if "live" in action and action not in ("kill_live", "live_kill"):
+            if "live" in action:
                 self._json({"ok": False, "msg": "LIVE cannot be enabled from GUI/API"}, 400)
                 return
             try:
                 from ml.ml_base.copy_trading import (
                     set_copy_module_status, set_copy_wallet_status)
-                from ml.ml_base.store import DEFAULT_DB
                 if action == "pause_module":
                     result = set_copy_module_status("PAUSED", reason=str(payload.get("reason") or ""))
                 elif action == "resume_module":
@@ -2793,11 +2693,6 @@ class Handler(BaseHTTPRequestHandler):
                     result = set_copy_wallet_status(
                         str(payload.get("address") or "").strip(),
                         "PAUSED" if action == "pause_wallet" else "ACTIVE")
-                elif action in ("kill_live", "live_kill"):
-                    from ml.ml_base.copy_live import LiveKillSwitch
-                    LiveKillSwitch(db_path=DEFAULT_DB).activate(
-                        str(payload.get("reason") or "gui kill switch"), "gui")
-                    result = {"kill_switch": "ACTIVE"}
                 else:
                     self._json({"ok": False, "msg": "nieznana akcja copy"}, 400)
                     return

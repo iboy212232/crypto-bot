@@ -59,8 +59,6 @@ def on_paper_decision(decision_id: str, features: dict, db_path=DEFAULT_DB,
         decision_id, candidate_id, result["estimated_net_return_pct"], db_path,
         model_id=result.get("model_id"), model_version=result.get("model_version"),
         schema_version=result.get("schema_version"), regime=result.get("regime"),
-        uncertainty=result.get("uncertainty"),
-        probability_positive=result.get("probability_positive"),
         prediction_timestamp=result.get("prediction_timestamp"),
     )
     return result

@@ -363,7 +363,7 @@ button{background:var(--elev);border:1px solid var(--line);border-radius:12px;mi
 button:hover:not(:disabled){background:var(--elev);border-color:var(--accent);box-shadow:none}
 button.primary,button.primary:hover:not(:disabled){background:var(--accent);border-color:var(--accent);color:#0B0E14}
 button.primary:hover:not(:disabled){filter:brightness(1.1)}
-button.danger,#a_apply,#forward_pause,[data-copy-action=emergency_stop],[data-copy-action=kill_live]{color:var(--neg);background:rgba(255,100,124,.1);border-color:rgba(255,100,124,.4)}
+button.danger,#a_apply,#forward_pause,[data-copy-action=emergency_stop]{color:var(--neg);background:rgba(255,100,124,.1);border-color:rgba(255,100,124,.4)}
 button.sort-btn{min-height:0;background:transparent;border:0;font-weight:600}
 button.sort-btn:hover:not(:disabled){background:transparent}
 input,select,textarea,.field input,.field select,.st-in,.deposit input,#global_search,.field input[type=search]{background:var(--elev);border:1px solid var(--line);border-radius:12px;color:var(--txt)}
@@ -792,7 +792,6 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       <button type="button" data-copy-action="emergency_stop">Stop awaryjny</button>
       <button type="button" data-copy-action="reset_emergency" hidden>Zdejmij stop awaryjny</button>
       <span class="hint">Pauza i stop blokują nowe kupna. Skopiowane pozycje nadal się sprzedają.</span>
-      <button type="button" data-copy-action="kill_live">Kill switch Live</button>
       <span class="hint">Live nie może być włączony z GUI.</span>
     </div>
     <div class="pad" id="copy_stats" hidden>
@@ -835,7 +834,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       </div>
       <div id="ss_kpi" class="pad" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px"></div>
     </section>
-    <section style="grid-column:1/-1"><h2>Skumulowany PnL w ciągu dnia (<span id="ss_unit">USD</span>)</h2><div class="pad" id="ss_curve"></div></section>
+    <section style="grid-column:1/-1"><h2 id="ss_curve_title">Skumulowany PnL w ciągu dnia</h2><div class="pad" id="ss_curve"></div></section>
     <section><h2>PnL wg godziny</h2><div class="pad" id="ss_hours"></div></section>
     <section><h2>PnL dzienny (kliknij słupek, aby otworzyć dzień)</h2><div class="pad" id="ss_days"></div></section>
     <section><h2>PnL miesięczny</h2><div class="pad" id="ss_months"></div></section>
@@ -1774,7 +1773,9 @@ function render(s) {
   }
   document.querySelectorAll('[data-copy-action]').forEach(button => {
     const act = button.dataset.copyAction;
-    if (act === 'reset_emergency') button.hidden = (copy.module_status || {}).status !== 'EMERGENCY';
+    const emergency = (copy.module_status || {}).status === 'EMERGENCY';
+    if (act === 'reset_emergency') button.hidden = !emergency;
+    if (act === 'pause_module' || act === 'resume_module') button.disabled = emergency;     // najpierw reset
     button.onclick = () => {
       if (act !== 'reset_emergency' || confirm('Zdjąć stop awaryjny? Moduł przejdzie w pauzę, kopiowanie wznowisz osobno.')) copyControl(act);
     };
@@ -2815,7 +2816,7 @@ function ssTable(el, head, rows) {
 const ssPnl = v => v == null ? '–' : `<span style="color:var(${v >= 0 ? '--pos' : '--neg'})">${v >= 0 ? '+' : ''}${v.toFixed(SS.data.unit === 'SOL' ? 4 : 2)}</span>`;
 function ssRender() {
   const D = SS.data, d = D.detail;
-  $('ss_unit').textContent = D.unit;
+  $('ss_curve_title').textContent = `Skumulowany PnL w ciągu dnia (${D.unit})`;
   $('ss_day').innerHTML = D.days.map(x => `<option value="${x.day}">${x.day}</option>`).reverse().join('');
   ssBars($('ss_days'), D.days.slice(-60).map(x => ({label: x.day.slice(5), v: x.pnl, day: x.day, tip: `${x.day}: ${x.pnl} ${D.unit}, ${x.trades} transakcji, win ${x.win_rate}%`})), i => ssLoad(i.day));
   const per = (el, arr, unit) => { ssBars($(el + '_b'), arr.slice(-24).map(x => ({label: x.period.slice(unit), v: x.pnl, tip: `${x.period}: ${x.pnl} ${D.unit}, ${x.trades} transakcji, win ${x.win_rate}%`})));

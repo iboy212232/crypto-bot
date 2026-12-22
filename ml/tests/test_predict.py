@@ -15,6 +15,12 @@ from test_store import FEATURES
 
 @unittest.skipIf(joblib is None or pandas is None, "install optional ML requirements")
 class PredictionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.model = Path(tmp.name) / "candidate_x.joblib"
+        self.model.touch()
+
     def test_prediction_is_always_research_only(self):
         from ml.ml_base.predict import predict_candidate
 
@@ -23,10 +29,12 @@ class PredictionTests(unittest.TestCase):
                 return [1.25]
 
         artifact = {"model": FakeModel(), "schema_version": SCHEMA_VERSION, "report": {}}
-        with patch("joblib.load", return_value=artifact):
-            result = predict_candidate("not-read", FEATURES)
+        with patch("joblib.load", return_value=artifact) as load:
+            result = predict_candidate(self.model, FEATURES)
+            predict_candidate(self.model, FEATURES)
+        load.assert_called_once()                       # plik wczytany raz, nie na każdą predykcję
         self.assertEqual(result["estimated_net_return_pct"], 1.25)
-        self.assertEqual(result["candidate_id"], "not-read")
+        self.assertEqual(result["candidate_id"], "candidate_x.joblib")
         self.assertEqual(result["action"], "RESEARCH_ONLY")
         self.assertFalse(result["can_place_trade"])
 
@@ -35,7 +43,7 @@ class PredictionTests(unittest.TestCase):
 
         with patch("joblib.load", return_value={"schema_version": 1}):
             with self.assertRaisesRegex(ValueError, "incompatible"):
-                predict_candidate("not-read", FEATURES)
+                predict_candidate(self.model, FEATURES)
 
     def test_latest_candidate_skips_incompatible_and_rejected_artifacts(self):
         from ml.ml_base.predict import latest_candidate
@@ -58,8 +66,14 @@ class PredictionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             for name in artifacts:
                 (Path(directory) / name).touch()
-            with patch("joblib.load", side_effect=lambda p: artifacts[Path(p).name]):
+            with patch("joblib.load", side_effect=lambda p: artifacts[Path(p).name]) as load:
                 candidate = latest_candidate(directory)
+                latest_candidate(directory)
+                self.assertEqual(load.call_count, 4)
+                artifacts["candidate_newer.joblib"] = {
+                    **accepted, "report": {**accepted["report"], "created_at": 40}}
+                (Path(directory) / "candidate_newer.joblib").touch()
+                self.assertEqual(latest_candidate(directory)[1], "candidate_newer.joblib")
         self.assertEqual(
             candidate, (Path(directory) / "candidate_new.joblib", "candidate_new.joblib")
         )

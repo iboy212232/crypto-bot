@@ -48,10 +48,6 @@ def _dedup(urls):
     return out
 
 
-class RpcUnavailable(RuntimeError):
-    """Raised when every configured RPC endpoint fails for a request."""
-
-
 class RpcManager:
     """Thread-safe, in-memory RPC provider manager."""
 
@@ -189,24 +185,3 @@ class RpcManager:
                 "failover_count": self.failover_count,
                 "providers": rows,
             }
-
-    def test_endpoint(self, url: Optional[str] = None, timeout: float = 5.0):
-        target = _normalize(url) if url else (self._active or (self.endpoints[0] if self.endpoints else None))
-        if not target:
-            return False, "no endpoint configured"
-        started = time.time()
-        try:
-            r = requests.post(target, timeout=timeout, json={
-                "jsonrpc": "2.0", "id": 1, "method": "getHealth"})
-            r.raise_for_status()
-            data = r.json()
-            if isinstance(data, dict) and data.get("error"):
-                return False, "RPC returned an error"
-            latency_ms = (time.time() - started) * 1000.0
-            if target in self._health:
-                self._mark_success(target, latency_ms)
-            return True, f"ok ({latency_ms:.0f} ms)"
-        except Exception:  # noqa: BLE001
-            if target in self._health:
-                self._mark_failure(target)
-            return False, "RPC request failed"

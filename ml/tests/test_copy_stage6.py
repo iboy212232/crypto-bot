@@ -11,7 +11,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-from ml.ml_base import copy_live as cl
 from ml.ml_base import copy_trading as ct
 from ml.ml_base.copy_trading import (
     CopyWatchlist, copy_observability_snapshot, get_copy_module_status,
@@ -101,31 +100,12 @@ class Stage6Test(unittest.TestCase):
 
     # --- honest observability ----------------------------------------------
 
-    def test_snapshot_has_no_faked_reconciliation_metric(self):
+    def test_snapshot_has_no_faked_metrics(self):
         s = copy_observability_snapshot(db_path=self.db)
         self.assertEqual(s["observed_events"], 0)
         self.assertEqual(s["decisions"], {})
         self.assertIsNone(s["source_events_lag_sec"])
         self.assertIsNone(s["quote_stale_rate"])
-        self.assertIsNone(s["reconciliation_mismatch"])
-
-    def test_snapshot_counts_real_live_reconciliations(self):
-        import ml.ml_base.store as store
-        con = store.connect(self.db)
-        try:
-            cl._ensure_live_tables(con)
-            con.execute(
-                "INSERT INTO copy_live_reconciliations "
-                "(recon_id,intent_id,signature,expected_qty_raw,actual_qty_raw,"
-                " balance_before,balance_after,status,reason_codes,detail,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                ("r1", "i1", None, None, None, None, None,
-                 cl.S_RECON_REQUIRED, None, None, 1.0))
-            con.commit()
-        finally:
-            con.close()
-        self.assertEqual(
-            copy_observability_snapshot(self.db)["reconciliation_mismatch"], 1)
 
     # --- GUI payload -------------------------------------------------------
 
@@ -136,14 +116,6 @@ class Stage6Test(unittest.TestCase):
         paper.positions.return_value = []
         paper.fills.return_value = []
         paper.summary.return_value = {"realized_net_pnl_sol": 0.0}
-        live = mock.Mock()
-        live.health.return_value = {"live_ready": False,
-                                    "reasons": ["LIVE_DISABLED"],
-                                    "key_status": cl.KEY_STATUS_BLOCKED}
-        live.list_orders.return_value = []
-        live.list_reconciliations.return_value = []
-        kill = mock.Mock()
-        kill.is_active.return_value = False
         jup = mock.Mock()
         jup.health.return_value = {"last_status": "OK"}
         with (
@@ -159,8 +131,6 @@ class Stage6Test(unittest.TestCase):
             mock.patch.object(ct, "list_copy_decisions", return_value=[]),
             mock.patch("ml.ml_base.copy_paper.PaperPositionManager",
                        return_value=paper),
-            mock.patch.object(cl, "LiveExecutionAdapter", return_value=live),
-            mock.patch.object(cl, "LiveKillSwitch", return_value=kill),
             mock.patch("ml.ml_base.jupiter_quote.JupiterQuoteAdapter",
                        return_value=jup),
         ):
@@ -185,13 +155,14 @@ class Stage6Test(unittest.TestCase):
     # --- POST controls -----------------------------------------------------
 
     def test_post_rejects_live_enable(self):
-        handler = FakeHandler("/api/copy_controls", {"action": "enable_live"})
-        with mock.patch.object(ct, "set_copy_module_status") as setter:
-            self.app.Handler.do_POST(handler)
-        obj, code = handler.replies[0]
-        self.assertEqual(code, 400)
-        self.assertIn("LIVE", obj["msg"])
-        setter.assert_not_called()
+        for action in ("enable_live", "kill_live"):
+            handler = FakeHandler("/api/copy_controls", {"action": action})
+            with mock.patch.object(ct, "set_copy_module_status") as setter:
+                self.app.Handler.do_POST(handler)
+            obj, code = handler.replies[0]
+            self.assertEqual(code, 400)
+            self.assertIn("LIVE", obj["msg"])
+            setter.assert_not_called()
 
     def test_post_requires_gui_header(self):
         handler = FakeHandler("/api/copy_controls", {"action": "pause_module"},
@@ -210,15 +181,6 @@ class Stage6Test(unittest.TestCase):
         self.assertTrue(handler.replies[0][0]["ok"])
         setter.assert_called_once()
         self.assertEqual(setter.call_args.args[0], "PAUSED")
-
-    def test_post_kill_live_uses_gui_actor(self):
-        handler = FakeHandler("/api/copy_controls", {"action": "kill_live"})
-        kill = mock.Mock()
-        with mock.patch("ml.ml_base.copy_live.LiveKillSwitch", return_value=kill):
-            self.app.Handler.do_POST(handler)
-        self.assertTrue(handler.replies[0][0]["ok"])
-        kill.activate.assert_called_once()
-        self.assertEqual(kill.activate.call_args.args[1], "gui")
 
     def test_gui_has_no_signer_or_key_path(self):
         with open(self.app.__file__, encoding="utf-8") as fh:

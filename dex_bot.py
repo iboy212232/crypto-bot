@@ -430,12 +430,6 @@ COPY_PAPER_DETECTION_LATENCY_SEC = float(
     os.getenv("COPY_PAPER_DETECTION_LATENCY_SEC", "2"))
 COPY_PAPER_EXECUTION_LATENCY_SEC = float(
     os.getenv("COPY_PAPER_EXECUTION_LATENCY_SEC", "1"))
-# LIVE copy adapter is code-ready only. It stays disabled unless a user
-# explicitly enables it AND a reviewed key-management/signer is supplied.
-# There is no automatic Paper -> Live switch.
-COPY_LIVE_ENABLED = os.getenv("COPY_LIVE_ENABLED", "").upper() == "YES" \
-    and os.getenv("LIVE_CONFIRM", "").upper() == "YES"
-
 try:  # kopiowanie jest opcjonalne, jego brak nie może wywalić bota
     from ml.ml_base.copy_trading import (
         CopyTrader, CopyWatchlist, CopyDecisionEngine, get_copy_module_status, EVENT_BUY,
@@ -444,13 +438,11 @@ try:  # kopiowanie jest opcjonalne, jego brak nie może wywalić bota
     from ml.ml_base.wallet import WalletTracker
     from ml.ml_base.jupiter_quote import JupiterQuoteAdapter
     from ml.ml_base.copy_paper import PaperExecutionAdapter, PaperPositionManager
-    from ml.ml_base.copy_live import LiveExecutionAdapter, LiveKillSwitch
 except Exception as e:  # copy trading niedostępne - bot działa bez niego
     log.warning(f"copy trading disabled: {e}")
     CopyTrader = CopyWatchlist = CopyDecisionEngine = WalletTracker = None
     JupiterQuoteAdapter = None
     PaperExecutionAdapter = PaperPositionManager = None
-    LiveExecutionAdapter = LiveKillSwitch = None
     LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
 SOL_MINT = "So11111111111111111111111111111111111111112"
 # Shadow-live: obok wejścia papierowego zapisujemy prawdziwą wycenę Jupitera (quote-only, bez portfela).
@@ -1186,13 +1178,6 @@ class Engine:
         ) if PaperExecutionAdapter is not None else None
         self._copy_paper_positions = PaperPositionManager() \
             if PaperPositionManager is not None else None
-        # Always constructed without a signer/order provider/submitter.  The
-        # copy tick never invokes it; no real order can be created here.
-        self._copy_live = LiveExecutionAdapter(
-            enabled=COPY_LIVE_ENABLED,
-            max_quote_age_sec=COPY_MAX_QUOTE_AGE_SEC,
-            max_price_impact_pct=COPY_MAX_PRICE_IMPACT_PCT,
-        ) if LiveExecutionAdapter is not None else None
         self._copy_last_fills = []
         self._copy_prev = {}
         self._copy_last_fx = 0.0

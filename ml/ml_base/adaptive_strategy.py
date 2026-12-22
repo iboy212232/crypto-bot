@@ -24,7 +24,6 @@ an active kill switch all fall back to the baseline ranking.
 # - _ensure_table
 
 
-
 import json
 import math
 import sqlite3
@@ -440,23 +439,6 @@ def kill_switch(active=None, db_path=DEFAULT_DB):
 # State / persistence helpers
 # ---------------------------------------------------------------------------
 
-def _get_state(key, db_path=DEFAULT_DB, default=None):
-    try:
-        con = connect(db_path)
-        try:
-            _ensure_table(con)
-            row = con.execute(
-                "SELECT value FROM adaptive_state WHERE key=?", (key,)
-            ).fetchone()
-            if row is None:
-                return default
-            val = row["value"] if isinstance(row, sqlite3.Row) else row[0]
-            return val
-        finally:
-            con.close()
-    except Exception:
-        return default
-
 
 def _set_state(key, value, db_path=DEFAULT_DB):
     con = _connect(db_path)
@@ -621,11 +603,6 @@ def list_recommendations(db_path=DEFAULT_DB, limit=100, regime=None, mode=None):
 
 # Aliases for latest
 latest_recommendation = get_latest_recommendation
-get_recommendation = get_latest_recommendation
-latest_adaptive_recommendation = get_latest_recommendation
-get_adaptive_recommendation = get_latest_recommendation
-get_adaptive_recommendations = list_recommendations
-list_adaptive_recommendations = list_recommendations
 
 
 def rollback_to_baseline(db_path=DEFAULT_DB, recommendation_id=None, reason=None,
@@ -680,8 +657,6 @@ def rollback_to_baseline(db_path=DEFAULT_DB, recommendation_id=None, reason=None
 
 
 rollback = rollback_to_baseline
-rollback_adaptive = rollback_to_baseline
-revert_to_baseline = rollback_to_baseline
 
 
 def cooldown_active(last_ts, now=None, cooldown_sec=DEFAULT_COOLDOWN_SEC):
@@ -748,7 +723,6 @@ def compare_with_baseline(recommendation, baseline_ranking=None):
 
 compare_to_baseline = compare_with_baseline
 baseline_comparison = compare_with_baseline
-compare_baseline = compare_with_baseline
 
 
 def compare_with_engine(recommendation, engine_ranking=None, actual_ranking=None,
@@ -763,18 +737,6 @@ def compare_with_engine(recommendation, engine_ranking=None, actual_ranking=None
          "baseline_ranking": actual_ranking},
         baseline_ranking=actual_ranking,
     )
-
-
-compare_to_engine = compare_with_engine
-compare_engine = compare_with_engine
-engine_comparison = compare_with_engine
-compare_recommendation = compare_with_engine
-
-
-def is_baseline_recommendation(rec):
-    if isinstance(rec, dict):
-        return bool(rec.get("baseline", rec.get("baseline_used", False)))
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -1178,27 +1140,7 @@ def compute_adaptive_ranking(
 
 # Aliases for core function
 compute_ranking = compute_adaptive_ranking
-adaptive_ranking = compute_adaptive_ranking
-recommend_ranking = compute_adaptive_ranking
-adaptive_recommendation = compute_adaptive_ranking
-recommend = compute_adaptive_ranking
-adaptive_strategy_ranking = compute_adaptive_ranking
-strategy_ranking = compute_adaptive_ranking
 ranking = compute_adaptive_ranking
-compute_recommendation = compute_adaptive_ranking
-get_adaptive_ranking = compute_adaptive_ranking
-adaptive_engine_ranking = compute_adaptive_ranking
-observe_only_ranking = compute_adaptive_ranking
-
-
-def compute_and_record_adaptive_ranking(*args, **kwargs):
-    kwargs.setdefault("persist", True)
-    return compute_adaptive_ranking(*args, **kwargs)
-
-
-compute_and_record = compute_and_record_adaptive_ranking
-recommend_and_store = compute_and_record_adaptive_ranking
-compute_and_store = compute_and_record_adaptive_ranking
 
 
 # ---------------------------------------------------------------------------
@@ -1214,14 +1156,6 @@ def paper_advisory_enabled(db_path=DEFAULT_DB, mode=None):
     if last is not None:
         return str(last.get("mode", "")).upper() == MODE_PAPER_ADVISORY
     return False
-
-
-def observe_only(db_path=DEFAULT_DB):
-    return not paper_advisory_enabled(db_path=db_path)
-
-
-def is_observe_only(db_path=DEFAULT_DB):
-    return not paper_advisory_enabled(db_path=db_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1257,30 +1191,17 @@ class AdaptiveStrategyEngine:
         return rollback_to_baseline(db_path=self.db_path, **kwargs)
 
 
-AdaptiveEngine = AdaptiveStrategyEngine
-AdaptiveStrategy = AdaptiveStrategyEngine
-AdaptiveRankingEngine = AdaptiveStrategyEngine
-AdaptiveController = AdaptiveStrategyEngine
-
-
 # ---------------------------------------------------------------------------
 # Module-level convenience
 # ---------------------------------------------------------------------------
-
-def adaptive_status(db_path=DEFAULT_DB):
-    return {
-        "kill_switch": is_kill_switch_active(db_path=db_path),
-        "mode": DEFAULT_MODE,
-        "latest": get_latest_recommendation(db_path=db_path),
-    }
 
 
 __all__ = [
     "ADAPTIVE_VERSION", "ADAPTIVE_ALGORITHM_VERSION", "ALGORITHM_VERSION", "VERSION",
     "MODE_OBSERVE_ONLY", "MODE_PAPER_ADVISORY", "MODE_DISABLED",
     "DEFAULT_MIN_TRADES", "DEFAULT_MIN_MINTS", "DEFAULT_COOLDOWN_SEC",
-    "compute_adaptive_ranking", "compute_ranking", "adaptive_ranking",
-    "recommend_ranking", "record_recommendation", "get_latest_recommendation",
+    "compute_adaptive_ranking", "compute_ranking",
+    "record_recommendation", "get_latest_recommendation",
     "list_recommendations", "set_kill_switch", "is_kill_switch_active",
     "kill_switch", "rollback_to_baseline", "cooldown_active", "apply_hysteresis",
     "compare_with_baseline", "compare_with_engine", "AdaptiveStrategyEngine",
@@ -1295,72 +1216,35 @@ __all__ = [
 compute = compute_adaptive_ranking
 run = compute_adaptive_ranking
 evaluate = compute_adaptive_ranking
-analyze = compute_adaptive_ranking
-recommend_strategies = compute_adaptive_ranking
-recommend_strategy_ranking = compute_adaptive_ranking
 adaptive_strategy = compute_adaptive_ranking
 adaptive = compute_adaptive_ranking
-get_ranking = compute_adaptive_ranking
-get_recommendations_ranking = compute_adaptive_ranking
-build_ranking = compute_adaptive_ranking
-calculate_ranking = compute_adaptive_ranking
-rank_strategies = compute_adaptive_ranking
 rank = compute_adaptive_ranking
-decide_ranking = compute_adaptive_ranking
-observe = compute_adaptive_ranking
-observe_only_mode = observe_only
 is_enabled = lambda db_path=DEFAULT_DB: not is_kill_switch_active(db_path=db_path)
 enabled = is_enabled
 disabled = is_kill_switch_active
-adaptation_enabled = is_enabled
-adaptation_disabled = is_kill_switch_active
 
 # persistence aliases
 save = record_recommendation
-save_recommendation = record_recommendation
-store_recommendation = record_recommendation
-persist_recommendation = record_recommendation
-add_recommendation = record_recommendation
-insert_recommendation = record_recommendation
 
 # latest aliases
-get_latest = get_latest_recommendation
 latest = get_latest_recommendation
-get_last_recommendation = get_latest_recommendation
-last_recommendation = get_latest_recommendation
-current_recommendation = get_latest_recommendation
 current_ranking = get_latest_recommendation
 
 # list aliases
-get_recommendations = list_recommendations
-get_all_recommendations = list_recommendations
-all_recommendations = list_recommendations
-recommendations = list_recommendations
 history = list_recommendations
 
 # kill switch aliases
-set_kill = set_kill_switch
-disable = enable_kill_switch
 enable = disable_kill_switch
-activate_kill_switch = enable_kill_switch
-deactivate_kill_switch = disable_kill_switch
 
 # rollback aliases
-rollback_recommendation = rollback_to_baseline
-revert = rollback_to_baseline
-restore_baseline = rollback_to_baseline
 
 # comparison aliases
 compare = compare_with_engine
-compare_rankings = compare_with_engine
 diff = compare_with_baseline
 
 # class aliases
 Engine = AdaptiveStrategyEngine
 Adaptive = AdaptiveStrategyEngine
-AdaptiveEngineController = AdaptiveStrategyEngine
-AdaptiveStrategyController = AdaptiveStrategyEngine
-AdaptiveRanking = AdaptiveStrategyEngine
 
 
 def save_adaptive_profile(profile_id, mode, status, ranking, evidence=None,
@@ -1414,19 +1298,6 @@ def get_active_adaptive_profile(db_path=DEFAULT_DB):
         "rollback_reason": row["rollback_reason"],
     }
 
-
-def rollback_adaptive_profile(profile_id, reason, db_path=DEFAULT_DB):
-    con = connect(db_path)
-    try:
-        con.execute(
-            """UPDATE adaptive_profiles
-               SET status='ROLLED_BACK', rolled_back_at=?, rollback_reason=?
-               WHERE profile_id=?""",
-            (time.time(), str(reason), str(profile_id)),
-        )
-        con.commit()
-    finally:
-        con.close()
 
 DEFAULT_MAX_SWITCHES_PER_WINDOW = 3
 DEFAULT_SWITCH_WINDOW_SEC = 3600.0
