@@ -1,7 +1,10 @@
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import dex_bot
+from settings_admin import notify
 
 
 class LoopResilienceTests(unittest.TestCase):
@@ -25,6 +28,14 @@ class LoopResilienceTests(unittest.TestCase):
             dex_bot._loop_step("tick", lambda: ran.append(1))
         self.assertEqual(ran, [1])
         self.assertEqual(n.call_count, 1)
+
+    def test_every_emitted_event_is_known_to_notify(self):
+        root = Path(dex_bot.__file__).parent
+        names = set()
+        for file in (root / "dex_bot.py", *(root / "settings_admin").glob("*.py"), root / "gui" / "app.py"):
+            names |= set(re.findall(r'(?:_notify|\bemit)\(\s*"(\w+)"', file.read_text(encoding="utf-8")))
+        self.assertIn("loop_error", names)
+        self.assertEqual(names - set(notify.EVENTS), set())
 
 
 if __name__ == "__main__":

@@ -24,8 +24,10 @@ from typing import Any, Optional
 from .store import connect, DEFAULT_DB
 from .copy_trading import (
     DECISION_COPY_BUY, DECISION_COPY_SELL, DECISION_COPY_PARTIAL_SELL,
-    DECISION_REJECT_RISK, MODE_PAPER, SOL_MINT, LAMPORTS_PER_SOL,
-    _to_float,
+    DECISION_IGNORE, DECISION_REJECT_RISK, MODE_PAPER, SOL_MINT, LAMPORTS_PER_SOL,
+    COPY_DECISIONS_TABLE, EVENT_SELL, EVENT_REDUCE, EVENT_CLOSE,
+    REASON_DATA_UNAVAILABLE, REASON_FINALITY_UNKNOWN, REASON_NO_SIZING_DATA,
+    _ensure_copy_tables, _to_float,
 )
 
 
@@ -496,6 +498,37 @@ class PaperPositionManager:
 
     def __init__(self, db_path=DEFAULT_DB) -> None:
         self.db_path = db_path
+
+    def missed_exits(self) -> list[dict]:
+        """Sprzedaże portfeli bez papierowego wykonania, gdy pozycja nadal jest otwarta.
+
+        Zwraca sygnały gotowe do ponowienia, od najstarszego. Liczą się tylko decyzje
+        nowsze niż ostatnie kupno: starsze dotyczą poprzedniej, zamkniętej pozycji.
+        """
+        con = connect(self.db_path)
+        try:
+            _ensure_copy_tables(con)
+            _ensure_paper_tables(con)
+            rows = con.execute(
+                f"""SELECT d.event_id, d.signal_id, d.address, d.token, d.reason_codes, d.input_snapshot
+                    FROM {PAPER_POSITIONS_TABLE} p JOIN {COPY_DECISIONS_TABLE} d
+                      ON d.address=p.address AND d.token=p.mint
+                    WHERE p.qty_raw != '0' AND d.decision != ? AND d.input_snapshot IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM {PAPER_FILL_TABLE} f WHERE f.decision_id=d.decision_id)
+                      AND d.created_at > (SELECT MAX(b.created_at) FROM {PAPER_FILL_TABLE} b
+                          WHERE b.address=p.address AND b.mint=p.mint AND b.side='BUY')
+                    ORDER BY d.created_at""", (DECISION_IGNORE,)).fetchall()
+        finally:
+            con.close()
+        out = []
+        for row in rows:
+            snapshot = json.loads(row["input_snapshot"])
+            # Bez pewnych danych o sprzedaży portfela ponowienie nic nie zmieni.
+            hopeless = {REASON_DATA_UNAVAILABLE, REASON_FINALITY_UNKNOWN, REASON_NO_SIZING_DATA}
+            if (snapshot.get("event_type") in (EVENT_SELL, EVENT_REDUCE, EVENT_CLOSE)
+                    and not hopeless & set(json.loads(row["reason_codes"] or "[]"))):
+                out.append({**snapshot, **{k: row[k] for k in ("event_id", "signal_id", "address", "token")}})
+        return out
 
     def positions(self, address=None, include_closed=False, *, sizing_only=False) -> list[dict]:
         con = connect(self.db_path)

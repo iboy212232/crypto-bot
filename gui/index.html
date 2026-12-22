@@ -790,6 +790,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       <button type="button" data-copy-action="pause_module">Wstrzymaj moduł</button>
       <button type="button" data-copy-action="resume_module">Wznów moduł</button>
       <button type="button" data-copy-action="emergency_stop">Stop awaryjny</button>
+      <button type="button" data-copy-action="reset_emergency" hidden>Zdejmij stop awaryjny</button>
+      <span class="hint">Pauza i stop blokują nowe kupna. Skopiowane pozycje nadal się sprzedają.</span>
       <button type="button" data-copy-action="kill_live">Kill switch Live</button>
       <span class="hint">Live nie może być włączony z GUI.</span>
     </div>
@@ -833,7 +835,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
       </div>
       <div id="ss_kpi" class="pad" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px"></div>
     </section>
-    <section style="grid-column:1/-1"><h2>Skumulowany PnL w ciągu dnia (USD)</h2><div class="pad" id="ss_curve"></div></section>
+    <section style="grid-column:1/-1"><h2>Skumulowany PnL w ciągu dnia (<span id="ss_unit">USD</span>)</h2><div class="pad" id="ss_curve"></div></section>
     <section><h2>PnL wg godziny</h2><div class="pad" id="ss_hours"></div></section>
     <section><h2>PnL dzienny (kliknij słupek, aby otworzyć dzień)</h2><div class="pad" id="ss_days"></div></section>
     <section><h2>PnL miesięczny</h2><div class="pad" id="ss_months"></div></section>
@@ -1771,7 +1773,11 @@ function render(s) {
     }
   }
   document.querySelectorAll('[data-copy-action]').forEach(button => {
-    button.onclick = () => copyControl(button.dataset.copyAction);
+    const act = button.dataset.copyAction;
+    if (act === 'reset_emergency') button.hidden = (copy.module_status || {}).status !== 'EMERGENCY';
+    button.onclick = () => {
+      if (act !== 'reset_emergency' || confirm('Zdjąć stop awaryjny? Moduł przejdzie w pauzę, kopiowanie wznowisz osobno.')) copyControl(act);
+    };
   });
 
   const w = s.wallet || {};
@@ -1781,8 +1787,8 @@ function render(s) {
   const walletHoldingsRows = $('wallet_holdings_rows');
   if (!w.available) {
     walletBox.textContent = w.address
-      ? 'brak skonfigurowanego adresu portfela (WALLET_ADDRESS w .env)'
-      : 'moduł portfela niedostępny';
+      ? 'moduł portfela niedostępny'
+      : 'brak skonfigurowanego adresu portfela (WALLET_ADDRESS w .env)';
     walletBox.className = 'hint neg';
     walletRows.innerHTML = empty(2, '—');
     walletHoldings.hidden = true;
@@ -2052,7 +2058,7 @@ const ST_EVENTS = {
   needs_review: 'Transakcja wymaga sprawdzenia', kill_switch: 'Bot zatrzymany przez limit strat',
   execution_failed: 'Nieudana transakcja', backup_failed: 'Nieudana kopia zapasowa',
   position_closed: 'Zamknięta pozycja', bot_started: 'Start bota',
-  bot_stalled: 'Bot stoi (brak postępu pętli)', bot_restarted: 'Bot wznowiony przez panel',
+  bot_stalled: 'Bot stoi (brak postępu pętli)', loop_error: 'Błąd w pętli bota', bot_restarted: 'Bot wznowiony przez panel',
 };
 const ST_SRC = {panel: 'ustawione w panelu', env: 'z pliku .env', default: 'domyślne bota'};
 let stData = null;     // {settings, ntfy}
@@ -2245,9 +2251,22 @@ $('st_ntfy_test').onclick = async () => {
 };
 $('st_open_admin').onclick = () => { $('admin').hidden = false; adminLoad(); };
 $('a_goto_settings').onclick = () => { $('admin').hidden = true; showView('st'); };
+async function adminResetWait(op) {      // kopia przed resetem trwa nawet kilka minut
+  adminMsg('Reset w toku: najpierw kopia zapasowa. Start bota jest zablokowany.');
+  for (;;) {
+    await new Promise(r => setTimeout(r, 2000));
+    let s;
+    try { s = (await adminCall('/api/admin/backups?op=' + op)).op; } catch (e) { continue; }
+    if (s && s.status === 'running') continue;
+    if (s && s.status === 'done') { $('a_reset').textContent = JSON.stringify(s.result, null, 1); adminMsg('Reset wykonany'); }
+    else adminMsg(s ? s.error : 'Panel uruchomił się ponownie: nie wiadomo, czy reset się udał', true);
+    return;
+  }
+}
 async function adminReset(apply) {
   try {
     const j = await adminCall('/api/admin/reset/' + $('a_scope').value, {apply, confirm: $('a_confirm').value});
+    if (apply && j.op) return adminResetWait(j.op);
     $('a_reset').textContent = JSON.stringify(j, null, 1);
     adminMsg(apply ? 'Reset wykonany' : 'Podgląd: nic nie zmieniono');
   } catch (e) { adminMsg(e.message, true); }
@@ -2775,6 +2794,7 @@ function ssBars(el, items, onclick) {  // items: [{label, v, tip}]
 function ssCurve(el, pts) {
   if (!pts.length) { el.innerHTML = '<span class="dim">brak danych</span>'; return; }
   const W = Math.max(280, el.clientWidth - 32 || 640), H = 220, P = 34, t0 = pts[0].ts, t1 = Math.max(pts[pts.length - 1].ts, t0 + 1);
+  const dig = SS.data.unit === 'SOL' ? 4 : 0;
   const vals = [0, ...pts.map(p => p.cum)], lo = Math.min(...vals), hi = Math.max(...vals), r = (hi - lo) || 1;
   const X = t => P + (t - t0) / (t1 - t0) * (W - 2 * P), Y = v => H - P - (v - lo) / r * (H - 2 * P);
   const d = pts.map((p, i) => (i ? 'L' : 'M') + X(p.ts).toFixed(1) + ' ' + Y(p.cum).toFixed(1)).join('');
@@ -2786,18 +2806,19 @@ function ssCurve(el, pts) {
     <path d="${d}" fill="none" stroke="${c}" stroke-width="2"/>
     <text x="${P}" y="${H - 8}" fill="var(--dim)" font-size="10">${f(t0)}</text>
     <text x="${W - P}" y="${H - 8}" fill="var(--dim)" font-size="10" text-anchor="end">${f(t1)}</text>
-    <text x="4" y="${Y(hi) + 4}" fill="var(--dim)" font-size="10">${hi.toFixed(0)}</text>
-    <text x="4" y="${Y(lo) + 4}" fill="var(--dim)" font-size="10">${lo.toFixed(0)}</text></svg>`;
+    <text x="4" y="${Y(hi) + 4}" fill="var(--dim)" font-size="10">${hi.toFixed(dig)}</text>
+    <text x="4" y="${Y(lo) + 4}" fill="var(--dim)" font-size="10">${lo.toFixed(dig)}</text></svg>`;
 }
 function ssTable(el, head, rows) {
   el.innerHTML = rows.length ? `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<span class="dim">brak danych</span>';
 }
-const ssPnl = v => v == null ? '–' : `<span style="color:var(${v >= 0 ? '--pos' : '--neg'})">${v >= 0 ? '+' : ''}${v.toFixed(2)}</span>`;
+const ssPnl = v => v == null ? '–' : `<span style="color:var(${v >= 0 ? '--pos' : '--neg'})">${v >= 0 ? '+' : ''}${v.toFixed(SS.data.unit === 'SOL' ? 4 : 2)}</span>`;
 function ssRender() {
   const D = SS.data, d = D.detail;
+  $('ss_unit').textContent = D.unit;
   $('ss_day').innerHTML = D.days.map(x => `<option value="${x.day}">${x.day}</option>`).reverse().join('');
-  ssBars($('ss_days'), D.days.slice(-60).map(x => ({label: x.day.slice(5), v: x.pnl, day: x.day, tip: `${x.day}: ${x.pnl} USD, ${x.trades} transakcji, win ${x.win_rate}%`})), i => ssLoad(i.day));
-  const per = (el, arr, unit) => { ssBars($(el + '_b'), arr.slice(-24).map(x => ({label: x.period.slice(unit), v: x.pnl, tip: `${x.period}: ${x.pnl} USD, ${x.trades} transakcji, win ${x.win_rate}%`})));
+  ssBars($('ss_days'), D.days.slice(-60).map(x => ({label: x.day.slice(5), v: x.pnl, day: x.day, tip: `${x.day}: ${x.pnl} ${D.unit}, ${x.trades} transakcji, win ${x.win_rate}%`})), i => ssLoad(i.day));
+  const per = (el, arr, unit) => { ssBars($(el + '_b'), arr.slice(-24).map(x => ({label: x.period.slice(unit), v: x.pnl, tip: `${x.period}: ${x.pnl} ${D.unit}, ${x.trades} transakcji, win ${x.win_rate}%`})));
     ssTable($(el + '_t'), ['Okres', 'Dni', 'Transakcje', 'Win', 'PnL'], arr.slice().reverse().map(x => [x.period, x.days, x.trades, x.win_rate + '%', ssPnl(x.pnl)])); };
   for (const [el, arr, u] of [['ss_months', D.months, 2], ['ss_weeks', D.weeks, 5]]) {
     if (!$(el + '_b')) $(el).innerHTML = '<div id="' + el + '_b"></div><div id="' + el + '_t" style="max-height:220px;overflow:auto;margin-top:8px"></div>';
@@ -2812,7 +2833,7 @@ function ssRender() {
     k('Maks. obsunięcie', ssPnl(d.max_drawdown)), k('Śr. czas trzymania', d.avg_hold_min == null ? '–' : d.avg_hold_min + ' min'),
     k('Najlepsza', nm(d.best)), k('Najgorsza', nm(d.worst))].join('');
   ssCurve($('ss_curve'), d.curve);
-  ssBars($('ss_hours'), d.hours.map((v, h) => ({label: h, v, tip: `${h}:00 → ${v} USD`})));
+  ssBars($('ss_hours'), d.hours.map((v, h) => ({label: h, v, tip: `${h}:00 → ${v} ${D.unit}`})));
   ssTable($('ss_arms'), ['Strategia', 'Transakcje', 'Win', 'PnL'], d.arms.map(a => [esc(a.arm), a.trades, Math.round(100 * a.wins / a.trades) + '%', ssPnl(a.pnl)]));
   ssTable($('ss_reasons'), ['Powód', 'Transakcje', 'PnL'], d.reasons.map(q => [esc(q.reason), q.trades, ssPnl(q.pnl)]));
 }

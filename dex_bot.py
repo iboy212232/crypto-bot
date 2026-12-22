@@ -198,6 +198,7 @@ FEE = 0.005                 # opłata DEX + priority fee (na stronę)
 BASE_SLIP = 0.01            # bazowy poślizg 1%
 MAX_ENTRY_SLIPPAGE_PCT = float(os.getenv("MAX_ENTRY_SLIPPAGE_PCT", "10"))
 MAX_EXIT_JUMP = 50          # cena > 50x wejścia to zły tick, nie wynik (paper)
+NO_PRICE_CLOSE_MIN = 60      # tyle bez ceny, mimo działającego źródła, znaczy: tokenu nie da się sprzedać
 RUG_PENALTY = 0.5           # kara przy nagłym spadku płynności
 
 SCAN_SEC = float(os.getenv("SCAN_SEC", "150"))
@@ -437,7 +438,7 @@ COPY_LIVE_ENABLED = os.getenv("COPY_LIVE_ENABLED", "").upper() == "YES" \
 
 try:  # kopiowanie jest opcjonalne, jego brak nie może wywalić bota
     from ml.ml_base.copy_trading import (
-        CopyTrader, CopyWatchlist, CopyDecisionEngine,
+        CopyTrader, CopyWatchlist, CopyDecisionEngine, get_copy_module_status, EVENT_BUY,
         LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
     )
     from ml.ml_base.wallet import WalletTracker
@@ -655,7 +656,8 @@ RUGCHECK_RISKS = {
 RUGCHECK_IGNORE = {RUGCHECK_RISKS[k.strip()] for k in os.getenv("RUGCHECK_IGNORE", "").split(",")
                    if k.strip() in RUGCHECK_RISKS}
 
-BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState"}
+BAD_EXT = {"transferFeeConfig", "permanentDelegate", "transferHook", "nonTransferable", "defaultAccountState",
+           "pausableConfig"}      # emitent może wstrzymać transfery, czyli także sprzedaż
 
 class LiveSource:
     """Pobiera nowe pule i odpowiada za wstępną weryfikację bezpieczeństwa tokenów."""
@@ -978,7 +980,19 @@ def cheap_ok(p):
             and sells_ok and buyers_ok and p["price"] > 0)
 
 
+_SOL_MARKET = (0.0, {})      # (ważne do, dane); pusty wynik też, żeby awaria nie wstrzymywała pętli
+
+
 def _fetch_sol_market_data():
+    """Dane rynkowe SOL z pamięcią 60 s: pętla pyta o nie przy każdym wejściu."""
+    global _SOL_MARKET
+    if time.monotonic() >= _SOL_MARKET[0]:
+        data = _download_sol_market_data()
+        _SOL_MARKET = (time.monotonic() + 60, data)
+    return dict(_SOL_MARKET[1])
+
+
+def _download_sol_market_data():
     """Pobiera dane rynkowe SOL do klasyfikacji re?imu (best-effort, bez look-ahead)."""
     try:
         j = get_json(
@@ -1161,6 +1175,9 @@ class Engine:
         ) if CopyDecisionEngine is not None else None
         self._copy_quote_client = None
         self._jup_adapter_lock = threading.Lock()
+        self._no_price_since = {}                      # w pamięci: przestój bota się nie liczy
+        self._prices_alive = False
+        self._copy_lock = threading.Lock()             # źródło sygnałów i ponawianie sprzedaży
         self._copy_last_decisions = []
         self._copy_paper = PaperExecutionAdapter(
             detection_latency_sec=COPY_PAPER_DETECTION_LATENCY_SEC,
@@ -1452,6 +1469,7 @@ class Engine:
         with HEARTBEAT.timed("multi"):
             snaps = {p["pool"]: p for p in (src.multi(list(self.watch)) or [])}
         snap_at = time.monotonic()
+        self._prices_alive = any((p.get("price") or 0) > 0 for p in snaps.values())
         self.pulse()
         pend = [p["mint"] for pool, w in self.watch.items()
                 if w.get("safe") is None and start >= w.get("safety_retry_at", 0)
@@ -2102,6 +2120,17 @@ class Engine:
             self._live_wait_seen.pop(key, None)
         self._live_audit(status, key, p, reason, **extra)
 
+    def _abandon_live_entry(self, position, reason):
+        """Kupno na pewno nie doszło do skutku, więc wpis nie może zostać w ledgerze jako OPEN
+        (po restarcie blokowałby wejścia). Ledger sam odmówi, gdy wynik kupna nie jest pewny."""
+        if self.ledger is None:
+            return
+        self._fail_execution(position["position_id"], position.get("buy_exec_id"), reason)
+        try:
+            self.ledger.abandon_position(position["position_id"], reason)
+        except LedgerError as e:
+            log.error(f"[LIVE] nie porzucono wpisu {position.get('name')} w ledgerze: {e}")
+
     def _live_entry(self, key, p, position):
         """Pozycja LIVE powstaje wyłącznie po udanym kupnie. Nigdy PAPER."""
         blocker = self._live_entry_blocker(position["pool"], p, position["sol_target"])
@@ -2162,10 +2191,12 @@ class Engine:
                 prepare_result = self.ledger.prepare_execution(position_id, buy_intent)
                 if not prepare_result.may_submit:
                     log.error(f"[LIVE] BUY intent already exists for {position_id}: {prepare_result.status}")
+                    self._abandon_live_entry(position, "duplicate_buy_intent")
                     self._live_decide("WAIT", key, p, "duplicate_buy_intent")
                     return "WAIT"
             except LedgerError as e:
                 log.error(f"[LIVE] nie zapisano zamiaru kupna {position.get('name')} w ledgerze: {e}")
+                self._abandon_live_entry(position, "ledger_prepare_failed")
                 self._live_decide("WAIT", key, p, "ledger_prepare_failed")
                 return "WAIT"
         
@@ -2179,6 +2210,7 @@ class Engine:
         if not self._save():
             del self.live_review[key]
             self.done.discard(key)
+            self._abandon_live_entry(position, "intent_not_persisted")
             self._live_decide("WAIT", key, p, "intent_not_persisted")
             return "WAIT"
         self._live_audit("PENDING", key, p, "buy_intent", sol=position["sol_target"])
@@ -2199,6 +2231,7 @@ class Engine:
                 self.pos[key] = position
                 self._live_audit(status, key, p, reason, **detail)
             else:
+                self._abandon_live_entry(position, reason)
                 if status == "WAIT":
                     self.done.discard(key)
                 self._live_decide(status, key, p, reason, **detail)
@@ -2350,12 +2383,15 @@ class Engine:
         if not isfinite(price) or price <= 0:
             pos["awaiting_price"] = True
             pos["wait_reason"] = "missing_price"
+            self._close_without_price(key, pos)
             return
         if price > pos["ref"] * MAX_EXIT_JUMP:   # shortcut: pomijamy tick, pozycja czeka na rozsądną cenę
             pos["awaiting_price"] = True
             pos["wait_reason"] = "price_jump"
             log.warning(f"[PAPER] odrzucony tick {pos['name']}: {price:.3g} > {MAX_EXIT_JUMP}x wejścia")
+            self._close_without_price(key, pos)
             return
+        self._no_price_since.pop(key, None)
         pos.pop("awaiting_price", None)
         pos.pop("wait_reason", None)
         pos["last_price"] = price
@@ -2386,6 +2422,24 @@ class Engine:
             reason = "czas"
         if reason:
             self._close_position(key, pos, p, reason, held)
+
+    def _close_without_price(self, key, pos):
+        """Zamyka pozycję po terminie, gdy tylko jej token od NO_PRICE_CLOSE_MIN nie ma ceny.
+
+        Bez rynku nie ma komu sprzedać, więc wynik to prawie pełna strata (płynność 0).
+        shortcut: gdy bot śledzi wyłącznie martwe pule, czekamy; wystarcza, dopóki skan dodaje nowe.
+        """
+        now = self.now()
+        if not self._prices_alive:                  # awaria całego źródła to nie wina tokenu
+            self._no_price_since.pop(key, None)
+            return
+        since = self._no_price_since.setdefault(key, now)
+        held = (now - pos["t0"]) / 60
+        if held < ARMS[pos["arm"]]["max_min"] or now - since < NO_PRICE_CLOSE_MIN * 60:
+            return
+        price = min(pos.get("last_price") or pos["ref"], pos["ref"])
+        self._no_price_since.pop(key, None)
+        self._close_position(key, pos, {"price": price, "liq": 0, "liq_reported": True}, "brak-danych", held)
 
     def _close_position(self, key, pos, p, reason, held):
         """Zapisuje wynik papierowy i usuwa pozycję. p może być None po restarcie."""
@@ -3421,30 +3475,53 @@ class Engine:
             # gate. No signing, order submission or real execution exists.
             self._jupiter_adapter()
             try:
-                ctx = {
-                    "wallet_status": "ACTIVE",
-                    "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
-                    "slippage_bps": None,
-                    "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC,
-                }
-                self._process_copy_batch(addr, signals, ctx)
+                with self._copy_lock:
+                    self._process_copy_batch(addr, signals, self._copy_context())
             except Exception as e:
                 log.warning(f"copy_tick[{addr[:8]}]: decision/paper failed: {type(e).__name__}")
                 return False
         return True
 
+    @staticmethod
+    def _copy_context():
+        return {"wallet_status": "ACTIVE", "copy_capital_sol": COPY_MAX_TOTAL_EXPOSURE_SOL,
+                "slippage_bps": None, "max_quote_age_sec": COPY_MAX_QUOTE_AGE_SEC}
+
+    def copy_retry_exits(self):
+        """Ponawia skopiowane sprzedaże, które się nie odbyły (np. brak wyceny); inaczej
+        pozycja zostałaby otwarta na zawsze, bo portfel źródłowy już nie ma czego sprzedać."""
+        if not (COPY_DECISION_ENABLED and COPY_PAPER_EXECUTION_ENABLED and self._copy_decider
+                and self._copy_paper and self._copy_paper_positions):
+            return
+        for sig in self._copy_paper_positions.missed_exits():
+            self._jupiter_adapter()
+            with self._copy_lock:
+                self._process_copy_batch(sig["address"], [sig], {**self._copy_context(), "late_exit": True})
+                if any(f.get("status") == "FILLED" for f in self._copy_last_fills):
+                    log.info(f"[KOPIA] ponowiona sprzedaż {sig['token']} wykonana")
+
+    def _copy_buys_stopped(self):
+        """Pauza i stop awaryjny z panelu. Brak wpisu (nikt nie klikał) = kopiowanie działa."""
+        try:
+            return get_copy_module_status(self._copy_decider.db_path)["status"] in ("PAUSED", "EMERGENCY")
+        except Exception as e:
+            log.warning(f"[KOPIA] nie znam stanu modułu, wstrzymuję kupna: {type(e).__name__}")
+            return True
+
     def _process_copy_batch(self, addr, signals, ctx):
         # Apply each simulated fill before sizing or authorizing the next one.
         self._copy_last_decisions, self._copy_last_fills = [], []
+        stopped = {**ctx, "wallet_status": "PAUSED"} if self._copy_buys_stopped() else ctx
         for signal in signals:
+            sig_ctx = stopped if signal.get("event_type") == EVENT_BUY else ctx     # wyjścia zawsze
             positions = ({} if self._copy_paper_positions is None else
                          {r["mint"]: r for r in
                           self._copy_paper_positions.positions(address=addr, sizing_only=True)})
             decisions = self._copy_decider.decide_signals(
-                [signal], context=ctx, positions=positions, quote_client=self._copy_quote_client)
+                [signal], context=sig_ctx, positions=positions, quote_client=self._copy_quote_client)
             self._copy_last_decisions.extend(decisions)
             if COPY_PAPER_EXECUTION_ENABLED and self._copy_paper is not None:
-                self._copy_last_fills.extend(self._copy_paper.execute_decisions(decisions, context=ctx))
+                self._copy_last_fills.extend(self._copy_paper.execute_decisions(decisions, context=sig_ctx))
 
     # --- raport
     def report(self):
@@ -3530,6 +3607,18 @@ def _start_copy_thread(eng, interval=COPY_TICK_SEC):
     return thread
 
 
+def _start_copy_retry(eng, interval=60):
+    """Osobny wątek, bo w trybie webhook bez nowych transakcji nic innego się nie wykonuje."""
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                eng.copy_retry_exits()
+            except Exception:
+                log.exception("Błąd w ponawianiu skopiowanych sprzedaży")
+    threading.Thread(target=loop, daemon=True, name="copy-retry").start()
+
+
 def _watch_webhook(webhook_id: str, key: str):
     """Helius wyłącza webhook po serii błędów dostarczenia: sprawdzaj go co godzinę."""
     while True:
@@ -3590,6 +3679,9 @@ def _log_live_readiness(executor):
                   "doładuj portfel - sprzedaże są wstrzymane")
 
 
+COPY_HISTORY_DAYS = 30      # panel liczy z tych tabel statystyki decyzji, więc dłużej niż migawki
+
+
 def _prune_wallet_history():
     try:
         from ml.ml_base.wallet import prune_wallet_snapshots
@@ -3601,6 +3693,9 @@ def _prune_wallet_history():
                                         batch_size=10, pause_sec=0.5)
         log.info(f"[RETENCJA] portfele: usunięto {report['deleted_rows']} migawek, "
                  f"{report['deleted_changes']} zmian")
+        from ml.ml_base.copy_trading import prune_copy_history
+        log.info(f"[RETENCJA] kopiowanie: usunięto "
+                 f"{prune_copy_history(COPY_HISTORY_DAYS * 86400, pause_sec=0.5)}")
     except Exception as e:          # porządki nie mogą zatrzymać bota
         log.warning(f"[RETENCJA] portfele: pominięto: {e}")
 
@@ -3687,6 +3782,7 @@ def main():
         eng.quick_source = src
     _start_watchdog()
     log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
+    _start_copy_retry(eng)
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)

@@ -150,6 +150,19 @@ class ExecutionOutcomeTests(LiveTestCase):
                 self.assertEqual((self.engine.pos, self.engine.live_review), ({}, {}))
                 self.assertEqual(self.statuses()[-1], "ABANDONED")
                 self.assertIn(KEY, self.engine.done)
+                self.assertEqual(self.engine.ledger.load_open_positions(), [])
+                self.assertFalse(self.start().recovery_required)
+
+    def test_buy_that_was_never_sent_leaves_no_open_ledger_row(self):
+        self.executor.token_balance.side_effect = RuntimeError("RPC")
+        self.enter()
+        self.assertEqual(self.engine.ledger.load_open_positions(), [])
+        self.executor.token_balance.side_effect = None
+        with patch.object(self.engine, "_save", return_value=False):
+            self.enter()
+        self.executor.buy_sol.assert_not_called()
+        self.assertEqual(self.engine.ledger.load_open_positions(), [])
+        self.assertFalse(self.start().recovery_required)
 
     def test_ambiguous_results_need_review_and_block_next_entries(self):
         self.fail_with(jupiter_exec.JupiterError("/execute timeout"))

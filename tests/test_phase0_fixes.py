@@ -70,6 +70,7 @@ class DailyRetentionTests(unittest.TestCase):
         with patch.object(dex_bot, "TRADE_RETENTION_DAYS", trade_days), \
                 patch.object(dex_bot, "WALLET_RETENTION_DAYS", wallet_days), \
                 patch.object(dex_bot.trade_retention, "prune_configured"), \
+                patch("ml.ml_base.copy_trading.prune_copy_history", return_value={}), \
                 patch("ml.ml_base.wallet.prune_wallet_snapshots", **mock) as prune:
             worker = dex_bot.daily_retention(eng)
             if worker is not None:

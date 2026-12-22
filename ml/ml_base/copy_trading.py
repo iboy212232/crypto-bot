@@ -1261,6 +1261,19 @@ def record_copy_decision(decision: CopyDecision | dict,
                 (str(eid),),
             ).fetchone()
             if row is not None:
+                if data.get("decision") in (DECISION_COPY_SELL, DECISION_COPY_PARTIAL_SELL):
+                    # Ponowiona sprzedaż: ten sam wiersz, nowy wynik (patrz missed_exits).
+                    con.execute(
+                        f"""UPDATE {COPY_DECISIONS_TABLE} SET decision=?, amount_raw=?, quote_id=?,
+                            quote_age_ms=?, price_impact_pct=?, risk_approved=?, risk_result=?,
+                            reason_codes=? WHERE decision_id=? AND decision NOT IN (?,?)""",
+                        (str(data["decision"]), str(data.get("amount_raw")), data.get("quote_id"),
+                         _to_float(data.get("quote_age_ms")), _to_float(data.get("price_impact_pct")),
+                         1 if data.get("risk_approved") else 0,
+                         json.dumps(data.get("risk_result"), default=str),
+                         _decision_reason(data), str(row[0]),
+                         DECISION_COPY_SELL, DECISION_COPY_PARTIAL_SELL))
+                    con.commit()
                 return str(row[0])
         try:
             con.execute(
@@ -1494,7 +1507,9 @@ class CopyDecisionEngine:
         except Exception:
             return None
 
-    def _stale(self, sig, ts):
+    def _stale(self, sig, ts, ctx):
+        if ctx.get("late_exit"):        # spóźniona sprzedaż jest lepsza niż żadna
+            return False
         observed = _to_float(sig.get("observed_at") or sig.get("ts") or sig.get("block_time"))
         return observed is not None and ts - observed > self.max_event_age_sec
 
@@ -1512,6 +1527,8 @@ class CopyDecisionEngine:
                 "event_type": sig.get("event_type"),
                 "signature": sig.get("signature"),
                 "observed_at": sig.get("observed_at"),
+                "token_amount": sig.get("token_amount"),
+                "source_balance_before": sig.get("source_balance_before"),
                 "data_quality": sig.get("data_quality"),
                 "finality_status": sig.get("finality_status"),
                 "context_keys": sorted(ctx.keys()),
@@ -1543,7 +1560,7 @@ class CopyDecisionEngine:
             return CopyDecision(
                 DECISION_WAIT_FOR_DATA, **base,
                 reason_codes=[REASON_FINALITY_UNKNOWN])
-        if self._stale(sig, ts):
+        if self._stale(sig, ts, ctx):
             return CopyDecision(
                 DECISION_REJECT_STALE, **base,
                 reason_codes=[REASON_STALE_EVENT])
@@ -1663,7 +1680,7 @@ class CopyDecisionEngine:
             plan = self.plan(s, context=ctx, position=position)
             quote = None
             # Recheck inside decide after a potentially slow quote.
-            if not plan.get("error") and not self._stale(s, time.time() if now is None else now):
+            if not plan.get("error") and not self._stale(s, time.time() if now is None else now, ctx):
                 if client is not None:
                     quote = self._fetch_quote(plan, ctx.get("slippage_bps"), client=client)
                 else:
@@ -1835,22 +1852,24 @@ def consensus_signals(window_sec: float = 300.0, min_wallets: int = 2,
     wallets signalled within ``window_sec``. Computed only from persisted
     signals (no fabrication).
     """
-    try:
-        signals = list_copy_signals(limit=100000, db_path=db_path)
-    except Exception:
-        return []
     nnow = time.time() if now is None else float(now)
     cutoff = nnow - float(window_sec)
+    try:
+        con = connect(db_path)
+        try:
+            _ensure_copy_tables(con)
+            signals = [dict(r) for r in con.execute(
+                f"SELECT address, token, action, ts FROM {COPY_SIGNALS_TABLE} WHERE ts >= ?",
+                (cutoff,)).fetchall()]
+        finally:
+            con.close()
+    except Exception:
+        return []
     by_token: dict[str, set[str]] = {}
     first_ts: dict[str, float] = {}
     last_ts: dict[str, float] = {}
     for sig in signals or []:
-        try:
-            ts = float(sig.get("ts") or 0)
-        except (TypeError, ValueError):
-            continue
-        if ts < cutoff:
-            continue
+        ts = float(sig["ts"])
         if action and sig.get("action") != action:
             continue
         token = sig.get("token")
@@ -1899,16 +1918,16 @@ def get_copy_module_status(db_path=DEFAULT_DB) -> dict:
 
 
 def set_copy_module_status(status: str, actor: str = "gui", reason: str = None,
-                           db_path=DEFAULT_DB, now=None) -> dict:
+                           db_path=DEFAULT_DB, now=None, reset_emergency=False) -> dict:
     """Backend-only controls. Never accepts a Live enable action."""
     allowed = ("ACTIVE", "PAUSED", "DEGRADED", "EMERGENCY")
     if status not in allowed:
         raise ValueError(f"unsupported module status: {status}")
     current = get_copy_module_status(db_path=db_path).get("status")
-    if status == "ACTIVE" and current == "EMERGENCY":
-        # Emergency stop may only be cleared by an explicit backend action with
-        # a recorded reason. GUI/ML cannot silently resume after EMERGENCY.
-        raise ValueError("EMERGENCY requires explicit backend reset")
+    if current == "EMERGENCY" and status != "EMERGENCY" and not (reset_emergency and status == "PAUSED"):
+        # Emergency stop is cleared only by the explicit reset, which leads to
+        # PAUSED. Pause/resume cannot silently bring copying back.
+        raise ValueError("najpierw zdejmij stop awaryjny")
     now = time.time() if now is None else float(now)
     con = connect(db_path)
     try:
@@ -1933,6 +1952,43 @@ def set_copy_module_status(status: str, actor: str = "gui", reason: str = None,
     finally:
         con.close()
     return get_copy_module_status(db_path=db_path)
+
+
+def prune_copy_history(older_than_sec: float, db_path=DEFAULT_DB, batch_size: int = 1000,
+                       pause_sec: float = 0.0, now: Optional[float] = None) -> dict:
+    """Usuwa stare sygnały, zdarzenia, decyzje i audyt kopiowania; krótkie transakcje.
+
+    Decyzje tokenów z otwartą pozycją PAPER zostają: potrzebuje ich ponawianie sprzedaży.
+    """
+    from .copy_paper import PAPER_POSITIONS_TABLE, _ensure_paper_tables
+    cutoff = (time.time() if now is None else float(now)) - float(older_than_sec)
+    deleted = {}
+    con = connect(db_path)
+    try:
+        _ensure_copy_tables(con)
+        _ensure_paper_tables(con)
+        con.commit()
+        for table, key, column, extra in (
+                (COPY_SIGNALS_TABLE, "signal_id", "ts", ""),
+                (COPY_EVENTS_TABLE, "event_id", "observed_at", ""),
+                (COPY_AUDIT_TABLE, "audit_id", "ts", ""),
+                (COPY_DECISIONS_TABLE, "decision_id", "created_at",
+                 f" AND NOT EXISTS (SELECT 1 FROM {PAPER_POSITIONS_TABLE} p WHERE p.qty_raw != '0' "
+                 f"AND p.address={COPY_DECISIONS_TABLE}.address AND p.mint={COPY_DECISIONS_TABLE}.token)")):
+            deleted[table] = 0
+            while True:
+                cur = con.execute(
+                    f"DELETE FROM {table} WHERE {key} IN (SELECT {key} FROM {table} "
+                    f"WHERE {column} < ?{extra} LIMIT ?)", (cutoff, int(batch_size)))
+                con.commit()
+                deleted[table] += max(cur.rowcount, 0)
+                if cur.rowcount < batch_size:
+                    break
+                if pause_sec:
+                    time.sleep(pause_sec)
+    finally:
+        con.close()
+    return deleted
 
 
 def set_copy_wallet_status(address: str, status: str, actor: str = "gui",
@@ -2103,5 +2159,6 @@ __all__ = [
     "get_copy_module_status",
     "set_copy_module_status",
     "set_copy_wallet_status",
+    "prune_copy_history",
     "copy_observability_snapshot",
 ]

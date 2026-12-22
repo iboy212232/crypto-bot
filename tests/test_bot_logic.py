@@ -149,6 +149,53 @@ class ExitRuleTests(unittest.TestCase):
             engine._manage("pool-1|momentum_fast", pool(price=0, liq=0))
         engine._close_position.assert_not_called()
 
+    def _without_price(self, alive, minutes, tick=None):
+        """Pozycja bez użytecznej ceny przez podany czas; zwraca silnik."""
+        engine = dex_bot.Engine(persist=False)
+        engine._close_position = MagicMock()
+        with patch.object(engine, "now", return_value=0.0) as clock:
+            self._open(engine)
+            engine._prices_alive = alive
+            for minute in range(0, minutes + 1, 10):
+                clock.return_value = minute * 60.0
+                engine._manage("pool-1|momentum_fast", tick)
+        return engine
+
+    def test_position_without_price_is_closed_as_a_loss_after_the_limit(self):
+        self._without_price(True, 50)._close_position.assert_not_called()
+        for tick in (None, pool(price=1000.0)):             # brak ceny i odrzucony skok
+            args = self._without_price(True, 60, tick)._close_position.call_args.args
+            self.assertEqual((args[3], args[2]["liq"], args[2]["liq_reported"]), ("brak-danych", 0, True))
+            self.assertLessEqual(args[2]["price"], 1.0)
+
+    def test_close_without_price_books_almost_the_whole_stake_as_lost(self):
+        engine = dex_bot.Engine(persist=False)
+        engine._write_trade = MagicMock()
+        engine._prices_alive = True
+        with patch.object(dex_bot, "memory", None), patch.object(engine, "now", return_value=0.0) as clock:
+            self._open(engine)
+            engine._manage("pool-1|momentum_fast", None)
+            clock.return_value = 3600.0
+            engine._manage("pool-1|momentum_fast", None)
+        self.assertEqual(engine.pos, {})
+        self.assertLess(engine._write_trade.call_args.args[0]["pnl_pct"], -98)
+
+    def test_provider_outage_never_closes_positions(self):
+        self._without_price(False, 600)._close_position.assert_not_called()
+
+
+class SolMarketCacheTests(unittest.TestCase):
+    def test_failed_download_is_not_repeated_within_a_minute(self):
+        with patch.object(dex_bot, "_SOL_MARKET", (0.0, {})), \
+                patch.object(dex_bot, "get_json", return_value=None) as get, \
+                patch.object(dex_bot.time, "monotonic", return_value=1000.0) as clock:
+            dex_bot._fetch_sol_market_data()
+            dex_bot._fetch_sol_market_data()
+            self.assertEqual(get.call_count, 1)
+            clock.return_value = 1061.0
+            dex_bot._fetch_sol_market_data()
+            self.assertEqual(get.call_count, 2)
+
 
 class EntryPolicyTests(unittest.TestCase):
     @patch("dex_bot.PAPER_SINGLE_PER_MINT", False)

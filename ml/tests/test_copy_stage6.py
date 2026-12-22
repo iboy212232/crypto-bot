@@ -78,6 +78,12 @@ class Stage6Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_copy_module_status("ACTIVE", reason="", db_path=self.db)
         self.assertEqual(get_copy_module_status(self.db)["status"], "EMERGENCY")
+        with self.assertRaises(ValueError):         # pauza nie może być obejściem
+            set_copy_module_status("PAUSED", reason="", db_path=self.db)
+        with self.assertRaises(ValueError):
+            set_copy_module_status("ACTIVE", db_path=self.db, reset_emergency=True)
+        set_copy_module_status("PAUSED", db_path=self.db, reset_emergency=True)
+        self.assertEqual(set_copy_module_status("ACTIVE", db_path=self.db)["status"], "ACTIVE")
 
     def test_wallet_pause_resume_uses_public_address_only(self):
         CopyWatchlist(db_path=self.db).add(WALLET, label="kol")

@@ -902,7 +902,7 @@ def snapshot(include_copy=True):
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
         trade_sol=num(config_get("TRADE_SOL", "0.05")),
         status=status, pid=pid, ext_pid=ext,
-        state_age=state_age, champion=champion_from(paper),
+        state_age=state_age, champion=champion_from(paper[::-1]),     # silnik oczekuje od najstarszej
         live_net=round(num(state.get("live_net")), 6),
         fx=_fx_payload(), stage=_stage_payload(), shadow=_shadow_payload(),
         positions=positions, paper=paper_sum,
@@ -1459,29 +1459,31 @@ def _position_detail_payload(position_id=None, **kwargs):
 
 def _stats_payload(mode="paper", day=None):
     """Raport dzienny z historii transakcji: lista dni + szczegóły jednego dnia (czas lokalny serwera)."""
-    rows = read_live_rows() if mode == "live" else read_paper_rows()[0]
+    live = mode == "live"                  # LIVE rozlicza się w SOL i nie ma pnl_usd
+    rows = read_live_rows() if live else read_paper_rows()[0]
+    pnl_key, digits = ("pnl_sol", 6) if live else ("pnl_usd", 2)
+    money = lambda v: round(v, digits)
     days, by_day = {}, {}
     for r in rows:
         try:
-            ts, pnl = float(r.get("ts")), float(r.get("pnl_usd") or 0)
-            pct = float(r.get("pnl_pct") or 0)
+            ts, pnl = float(r.get("ts")), float(r.get(pnl_key) or 0)
         except (TypeError, ValueError):
             continue
         if not r.get("arm"):
             continue
         d = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-        by_day.setdefault(d, []).append((ts, pnl, pct, r))
+        by_day.setdefault(d, []).append((ts, pnl, r))
     for d, t in by_day.items():
-        days[d] = {"day": d, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
-                   "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1)}
-    out = {"mode": mode, "days": [days[d] for d in sorted(days)], "detail": None, "months": [], "weeks": []}
+        days[d] = {"day": d, "trades": len(t), "pnl": money(sum(x[1] for x in t)),
+                   "win_rate": round(100 * sum(1 for x in t if x[1] > 0) / len(t), 1)}
+    out = {"mode": mode, "unit": "SOL" if live else "USD", "days": [days[d] for d in sorted(days)], "detail": None, "months": [], "weeks": []}
     for key, fmt in (("months", "%Y-%m"), ("weeks", "%G-W%V")):
         g = {}
         for d, t in by_day.items():
             k = datetime.strptime(d, "%Y-%m-%d").strftime(fmt)
             g.setdefault(k, []).extend(t)
-        out[key] = [{"period": k, "trades": len(t), "pnl": round(sum(x[1] for x in t), 2),
-                     "win_rate": round(100 * sum(1 for x in t if x[2] > 0) / len(t), 1),
+        out[key] = [{"period": k, "trades": len(t), "pnl": money(sum(x[1] for x in t)),
+                     "win_rate": round(100 * sum(1 for x in t if x[1] > 0) / len(t), 1),
                      "days": sum(1 for d in by_day if datetime.strptime(d, "%Y-%m-%d").strftime(fmt) == k)}
                     for k, t in sorted(g.items())]
     day = day if day in by_day else (max(by_day) if by_day else None)
@@ -1489,34 +1491,34 @@ def _stats_payload(mode="paper", day=None):
         return out
     t = sorted(by_day[day], key=lambda x: x[0])
     cum, curve, hours, arms, reasons = 0.0, [], [0.0] * 24, {}, {}
-    for ts, pnl, pct, r in t:
+    for ts, pnl, r in t:
         cum += pnl
-        curve.append({"ts": ts, "cum": round(cum, 2)})
+        curve.append({"ts": ts, "cum": money(cum)})
         hours[datetime.fromtimestamp(ts).hour] += pnl
         a = arms.setdefault(r["arm"], {"arm": r["arm"], "trades": 0, "pnl": 0.0, "wins": 0})
-        a["trades"] += 1; a["pnl"] += pnl; a["wins"] += pct > 0
+        a["trades"] += 1; a["pnl"] += pnl; a["wins"] += pnl > 0
         k = r.get("reason") or "?"
         q = reasons.setdefault(k, {"reason": k, "trades": 0, "pnl": 0.0})
         q["trades"] += 1; q["pnl"] += pnl
     pnls = [x[1] for x in t]
-    holds = [float(x[3]["hold_min"]) for x in t if x[3].get("hold_min") not in (None, "")]
+    holds = [float(x[2]["hold_min"]) for x in t if x[2].get("hold_min") not in (None, "")]
     peak, dd = 0.0, 0.0
     for c in curve:
         peak = max(peak, c["cum"]); dd = min(dd, c["cum"] - peak)
     wins = [p for p in pnls if p > 0]; losses = [p for p in pnls if p <= 0]
     best = max(t, key=lambda x: x[1]); worst = min(t, key=lambda x: x[1])
-    brief = lambda x: {"name": x[3].get("name"), "arm": x[3].get("arm"), "pnl": round(x[1], 2)}
+    brief = lambda x: {"name": x[2].get("name"), "arm": x[2].get("arm"), "pnl": money(x[1])}
     out["detail"] = {
-        "day": day, "trades": len(t), "pnl": round(sum(pnls), 2),
+        "day": day, "trades": len(t), "pnl": money(sum(pnls)),
         "win_rate": round(100 * len(wins) / len(t), 1), "wins": len(wins), "losses": len(losses),
-        "avg_win": round(sum(wins) / len(wins), 2) if wins else None,
-        "avg_loss": round(sum(losses) / len(losses), 2) if losses else None,
+        "avg_win": money(sum(wins) / len(wins)) if wins else None,
+        "avg_loss": money(sum(losses) / len(losses)) if losses else None,
         "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
-        "max_drawdown": round(dd, 2), "avg_hold_min": round(sum(holds) / len(holds), 1) if holds else None,
+        "max_drawdown": money(dd), "avg_hold_min": round(sum(holds) / len(holds), 1) if holds else None,
         "best": brief(best), "worst": brief(worst), "curve": curve,
-        "hours": [round(h, 2) for h in hours],
-        "arms": sorted(({**a, "pnl": round(a["pnl"], 2)} for a in arms.values()), key=lambda a: -a["pnl"]),
-        "reasons": sorted(({**q, "pnl": round(q["pnl"], 2)} for q in reasons.values()), key=lambda q: -q["trades"]),
+        "hours": [money(h) for h in hours],
+        "arms": sorted(({**a, "pnl": money(a["pnl"])} for a in arms.values()), key=lambda a: -a["pnl"]),
+        "reasons": sorted(({**q, "pnl": money(q["pnl"])} for q in reasons.values()), key=lambda q: -q["trades"]),
     }
     return out
 
@@ -1926,6 +1928,7 @@ class Bot:
         self.proc = None
         self.logs = deque(maxlen=500)
         self.lock = threading.RLock()      # restart i nadzorca wołają start/stop pod blokadą
+        self._reset_op = None
         self._desired = None               # wartość z tej sesji, ważniejsza niż plik
         self._reset_backoff()
 
@@ -2006,8 +2009,25 @@ class Bot:
             self.pump(line.rstrip())
         self.pump(f"GUI: proces zakończony (kod {proc.wait()})")
 
+    def start_reset(self, work):
+        """Reset w tle (kopia bazy trwa minuty). Do jego końca ``start`` odmawia."""
+        from settings_admin import maintenance
+        with self.lock:
+            if self.resetting():
+                raise RuntimeError("reset już trwa")
+            if self.running() or external_pids():
+                raise RuntimeError("zatrzymaj bota przed resetem")
+            self._reset_op = maintenance.start_op(work, "reset")
+            return self._reset_op
+
+    def resetting(self):
+        from settings_admin import maintenance
+        return (maintenance.status(self._reset_op) or {}).get("status") == "running"
+
     def start(self, supervised=False):
         with self.lock:
+            if self.resetting():
+                return False, "trwa reset danych, poczekaj na jego koniec"
             if self.running():
                 return False, f"już działa (PID {self.proc.pid})"
             pids = external_pids()
@@ -2613,14 +2633,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
-                    if payload.get("apply") and (BOT.running() or external_pids()):
-                        raise RuntimeError("zatrzymaj bota przed resetem ML")
-                    from settings_admin import maintenance
-                    scope = {"ml-events": "events", "ml-evaluations": "evaluations",
-                             "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
-                    out = maintenance.reset_ml_events(apply=bool(payload.get("apply")),
-                                                      confirm=str(payload.get("confirm") or ""), scope=scope)
+                from settings_admin import maintenance
+                scope = {"ml-events": "events", "ml-evaluations": "evaluations",
+                         "ml-adaptive": "adaptive"}[self.path.rsplit("/", 1)[1]]
+                confirm = str(payload.get("confirm") or "")
+                if payload.get("apply"):
+                    out = {"op": BOT.start_reset(lambda: maintenance.reset_ml_events(
+                        apply=True, confirm=confirm, scope=scope))}
+                else:
+                    out = maintenance.reset_ml_events(scope=scope)
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2631,12 +2652,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self._read_small() or b"{}")
-                with BOT.lock:          # nadzorca nie wystartuje bota w trakcie
-                    if payload.get("apply") and (BOT.running() or external_pids()):
-                        raise RuntimeError("zatrzymaj bota przed resetem PAPER")
-                    from settings_admin import maintenance
-                    out = maintenance.reset_paper(apply=bool(payload.get("apply")),
-                                                  confirm=str(payload.get("confirm") or ""))
+                from settings_admin import maintenance
+                confirm = str(payload.get("confirm") or "")
+                if payload.get("apply"):
+                    out = {"op": BOT.start_reset(lambda: maintenance.reset_paper(
+                        apply=True, confirm=confirm))}
+                else:
+                    out = maintenance.reset_paper()
             except Exception as e:                      # w tym odmowa blokady zapisu ledgera
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2765,6 +2787,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = set_copy_module_status("ACTIVE", reason=str(payload.get("reason") or ""))
                 elif action == "emergency_stop":
                     result = set_copy_module_status("EMERGENCY", reason=str(payload.get("reason") or ""))
+                elif action == "reset_emergency":
+                    result = set_copy_module_status("PAUSED", reason="reset z panelu", reset_emergency=True)
                 elif action in ("pause_wallet", "resume_wallet"):
                     result = set_copy_wallet_status(
                         str(payload.get("address") or "").strip(),
