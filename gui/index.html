@@ -3562,6 +3562,36 @@ const strategyLab = (() => {
       return html;
     }
     $('memofwd').innerHTML=result(b.forward);
+    if(k==='path' && b.variants){
+      $('memofwd').innerHTML+='<h4>PAPER od '+stamp(report.started)+'</h4>'+
+        '<p>Nowe prognozy +50% przed stopem. Ryzyko stopu poniżej 25%. Każdy wariant ma osobną pozycję 10 USD. Przy kosztach ≥100% zakładamy pełną stratę.</p>'+
+        table(['Próg','Ocenione','Pozycje','Wygrane','Skuteczność','Netto USD','Mediana USD','Obsunięcie USD'],
+          b.variants.map(v=>[v.level+'%',v.assessed,v.n,v.wins,rate(v.wins,v.n),signed(v.usd,''),v.n?signed(v.med,''):'—',fmt(v.dd,'')]));
+    }
+    const feed=data?.wallet_feed;
+    const tracker=report.tracker,dev=report.dev;
+    if(tracker){
+      const u=tracker.usage,c=tracker.counts;
+      $('memowallets').innerHTML+='<h4>Dev Wallet Tracker · Pump.fun</h4><p>'+
+        esc(tracker.mode||'start')+' · '+(tracker.active||0)+' / '+(tracker.eligible||0)+' portfeli · '+stamp(tracker.updated)+
+        (Date.now()/1000-tracker.updated>45?' · brak świeżego odczytu':'')+
+        (tracker.pause>Date.now()/1000?' · pauza do '+stamp(tracker.pause):'')+'</p>'+
+        '<p>Ostatnia godzina · sprzedaże '+(c.sell||0)+' · zakupy '+(c.buy||0)+' · inne odpływy '+(c.outflow||0)+'</p>'+
+        '<p>Publiczne RPC · dziś UTC · HTTP '+(u.http||0)+'/300 · komunikaty sterujące '+(u.controls||0)+'/12000 · połączenia '+(u.connects||0)+'/96 · dane '+fmt((u.traffic||0)/1000000,' MB')+' / 128 MB</p>';
+    }
+    if(k==='path' && dev){
+      $('memofwd').innerHTML+='<h4>Wyjścia PAPER od '+stamp(dev.started)+'</h4>'+
+        '<p>Te same wejścia co próg 25%. Obserwacja przez część lub całość pozycji · '+dev.covered+' / '+dev.variants[0].n+
+        '. Bez sygnału obowiązuje wyjście bazowe.</p>'+
+        table(['Wariant','Pozycje','Wcześniej','Wygrane','Netto USD','Obsunięcie USD'],
+          dev.variants.map(v=>[esc(v.name),v.n,v.early,v.wins,signed(v.usd,''),fmt(v.dd,'')]))+
+        '<p>Dev Guard reaguje na pierwszą zaobserwowaną sprzedaż po wejściu. Dev Guard 25 czeka na sprzedaż 25% zakupu początkowego. Wyjście po kolejnej wycenie.</p>'+
+        '<p>Dev ML · '+(dev.ready?'gotowy':'zbiera dane')+' · przykładów '+dev.examples+' (ze sprzedażą '+dev.examples_sell+') · ocenione pozycje '+dev.scored+
+        '. Minimum 40 przykładów, w tym 5 ze sprzedażą i po 5 z obu klas. Próg ryzyka 60%.</p>';
+    }
+    if(feed && feed.launches!=null){
+      $('memowallets').innerHTML+='<p>Ostatnia godzina · odczyty zakupu przy premierze '+feed.launches+' · dodatnie '+feed.positive+' · tokeny z odczytem przed prognozą w zbiorze '+(w?.initial||0)+'</p>';
+    }
     $('memoback').innerHTML=result(b.back)+(k==='path'?'<p>Symulacja wymaga sygnału +50% bez sygnału stopu. Jedna pozycja przez okno, wejście od 15 s, wyjście na następnym odczycie po celu lub stopie albo na końcu próby. Opłaty 0,5% na stronę i szacowany poślizg. Brak potwierdzenia sprzedaży.</p>':'');
   }
   $('memokind').addEventListener('change',memeReport);
