@@ -5,6 +5,7 @@
 venv
 __pycache__
 *.py[cod]
+ml/data/
 graphify-out
 archives
 *.sqlite3
@@ -27,3 +28,4 @@ dex_shadow.jsonl
 ai_asks.jsonl
 server_export
 ml/data
+android

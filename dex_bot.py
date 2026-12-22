@@ -52,7 +52,9 @@ import paper_wallet
 import price_trail
 import trade_retention
 import helius_webhook
+import wallet_discovery
 import token_intel
+import gmgn
 from ml.ml_base.trade_repository import (
     LedgerError, PositionOpen, SqliteTradeRepository, TradeClosed, ExecutionIntent,
     ExecutionResult, default_ledger_path, initialize_ledger, new_position_id)
@@ -69,9 +71,18 @@ try:
 except Exception:
     pass
 
+PHONE = os.getenv("CRYPTOBOT_ANDROID") == "1"
+mobile_notify = None
+
+
 def _notify(event, key, title, body):
     """ntfy: tylko kolejka w bazie, bez sieci; błąd powiadomień nie dotyka handlu."""
     try:
+        if PHONE:
+            if mobile_notify is not None:
+                import android_entry
+                mobile_notify(event, key, android_entry.redact(str(title)), android_entry.redact(str(body)))
+            return
         from settings_admin import notify
         notify.emit(event, key, title, body)
     except Exception as e:
@@ -142,6 +153,11 @@ def _reset_live_switches():
 def refresh_strategy_switches():
     """Przełączniki strategii z panelu, czytane w locie. W LIVE panel może tylko wyłączać ramiona."""
     global PAPER_ADAPTIVE_MODE, PAPER_DISABLED_ARMS
+    if PHONE and LIVE_MODE == "quote":
+        # The Android form persists to .env and updates this process after a successful write.
+        PAPER_ADAPTIVE_MODE = os.getenv("PAPER_ADAPTIVE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+        PAPER_DISABLED_ARMS = {a.strip() for a in os.getenv("PAPER_DISABLED_ARMS", "").split(",") if a.strip()}
+        return
     try:
         if not settings_admin.settings_path().is_file():
             return
@@ -182,9 +198,9 @@ MAX_RISK_MULT = float(os.getenv("MAX_RISK_MULT", "2.0"))  # max mnożnik ryzyka 
 MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "0"))  # 0 = TRADE_USD * MAX_RISK_MULT
 if MAX_POSITION_USD <= 0:
     MAX_POSITION_USD = TRADE_USD * MAX_RISK_MULT
-SCAN_SOURCES_ALL = ("geckoterminal", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
-SCAN_SOURCES_DEFAULT = "geckoterminal,dexscreener_boosts"   # dotychczasowe zachowanie
-SCAN_SOURCES = [x for x in (s.strip() for s in os.getenv("SCAN_SOURCES", "geckoterminal,dexscreener_boosts").split(","))
+SCAN_SOURCES_ALL = ("wallets", "geckoterminal", "gmgn", "dexscreener_boosts", "pumpportal_migration", "pumpportal_new_token")
+SCAN_SOURCES_DEFAULT = "geckoterminal,gmgn,dexscreener_boosts"
+SCAN_SOURCES = [x for x in (s.strip() for s in os.getenv("SCAN_SOURCES", "geckoterminal,gmgn,dexscreener_boosts").split(","))
                 if x in SCAN_SOURCES_ALL] or SCAN_SOURCES_DEFAULT.split(",")
 MIN_LIQ = float(os.getenv("MIN_LIQ", "15000"))      # min. płynność puli (USD)
 MIN_AGE_MIN = float(os.getenv("MIN_AGE_MIN", "10")) # nie wchodzimy w pierwsze minuty
@@ -450,11 +466,18 @@ SHADOW_ENABLED = os.getenv("SHADOW_ENABLED", "true").strip().lower() in ("1", "t
 
 # ---------- Ramiona strategii ----------
 ARMS = {
-    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.10, trail=0.05, sl=0.10, max_min=15),
-    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.12, trail=0.06, sl=0.12, max_min=15),
-    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.08, trail=0.04, sl=0.10, max_min=15),
-    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.10, trail=0.05, sl=0.10, max_min=15),
+    "momentum_fast": dict(kind="momentum", m5=5,  h1=10, tp=0.50, trail=0.05, sl=0.10, max_min=15),
+    "momentum_slow": dict(kind="momentum", m5=3,  h1=25, tp=0.50, trail=0.06, sl=0.12, max_min=15),
+    "dip_after_pump": dict(kind="dip",     m5=-8, h1=30, tp=0.50, trail=0.04, sl=0.10, max_min=15),
+    "buy_flow":      dict(kind="flow",     ratio=1.8, buyers=25, tp=0.50, trail=0.05, sl=0.10, max_min=15),
 }
+
+if PHONE:
+    import android_settings
+    android_settings.apply_rules(ARMS, os.environ)
+    MIN_SELLS_M5 = int(os.getenv("PHONE_MIN_SELLS", "3"))
+    MIN_BUYERS_M5 = int(os.getenv("PHONE_MIN_BUYERS", "5"))
+
 
 def entry_signal(c, p):
     """Return True when pool *p* matches the entry rules of strategy arm *c*.
@@ -579,6 +602,10 @@ def _liquidity_metadata(raw):
     return {"liq_reported": True, "liq_received_at": time.time()}
 
 
+import lab as strategy_lab
+import meme_wallets
+
+
 def parse_pool(it):
     """Zamienia odpowiedź GeckoTerminal na wspólny słownik puli używany przez bota."""
     a = it.get("attributes") or {}
@@ -597,7 +624,8 @@ def parse_pool(it):
                 pc_m5=_to_float(pc.get("m5")), pc_h1=_to_float(pc.get("h1")),
                 buys=int(tx.get("buys") or 0), sells=int(tx.get("sells") or 0),
                 buyers=int(tx.get("buyers") or 0), sellers=int(tx.get("sellers") or 0),
-                _source="geckoterminal", _flow_window="m5")
+                _source="geckoterminal", _flow_window="m5",
+                _lab=strategy_lab.flow("gt", a.get("address"), a.get("volume_usd") or {}, tx.get("buyers")) if LIVE_MODE=="quote" else {})
 
 
 def parse_ds_pair(it):
@@ -636,6 +664,7 @@ def parse_ds_pair(it):
         buyers=buyers,
         sellers=sellers,
         _source="dexscreener", _flow_window="m5",
+        _lab=strategy_lab.flow("ds", it.get("pairAddress"), vol, buyers) if LIVE_MODE=="quote" else {},
     )
 
 # klucz z ustawień -> nazwa ryzyka "danger" w odpowiedzi RugCheck
@@ -685,12 +714,17 @@ class LiveSource:
             ds_headers["X-API-Key"] = DS_API_KEY
         j = get_json("https://api.dexscreener.com/latest/dex/tokens/" + ",".join(addrs),
                      None, ds_headers, tries=2, timeout=15) or {}
-        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])]
+        pairs = [parse_ds_pair(p) for p in (j.get("pairs") or [])
+                 if via != "wallets" or p.get("chainId") == "solana"]
         if via:
             pairs = sorted(pairs, key=lambda p: -(p["liq"] or 0))   # główna pula tokenu pierwsza
             for p in pairs:
                 p["_via"] = via
         return pairs
+
+    def _gmgn_pools(self):
+        mints = gmgn.trending(paper=LIVE_MODE == "quote")
+        return [p for p in self._ds_tokens(mints, via="gmgn") if p.get("mint") in mints] if mints else []
 
     def _ds_boosts(self):
         boosts = get_json(DS_BOOSTS, None, {"Accept": "application/json"}, tries=2, timeout=10) or []
@@ -709,11 +743,12 @@ class LiveSource:
     def new_pools(self):
         """Zwraca świeże pule z włączonych źródeł (SCAN_SOURCES), bez duplikatów po mint."""
         fetchers = {"geckoterminal": self._gt_new_pools,       # kolejność = pierwszeństwo przy duplikatach
+                    "gmgn": self._gmgn_pools,
                     "dexscreener_boosts": self._ds_boosts,
                     "pumpportal_migration": lambda: self._pump_pools("pumpportal_migration"),
                     "pumpportal_new_token": lambda: self._pump_pools("pumpportal_new_token")}
         allp = []
-        for name in SCAN_SOURCES_ALL:
+        for name in fetchers:
             if name not in SCAN_SOURCES:
                 continue
             try:
@@ -731,7 +766,7 @@ class LiveSource:
             out.append(p)
             if p.get("_source") == "dexscreener":
                 self._ds_pools.add(p["pool"])
-        if not out:
+        if not out and SCAN_SOURCES != ["wallets"]:
             log.warning(f"Skan: brak pul ({'+'.join(SCAN_SOURCES)})")
         return out
 
@@ -1134,6 +1169,7 @@ class Engine:
         if self._stage is not None:
             _apply_stage(self._stage.stage)
         self.watch, self.pos, self.done, self.trades = {}, {}, OrderedSet(), []
+        self._lab_owners = {}
         self._holder_cache = {}          # mint -> (liczba holderów albo None, kiedy)
         # Historia transakcji (PAPER) żyje w ledgerze; bez zapisu (persist=False) nic nie trafia do bazy.
         self.ledger = open_trade_ledger() if persist else None
@@ -1155,6 +1191,9 @@ class Engine:
         self.live_review = {}
         self._state_unreadable = False
         self._live_wait_seen = {}
+        self.discovery = wallet_discovery.Discovery()
+        self._watched_until = 0.0
+        self._watched_addresses = set()
         self._copy_trader = CopyTrader() if CopyTrader is not None else None
         self._copy_decider = CopyDecisionEngine(
             risk_authorizer=self.authorize_copy_trade,
@@ -1238,10 +1277,12 @@ class Engine:
                 self._check_live_ledger_state(journal)
                 self._restore_paper_positions(journal)
                 rows = self.ledger.history_rows("PAPER")
-                usable = [r for r in rows if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
+                # przeniesione z innego urządzenia są tylko do wglądu i treningu, nie sterują silnikiem
+                own = [r for r in rows if r["source"] != "transfer"]
+                usable = [r for r in own if r["pnl_pct"] is not None and r["pnl_usd"] is not None]
                 self.trades.extend(usable)
-                if len(usable) != len(rows):
-                    log.warning(f"historia PAPER: pominięto {len(rows) - len(usable)} "
+                if len(usable) != len(own):
+                    log.warning(f"historia PAPER: pominięto {len(own) - len(usable)} "
                                 "transakcji bez wyniku")
             except LedgerError as e:
                 log.error(f"historia PAPER nie została wczytana z ledgera: {e}")
@@ -1309,7 +1350,7 @@ class Engine:
         if len(done) > 5000:                        # stan nie może rosnąć bez końca; wypadają najstarsze
             done = done[-5000:]
             self.done = OrderedSet.fromkeys(done)
-        payload = {"pos": self.pos, "done": done, "live_net": self.live_net,
+        payload = {"wallet_discovery": self.discovery.snapshot(), "pos": self.pos, "done": done, "live_net": self.live_net,
                    "live_peak": self.live_peak, "day_loss": self.day_loss,
                    "halted": self.halted, "halt_reasons": sorted(self.halt_reasons),
                    "day": self.day.isoformat(),
@@ -1398,8 +1439,26 @@ class Engine:
     # --- skan nowych pul
     def scan(self, src):
         """Dodaje nowe pule do obserwacji i pilnuje limitu MAX_WATCH."""
+        self._add_pools(src.new_pools() or [])
+
+    def scan_wallets(self, src):
+        if LIVE_MODE != "quote":
+            return
+        known = {w["p"].get("mint") for w in self.watch.values()}
+        batch = [m for m in self.discovery.take() if m not in known]
+        if not batch:
+            return
+        pools = {}
+        for pair in src._ds_tokens(batch, via="wallets"):
+            if pair["mint"] in batch and pair["pool"] and pair["price"] > 0:
+                pools.setdefault(pair["mint"], pair)  # sorted by liquidity
+        src._ds_pools.update(p["pool"] for p in pools.values())
+        self._add_pools(pools.values())
+        if not self.watch:
+            self._save()  # tick skips the save without open pools
+
+    def _add_pools(self, pools):
         done = self.done_pools()
-        pools = src.new_pools() or []
         events = []
         for p in pools:
             if p.get("pool") and p["pool"] not in self.watch and p["pool"] not in done:
@@ -1488,7 +1547,10 @@ class Engine:
                             reason_text=text, provider=None,
                             metadata={"liq": p.get("liq"), "age": p.get("age"),
                                       "sells": p.get("sells"), "buyers": p.get("buyers"),
-                                      "price": p.get("price")},
+                                      "price": p.get("price"),
+                                      **({k: p.get(k) for k in ("buys","sellers","pc_m5","pc_h1")}
+                                         if LIVE_MODE=="quote" else {}),
+                                      **(p.get("_lab") or {})},
                         )
                         events.append(self._scan_event_from_pool(p, "rejected", "UNKNOWN", f"{code}: {text}"))
                 elif start >= w.get("safety_retry_at", 0):
@@ -1554,7 +1616,7 @@ class Engine:
             if (w.get("safe") and w["safe"][0] and cheap_ok(p)
                     and (memory is None or memory.db_available())):
                 events.append(self._scan_event_from_pool(p, "shortlisted", "PASS", None))
-                self._entries(pool, p)
+                events[-1]["reason"] = self._entries(pool, p)
             elif w.get("safe") and w["safe"][0] and cheap_ok(p):
                 log.warning("shared DB unavailable; new paper entries paused")
         try:
@@ -1630,6 +1692,11 @@ class Engine:
             return
         try:
             scan_events.record_scan_events(events)
+            if PHONE:
+                for event in events:
+                    if event.get("stage") == "shortlisted" and event.get("mint"):
+                        _notify("candidate", event["mint"], "Obserwowany kandydat",
+                                str(event.get("symbol") or event["mint"])[:48])
         except Exception as e:
             if not self._scan_event_error_logged:
                 log.warning(f"scanner events not recorded: {e}")
@@ -1803,6 +1870,15 @@ class Engine:
 
     def _entries(self, pool, p):
         """Evaluate every strategy arm for one pool and open paper/live entries."""
+        if PHONE:
+            import android_settings
+            import shadow_wallet as sw
+            if not android_settings.active(time.localtime().tm_hour, int(os.getenv("PHONE_HOUR_FROM", "0")),
+                                           int(os.getenv("PHONE_HOUR_UNTIL", "24"))):
+                return
+            with sw.connection(sw.database(os.environ["DEX_STATE_FILE"])) as db:
+                if sw.control(db)[0]["mode"] == "paused":
+                    return
         watch = self.watch.get(pool)
         if watch is not None and self.now() < watch.get("quote_retry_at", 0):
             return
@@ -1814,6 +1890,7 @@ class Engine:
         if any(k.startswith(pool + "|") for k in self.pos):
             return
         allowed_arms = self._adaptive_allowed_arms() - PAPER_DISABLED_ARMS
+        nosig = []
         for arm, c in ARMS.items():
             if arm not in allowed_arms:
                 continue
@@ -1827,6 +1904,7 @@ class Engine:
                         or not self._matches_pattern(p, self._pattern_keys(), (arm,))):
                     continue
             if not entry_signal(c, p):
+                nosig.append(arm)
                 continue
             live_decision = LIVE_MODE == "live" and self._is_live_arm(arm)
             if (PAPER_SINGLE_PER_MINT and not live_decision and
@@ -1997,6 +2075,8 @@ class Engine:
                 position["proposed_usd"] = hypothetical if hypothetical >= MIN_ENTRY_USD else 0.0
             if LIVE_MODE == "quote" and PAPER_TAKE_PROFIT_PCT > 0:
                 position["paper_tp"] = PAPER_TAKE_PROFIT_PCT / 100
+            if PHONE:
+                position["phone_rules"] = dict(c)
             self.pos[key] = position
             self.done.add(key)
             self._record_ml_decision(self.pos[key], p)
@@ -2010,6 +2090,11 @@ class Engine:
                      f"(ryzyko x{risk_mult:.2f}, {usd:.2f}$, poślizg {slip:.1%}, płynność {p['liq']:,.0f})"
                      + (f" | PATTERN: dodatkowy slot {open_n + 1}/{MAX_OPEN_PER_ARM + PATTERN_EXTRA_SLOTS}"
                         if open_n >= MAX_OPEN_PER_ARM else ""))
+        if nosig and not any(k.startswith(pool + "|") for k in self.pos):
+            # Powód, dla którego token wisi na shortliście bez wejścia (widoczny w dzienniku skanera).
+            return (f"NO_SIGNAL: m5={p.get('pc_m5', 0):+.1f}% h1={p.get('pc_h1', 0):+.1f}% "
+                    f"buy/sell={p.get('buys', 0)}/{p.get('sells', 0)} buyers={p.get('buyers')}, "
+                    f"{len(nosig)} ramion bez sygnału")
 
     def _jupiter_adapter(self):
         """Jedna wspólna instancja JupiterQuoteAdapter (copy + shadow): limit keyless jest na
@@ -2029,6 +2114,8 @@ class Engine:
             wallet = getattr(self, "shadow_wallet", None)
             if wallet is not None and LIVE_MODE == "quote":
                 wallet.submit(pos)
+            if PHONE:
+                return
             # Jedna instancja z copy-tradingiem: wspólny limiter (limit keyless jest na organizację).
             adapter = self._jupiter_adapter()
             threading.Thread(
@@ -2251,6 +2338,17 @@ class Engine:
                      headers={"X-API-Key": RUGCHECK_API_KEY} if RUGCHECK_API_KEY else None,
                      timeout=SAFE_HTTP_TIMEOUT, tries=1, silent=True)
         intel = token_intel.extract_intel(j, mint)
+        if LIVE_MODE == "quote" and isinstance(j, dict):
+            try:
+                seen = self.now()
+                values, sample = meme_wallets.snapshot(j, self._lab_owners.get(mint), seen)
+                if sample[1]:
+                    if len(self._lab_owners) >= 5000:
+                        self._lab_owners.clear()
+                    self._lab_owners[mint] = sample
+                    intel["lab_ownership"] = dict(values, seen=seen)
+            except (TypeError, ValueError, AttributeError):
+                log.debug("PAPER holder snapshot unavailable")
         if len(self._holder_cache) > 5000:
             self._holder_cache.clear()
         self._holder_cache[mint] = (intel, now)
@@ -2269,6 +2367,15 @@ class Engine:
             if pool.get("_holders") is None:
                 pool["_holders"] = self._holders_for(pool.get("mint") or pos.get("mint"))
             features = features_from_pool(pos["arm"], pool)
+            if LIVE_MODE == "quote" and "gmgn" in SCAN_SOURCES:
+                for key, value in gmgn.paper_features(pos["mint"]).items():
+                    if features.get(key) is None:
+                        features[key] = value
+            ownership = {}
+            if LIVE_MODE == "quote":
+                cached = self._holder_cache.get(pos["mint"])
+                if cached and cached[0]:
+                    ownership = cached[0].get("lab_ownership") or {}
             pos["decision_id"] = record_decision(
                 pos["mint"], features, ts=self.now()
             )
@@ -2302,9 +2409,15 @@ class Engine:
                         "risk_multiplier": pos.get("risk"),
                         "position_usd": pos.get("usd"),
                         "entry_reference_price": pos.get("ref"),
+                        "lab": pool.get("_lab") or {},
+                        "lab_ownership": ownership,
+                        "lab_pool": pos.get("pool"),
+                        "lab_name": pos.get("name"),
                         "liquidity_usd": features.get("liquidity_usd"),
                         "signal_features": features,
                     })
+                    if LIVE_MODE == "quote":
+                        strategy_lab.paper_reaction.WAKE.set()
                     if record_strategy_manifest and _manifest is not None:
                         try:
                             record_strategy_manifest(_manifest)
@@ -2388,13 +2501,14 @@ class Engine:
         del trail[:-600]
         pos["peak"] = max(pos["peak"], price)
         held = (self.now() - pos["t0"]) / 60
-        arm = ARMS[pos["arm"]]
-        target = pos["ref"] * (1 + pos.get("paper_tp", arm["tp"]))
+        arm = pos.get("phone_rules") or ARMS[pos["arm"]]
+        # SL i TP od faktycznej ceny wejścia (z poślizgiem), jak LIVE od sol_in.
+        target = pos["entry"] * (1 + pos.get("paper_tp", arm["tp"]))
         reason = None
         # limit czasu na końcu: spadek poniżej stopu ma być policzony jako stop, nie "czas"
         if p["liq"] > 0 and p["liq"] < pos["liq0"] * 0.5:
             reason = "liq-collapse"
-        elif price <= pos["ref"] * (1 - arm["sl"]):
+        elif price <= pos["entry"] * (1 - arm["sl"]):
             reason = "stop"
         elif (pos["peak"] >= target
               and price <= pos["peak"] * (1 - arm["trail"])):
@@ -2460,7 +2574,7 @@ class Engine:
             slip = min(raw_slip, 0.99)
             exit_p = price * (1 - slip) * ((1 - RUG_PENALTY) if reason == "liq-collapse" else 1)
             pnl = pos["qty"] * exit_p * (1 - FEE) - size_usd
-            sl_price = (pos.get("ref") or 0) * (1 - ARMS[pos["arm"]]["sl"])
+            sl_price = (pos.get("entry") or 0) * (1 - ARMS[pos["arm"]]["sl"])
             if exit_p < sl_price:
                 log.info(f"[GAP] {pos['name']} ({reason}): SL {sl_price:.6g}, cena {price:.6g}, "
                          f"wyjście {exit_p:.6g}, {(exit_p / sl_price - 1) * 100:+.1f}% względem SL")
@@ -3423,13 +3537,28 @@ class Engine:
         """Sygnały kopiowania z jednej transakcji `raw` webhooka Helius."""
         if self._copy_trader is None:
             return []
-        self._copy_trader.auto_copy = COPY_AUTO_COPY
-        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
         try:
-            watched = set(self._copy_trader.watchlist.addresses(enabled_only=True))
+            watchlist = self._copy_trader.watchlist
+            if "wallets" in SCAN_SOURCES:
+                if time.monotonic() >= self._watched_until:
+                    self._watched_addresses = set(watchlist.discovery_addresses())
+                    self._watched_until = time.monotonic() + 3
+                watched = self._watched_addresses
+            else:
+                watched = set(watchlist.addresses(enabled_only=True))
         except Exception as e:
             log.warning(f"copy_webhook: nie można pobrać watchlisty: {type(e).__name__}")
             return []
+        if "wallets" in SCAN_SOURCES:
+            if LIVE_MODE == "quote":
+                try:
+                    strategy_lab.lab_wallet_feed.receive(tx, watched)
+                except Exception as exc:
+                    log.warning("PAPER wallet feed: %s", type(exc).__name__)
+                return self.discovery.receive(tx, watched)
+            return []
+        self._copy_trader.auto_copy = COPY_AUTO_COPY
+        self._copy_trader.confidence_min = COPY_CONFIDENCE_MIN
         sig, out = helius_webhook.signature(tx), []
         for prev, cur in helius_webhook.snapshots(tx, watched):
             addr = cur["address"]
@@ -3567,7 +3696,7 @@ def _start_rejection_observer():
                     )
             except Exception as e:
                 log.debug(f"rejection observer: {e}")
-            time.sleep(OBSERVER_TICK_SEC)
+            time.sleep(min(OBSERVER_TICK_SEC, 30) if LIVE_MODE == "quote" else OBSERVER_TICK_SEC)
 
     threading.Thread(target=loop, daemon=True, name="rejection-observer").start()
     return observer
@@ -3616,6 +3745,10 @@ def _watch_webhook(webhook_id: str, key: str):
 
 def _start_copy_source(eng) -> str:
     """Webhook Helius, gdy jest sekret i działający port; inaczej odpytywanie. Nigdy oba naraz."""
+    discovery = "wallets" in SCAN_SOURCES
+    if discovery and (LIVE_MODE != "quote" or eng._copy_trader is None):
+        eng.discovery.status = "unavailable"
+        return "unavailable"
     secret = os.getenv("HELIUS_WEBHOOK_SECRET", "").strip()
     if secret:
         def handle(tx):
@@ -3640,7 +3773,13 @@ def _start_copy_source(eng) -> str:
                                      daemon=True, name="webhook-watch").start()
                 else:
                     log.warning("webhook: brak klucza Helius w SOLANA_RPC; bez ponownego włączania")
+            if discovery:
+                eng.discovery.status = "webhook"
             return "webhook"
+    if discovery:
+        eng.discovery.status = "missing_webhook"
+        log.error("Skaner portfeli wymaga webhooka Helius. Odpytywanie wyłączone.")
+        return "missing_webhook"
     _start_copy_thread(eng)
     return "polling"
 
@@ -3701,7 +3840,7 @@ def daily_retention(eng):
                                           f"zostało {r['kept']} (kopia: {r['backup']}) {r['error'] or ''}"))
         except Exception as e:      # następna próba za dobę; nie blokuje czyszczenia portfeli
             log.warning(f"[RETENCJA] transakcje: pominięto: {e}")
-    if WALLET_RETENTION_DAYS <= 0:
+    if PHONE or WALLET_RETENTION_DAYS <= 0:
         return None
     worker = threading.Thread(target=_prune_wallet_history, name="wallet-retention", daemon=True)
     worker.start()
@@ -3738,14 +3877,26 @@ def main():
     if LIVE_MODE == "quote" and SHADOW_ENABLED and JupiterQuoteAdapter is not None:
         try:
             import shadow_wallet
+            if PHONE:
+                shadow_wallet.initialize(shadow_wallet.database(STATE_FILE), ARMS, mode="paper")
             eng.shadow_wallet = shadow_wallet.start(
                 shadow_wallet.database(STATE_FILE), ARMS, eng._jupiter_adapter(), _notify)
         except Exception:
             log.exception("Nie uruchomiono portfela SHADOW")
     if LIVE_MODE != "live":
         eng._save()
+    if not PHONE:
+        _start_server_workers()
+    _run_engine(eng, src)
+
+
+def _start_server_workers():
     _start_rejection_observer()
-    token_intel.start_stream(log)   # no-op bez PUMPPORTAL_STREAM=true lub źródła pumpportal_* w SCAN_SOURCES
+    if LIVE_MODE == "quote":
+        threading.Thread(target=strategy_lab.run, args=(log,), name="strategy-lab", daemon=True).start()
+        from paper_filters import run as compare_filters
+        threading.Thread(target=compare_filters, args=(log,), daemon=True, name="paper-filters").start()
+    token_intel.start_stream(log)
     try:
         from settings_admin import notify
         notify.start_worker()
@@ -3756,18 +3907,24 @@ def main():
                     f"Bot uruchomiony, tryb {LIVE_MODE}.")
     except Exception as e:
         log.warning(f"ntfy: nie uruchomiono: {e}")
+
+
+def _run_engine(eng, src):
     label = {"quote": "QUOTE (papier + wyceny Jupitera)", "live": "LIVE"}[LIVE_MODE]
     log.info(f"Start dex_bot ({label}). "
              + ("Żadne prawdziwe środki nie są używane." if LIVE_MODE != "live" else "UWAGA: realne środki."))
 
     ADAPTIVE_SEC = float(os.getenv("ADAPTIVE_SEC", "300"))
-    next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
+    next_wallet = next_scan = next_tick = next_report = next_adaptive = next_ml = 0.0
     next_retention = next_switches = 0.0
     if LIVE_MODE != "live" and POSITION_TICK_SEC > 0:     # w LIVE nie opóźniamy prawdziwych wyjść
         eng.quick_source = src
     _start_watchdog()
-    log.info(f"Sygnały kopiowania: {_start_copy_source(eng)}")   # z obserwowanych portfeli
-    _start_copy_retry(eng)
+    if not PHONE:
+        log.info(f"Źródło zdarzeń portfeli: {_start_copy_source(eng)}")
+        _start_copy_retry(eng)
+    if "wallets" in SCAN_SOURCES and LIVE_MODE == "quote":
+        eng._save()
     while True:
         # diagnoza zawieszeń: gdy obrót pętli trwa > 15 min, stosy wątków trafiają do logu ("Timeout ("), co 15 min
         faulthandler.dump_traceback_later(900, repeat=True)
@@ -3780,7 +3937,10 @@ def main():
             if t >= next_retention:
                 next_retention = t + 86400.0
                 _loop_step("retention", lambda: daily_retention(eng))
-            if t >= next_scan:
+            if "wallets" in SCAN_SOURCES and t >= next_wallet:
+                next_wallet = t + 5.0
+                _loop_step("wallets", lambda: eng.scan_wallets(src))
+            if SCAN_SOURCES != ["wallets"] and t >= next_scan:
                 next_scan = t + SCAN_SEC
                 _loop_step("scan", lambda: eng.scan(src))
             if t >= next_tick:                  # wejścia + papierowe wyjścia

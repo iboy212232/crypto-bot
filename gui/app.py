@@ -45,6 +45,8 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import envfile
+from gui import micro_ai
+import gmgn
 envfile.load()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
@@ -235,7 +237,7 @@ def _resolve_pool_from_mint(mint):
 
 
 def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100, timeframe="minute", aggregate=1):
-    """Read-only GeckoTerminal candles for a pool.
+    """Read-only GMGN token candles with GeckoTerminal pool fallback.
 
     Supports minute/hour/day timeframes and a ``before`` timestamp (unix
     seconds) for historical ranges.  Returns
@@ -267,13 +269,30 @@ def fetch_ohlcv(mint="", pool="", before=None, before_timestamp=None, limit=100,
     if pool and not _valid_base58(pool):
         return {"candles": [], "stale": False, "error": "invalid pool"}
 
+    if before is None:
+        before = before_timestamp
+    if mint and timeframe == "minute" and aggregate == 1 and gmgn.available():
+        key = ("gmgn", mint, limit, before)
+        now = time.time()
+        with _OHLCV_LOCK:
+            saved = _OHLCV_CACHE.get(key)
+            if saved and now - saved["ts"] < OHLCV_CACHE_TTL:
+                return {"candles": saved["candles"], "source": "gmgn", "stale": False, "error": None}
+        try:
+            stop = int(before) if before is not None else int(now) + 1
+            candles = gmgn.candles(mint, stop - limit * 60, stop, key=config_get("GMGN_API_KEY", ""))
+        except (gmgn.Unavailable, ValueError, TypeError):
+            candles = []
+        if candles:
+            with _OHLCV_LOCK:
+                _cache_put_bounded(_OHLCV_CACHE, key, {"ts": now, "candles": candles}, OHLCV_CACHE_MAX)
+            return {"candles": candles, "source": "gmgn", "stale": False, "error": None}
+
     if not pool:
         pool, err = _resolve_pool_from_mint(mint)
         if not pool:
             return {"candles": [], "stale": False, "error": err or "pool not found"}
 
-    if before is None:
-        before = before_timestamp
     cache_key = (pool, timeframe, aggregate, limit, before)
     now = time.time()
     with _OHLCV_LOCK:
@@ -611,13 +630,13 @@ def _arm_params(arm):
     return _ARM_PARAMS.get(arm) or {}
 
 
-def exit_levels(arm, ref, peak=None, *, take_profit=None):
+def exit_levels(arm, entry, peak=None, *, take_profit=None):
     """Ceny wyjścia papierowej pozycji, liczone jak w dex_bot.Engine._manage.
 
-    TP i SL są względem ``ref`` (cena bez poślizgu); trailing stop działa dopiero,
+    TP i SL są względem ceny wejścia (z poślizgiem); trailing stop działa dopiero,
     gdy szczyt przekroczył TP, i wynosi ``peak * (1 - trail)``. None = brak danych.
     """
-    params, ref = _arm_params(arm), num(ref)
+    params, ref = _arm_params(arm), num(entry)
     if not params or ref <= 0:
         return None
     try:
@@ -765,7 +784,7 @@ def snapshot(include_copy=True):
             entry_ts=num(p.get("t0")) or None,
             # LIVE liczy wyjścia w SOL (live_tick), więc linie TP/SL tylko dla papieru.
             levels=None if p.get("real") else exit_levels(
-                p.get("arm") or key.rsplit("|", 1)[-1], p.get("ref") or entry, p.get("peak"),
+                p.get("arm") or key.rsplit("|", 1)[-1], entry, p.get("peak"),
                 take_profit=p.get("paper_tp")),
             candles=trail_candles(p.get("trail")),
         ))
@@ -860,6 +879,8 @@ def snapshot(include_copy=True):
         jupiter=bool(config_get("JUPITER_API_KEY", "")),
         dexscreener=bool(config_get("DEXSCREENER_API_KEY", "")),
         rugcheck=bool(config_get("RUGCHECK_API_KEY", "")),
+        gmgn_custom=bool(config_get("GMGN_API_KEY", "")),
+        gmgn_enabled=gmgn.available(),
         min_age=config_get("MIN_AGE_MIN", "10"),
         min_liq=config_get("MIN_LIQ", "15000"),
         scan_sec=config_get("SCAN_SEC", "150"),
@@ -876,6 +897,8 @@ def snapshot(include_copy=True):
     onchain = _onchain_payload()
     wallet = _wallet_payload()
     watched_wallets = _watchlist_payload()
+    watched_wallets["discovery"] = state.get("wallet_discovery") or {}
+    watched_wallets["sources"] = config_get("SCAN_SOURCES", "geckoterminal,dexscreener_boosts")
     copy_trading = _copy_trading_payload() if include_copy else None
     rpc_health = RPC_MANAGER.health_snapshot() if RPC_MANAGER is not None else {
         "active": None, "active_label": "not configured", "failover_count": 0, "providers": []
@@ -1671,7 +1694,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
     }
 
     params = r.get("params") or {}
-    ref = _num(params.get("ref")) or entry_price
+    ref = entry_price
     levels = exit_levels(arm, ref, take_profit=params.get("tp")) if ref else None
     return {
         "available": True,
@@ -1779,11 +1802,44 @@ def _strategy_intelligence_payload() -> dict:
 
 
 def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
-    """Add/import or remove watched addresses; never fetches or trades."""
+    """Manage public watch addresses. No signing or order execution."""
     if not _HAVE_WATCHLIST:
         return False, "moduł listy portfeli niedostępny", {}
     action = str(payload.get("action") or "import")
     watchlist = CopyWatchlist()
+    if action == "discover":
+        import wallet_discovery
+        raw = payload.get("addresses")
+        try:
+            addresses = wallet_discovery.parse_addresses(raw if isinstance(raw, str) else "")
+        except (ValueError, RecursionError):
+            return False, "Nieprawidłowy adres lub format. Podaj do 1000 publicznych adresów Solana.", {}
+        try:
+            accounts = wallet_discovery.inspect_accounts(addresses, config_get("SOLANA_RPC", SETUP.PUBLIC_RPC))
+        except ValueError:
+            return False, "Nie udało się sprawdzić kont w RPC. Nic nie zapisano.", {}
+        count = watchlist.import_accounts(accounts)
+        valid = sum(kind == "wallet" for kind in accounts.values())
+        return True, (f"Dodano {count} nowych adresów. Rozpoznane portfele: {valid}/{len(accounts)}. "
+                      "Pozostałe nowe konta są wyłączone. Zaktualizuj listę w Helius."), {"imported": count}
+    if action == "toggle":
+        address = str(payload.get("address", ""))
+        row = next((r for r in watchlist.get_entries() if r["address"] == address), None)
+        if not row or row["label"] not in ("wallet", LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE):
+            return False, "To konto nie jest rozpoznanym portfelem.", {}
+        ok = watchlist.set_enabled(address, not row["enabled"])
+        return ok, "Zmieniono status. Zaktualizuj listę w Helius.", {}
+    if action == "sync":
+        import helius_webhook
+        addresses = watchlist.discovery_addresses()
+        if not addresses or payload.get("addresses") != sorted(addresses):
+            return False, "Lista jest pusta lub zmieniona. Odśwież panel.", {}
+        ok = helius_webhook.sync_addresses(
+            config_get("HELIUS_WEBHOOK_ID"), helius_webhook.api_key(config_get("SOLANA_RPC")),
+            config_get("HELIUS_WEBHOOK_SECRET"), addresses)
+        if not ok:
+            return False, "Brak potwierdzenia synchronizacji. Sprawdź webhook raw, ID, sekret i klucz Helius.", {}
+        return True, f"Helius potwierdził listę {len(addresses)} adresów.", {}
     if action == "remove":
         address = str(payload.get("address") or "").strip()
         if not address:
@@ -2084,6 +2140,16 @@ def save_setup(data):
     if rc_key:
         values["RUGCHECK_API_KEY"] = rc_key
 
+    gmgn_key = data.get("gmgn_api_key") or ""
+    if not isinstance(gmgn_key, str) or (gmgn_key and not gmgn.valid_key(gmgn_key)):
+        return False, "Nieprawidłowy klucz API GMGN.", {}
+    if data.get("gmgn_public") is True and gmgn_key:
+        return False, "Wybierz demo lub własny klucz GMGN.", {}
+    if gmgn_key or data.get("gmgn_public") is True:
+        values["GMGN_API_KEY"] = gmgn_key
+    if isinstance(data.get("gmgn_enabled"), bool):
+        values["GMGN_ENABLED"] = "true" if data["gmgn_enabled"] else "false"
+
     # --- Doradca AI ---
     ai_mode = str(data.get("ai_mode") or "off").strip().lower()
     if ai_mode not in ("off", "shadow", "veto", "helper"):
@@ -2299,6 +2365,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "brak pliku biblioteki wykresu"}, 404)
             else:
                 self._send(body, "text/javascript; charset=utf-8", cache="private, max-age=86400")
+        elif route == "/api/strategy-lab":
+            try:
+                with open("/app/data/strategy-lab.json", encoding="utf-8") as lab_file:
+                    body = lab_file.read()
+                self._send(body, "application/json; charset=utf-8")
+            except FileNotFoundError:
+                self._json({"ok": False}, 503)
+        elif route == "/api/micro-ai":
+            self._json(micro_ai.payload(parse_qs(urlparse(self.path).query)))
         elif route == "/api/ohlcv":
             qs = parse_qs(urlparse(self.path).query)
             mint = (qs.get("mint") or [""])[0]
@@ -2471,6 +2546,18 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/admin/settings":
             if self._admin_ok():
                 self._json({"ok": True, "settings": admin_settings_view()})
+        elif route in ("/api/admin/memory", "/api/admin/memory/export"):
+            if self._admin_ok():
+                import memory as mem
+                try:
+                    if route.endswith("/export"):
+                        self._json({"ok": True, "data": mem.export_data()})
+                    else:
+                        d = mem.export_data()
+                        self._json({"ok": True, "enabled": mem.enabled(),
+                                    "lessons": len(d["lessons"]), "events": len(d["events"])})
+                except Exception as e:
+                    self._json({"ok": False, "msg": str(e)[:300]}, 503)
         elif route == "/api/admin/backups":
             if self._admin_ok():
                 from settings_admin import maintenance
@@ -2506,6 +2593,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
             return
         _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        if self.path == "/api/micro-ai/collector":
+            if not GUI_AUTH_TOKEN:
+                self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
+                return
+            try:
+                action = json.loads(self._read_small()).get("action")
+            except (ValueError, AttributeError):
+                action = None
+            if action not in ("start", "stop", "auto", "gmgn", "hybrid", "gecko"):
+                self._json({"ok": False, "msg": "Nieznana akcja"}, 400)
+                return
+            self._json(micro_ai.control(action))
+            return
         if self.path == "/api/live-buys/stop":
             if not GUI_AUTH_TOKEN:
                 self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
@@ -2572,6 +2672,26 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.loads(self._read_small() or b"{}")
                 out = settings_admin.reset_config(apply=bool(payload.get("apply")),
                                                   confirm=str(payload.get("confirm") or ""))
+            except Exception as e:
+                self._json({"ok": False, "msg": str(e)[:300]}, 400)
+                return
+            self._json({"ok": True, **out})
+            return
+        if self.path in ("/api/admin/memory/toggle", "/api/admin/memory/import", "/api/admin/memory/clear"):
+            if not self._admin_ok():
+                return
+            try:
+                import memory as mem
+                payload = json.loads(self._read_small(16 * 1024 * 1024) or b"{}")
+                action = self.path.rsplit("/", 1)[1]
+                if action == "toggle":
+                    out = {"enabled": mem.set_enabled(bool(payload.get("enabled")))}
+                elif action == "import":
+                    out = mem.import_data(payload.get("data"), replace=bool(payload.get("replace")))
+                else:
+                    if payload.get("confirm") != "WYCZYSC PAMIEC":
+                        raise PermissionError("wpisz potwierdzenie: WYCZYSC PAMIEC")
+                    out = mem.clear()
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
@@ -2656,6 +2776,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not isinstance(payload, dict):
                 self._json({"ok": False, "msg": "oczekiwano obiektu JSON"}, 400)
+                return
+            if payload.get("action") == "sync" and not self._admin_ok():
                 return
             ok, msg, extra = _manage_watchlist(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)

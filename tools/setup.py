@@ -44,6 +44,7 @@ except ImportError:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import envfile
+import gmgn
 ENV = envfile.env_path()   # na wolumenie danych w kontenerze
 EXAMPLE = os.path.join(ROOT, ".env.example")
 PUBLIC_RPC = "https://api.mainnet-beta.solana.com"
@@ -288,6 +289,10 @@ def interactive_setup():
     print("\n--- Klucze API (opcjonalne) ---")
     jupiter = ask("JUPITER_API_KEY (Enter pomija - zostaje obecna wartość)", "", secret=True)
 
+    gmgn_key = ask("GMGN_API_KEY (Enter bez zmian, - przywraca demo)", "", secret=True)
+    if gmgn_key and gmgn_key != "-" and not gmgn.valid_key(gmgn_key):
+        raise SystemExit("Nieprawidłowy klucz API GMGN")
+
     print("\n--- Rozmiar pozycji ---")
     if mode == "live":
         trade_sol = ask("TRADE_SOL na pozycję", env.get("TRADE_SOL") or "0.05")
@@ -304,6 +309,8 @@ def interactive_setup():
         "SOLANA_RPC_FALLBACKS": fallback_value,
         **amount,
     }
+    if gmgn_key:
+        values["GMGN_API_KEY"] = "" if gmgn_key == "-" else gmgn_key
     if jupiter:
         values["JUPITER_API_KEY"] = jupiter
     if mode == "live":

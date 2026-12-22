@@ -24,9 +24,9 @@ SCHEMA = {
     "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True, default="150"),
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True, default="2.0"),
     # skąd bot bierze kandydatów (lista po przecinku, min. jedno); pumpportal_* domyślnie wyłączone
-    "SCAN_SOURCES": dict(type=str, restart=True, default="geckoterminal,dexscreener_boosts",
-                         regex=r"(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
-                               r"(,(geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
+    "SCAN_SOURCES": dict(type=str, restart=True, default="geckoterminal,gmgn,dexscreener_boosts",
+                         regex=r"(wallets|gmgn|geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
+                               r"(,(wallets|gmgn|geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
     # przełączniki z tabelki „Inteligencja strategii”; bot czyta je co kilka sekund. "none" = żadna wyłączona.
     "PAPER_ADAPTIVE_MODE": dict(type=str, choices=("true", "false"), restart=False, default="true"),
     "PAPER_DISABLED_ARMS": dict(type=str, restart=False, regex=r"[a-z0-9_]+(,[a-z0-9_]+)*"),

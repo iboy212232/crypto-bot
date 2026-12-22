@@ -31,6 +31,8 @@ CAT_FEATURES = ("arm", "liq_b", "age_b", "m5_b")
 MULT_MIN, MULT_MAX, MULT_STEP, MAX_STEP_CHANGE = 0.25, 1.25, 0.25, 0.25
 MIN_TRAIN, MIN_LEVEL_N, TEST_BLOCK, MIN_OOS = 400, 30, 150, 300
 RIDGE, TARGET_CLIP, PNL_SCALE = 50.0, 100.0, 15.0
+LOSS_WEIGHT = 2.0  # penalty: a losing trade counts this many times in training
+WIN_WEIGHT = 1.5   # reward: a profitable trade counts this many times; keep < LOSS_WEIGHT or the two cancel out
 MIN_POSITIVE_FOLDS = 0.6
 
 
@@ -77,9 +79,11 @@ def fit(train, cat_features=CAT_FEATURES):
     levels = {f: sorted(v for v, n in train[f].value_counts().items() if n >= MIN_LEVEL_N) for f in cat_features}
     X = _design(train, levels)
     y = train["pnl_pct"].clip(-TARGET_CLIP, TARGET_CLIP).to_numpy()
+    w = np.where(y < 0, LOSS_WEIGHT, np.where(y > 0, WIN_WEIGHT, 1.0))
     pen = np.eye(X.shape[1]) * RIDGE
     pen[0, 0] = 0.0
-    return {"levels": levels, "beta": np.linalg.solve(X.T @ X + pen, X.T @ y)}
+    Xw = X * w[:, None]
+    return {"levels": levels, "beta": np.linalg.solve(Xw.T @ X + pen, Xw.T @ y)}
 
 
 def predict(model, frame):

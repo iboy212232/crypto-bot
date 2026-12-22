@@ -25,6 +25,13 @@ class SwitchTests(unittest.TestCase):
         dex_bot.refresh_strategy_switches()
         return dex_bot.PAPER_ADAPTIVE_MODE, dex_bot.PAPER_DISABLED_ARMS
 
+    def test_phone_refreshes_local_switches_without_restart(self):
+        with patch.object(dex_bot, "PHONE", True), patch.dict(os.environ, {
+                "PAPER_ADAPTIVE_MODE": "false", "PAPER_DISABLED_ARMS": "buy_flow"}):
+            self.assertEqual(self.read(), (False, {"buy_flow"}))
+            os.environ.update(PAPER_ADAPTIVE_MODE="true", PAPER_DISABLED_ARMS="")
+            self.assertEqual(self.read(), (True, set()))
+
     def test_no_override_keeps_startup_values(self):
         self.assertEqual(self.read(), (True, {"a"}))
 

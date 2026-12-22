@@ -24,7 +24,7 @@ class ExitRuleTests(unittest.TestCase):
         engine = dex_bot.Engine(now=lambda: 160.0, persist=False)
         position = self.paper_position()
         engine.pos["pool|momentum_fast"] = position
-        target_price = position["ref"] * (1 + dex_bot.ARMS["momentum_fast"]["tp"])
+        target_price = position["entry"] * (1 + dex_bot.ARMS["momentum_fast"]["tp"])
 
         engine._manage("pool|momentum_fast", {
             "price": target_price, "liq": 20_000,
@@ -42,7 +42,7 @@ class ExitRuleTests(unittest.TestCase):
         self.assertEqual(engine.trades, [])
 
     def test_paper_challenger_waits_for_25_percent_and_keeps_stop_loss(self):
-        for price, reason in ((1.25, "target"), (0.89, "stop")):
+        for price, reason in ((1.28, "target"), (0.89, "stop")):
             with self.subTest(price=price):
                 engine = dex_bot.Engine(now=lambda: 160.0, persist=False)
                 key = "pool|momentum_fast"
@@ -57,10 +57,10 @@ class ExitRuleTests(unittest.TestCase):
 
     def test_temporary_exit_settings_and_15_minute_cap(self):
         expected = {
-            "momentum_fast": (0.10, 0.05, 0.10),
-            "momentum_slow": (0.12, 0.06, 0.12),
-            "dip_after_pump": (0.08, 0.04, 0.10),
-            "buy_flow": (0.10, 0.05, 0.10),
+            "momentum_fast": (0.50, 0.05, 0.10),
+            "momentum_slow": (0.50, 0.06, 0.12),
+            "dip_after_pump": (0.50, 0.04, 0.10),
+            "buy_flow": (0.50, 0.05, 0.10),
         }
         for arm, (tp, trail, sl) in expected.items():
             self.assertEqual(dex_bot.ARMS[arm]["max_min"], 15)

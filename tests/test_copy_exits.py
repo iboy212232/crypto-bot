@@ -93,10 +93,9 @@ class CopyExitTests(unittest.TestCase):
         now = time.time()
         for i, ts in enumerate((now - 100 * 86400, now)):
             ct.record_copy_signal(make_signal(event_id=f"s{i}", signal_id=f"s{i}", ts=ts), db_path=self.db)
-        self.assertEqual(ct.prune_copy_history(30 * 86400, self.db)["copy_signals"], 1)
-        self.assertEqual([s["signal_id"] for s in ct.list_copy_signals(db_path=self.db)], ["s1"])
         ct.prune_copy_history(30 * 86400, self.db, batch_size=1, now=now + 31 * 86400)
         self.assertEqual([d["event_id"] for d in ct.list_copy_decisions(db_path=self.db)], ["open"])
+        self.assertEqual(len(ct.list_copy_signals(db_path=self.db)), 2)       # uczy się z nich meme_wallets.py
 
     def test_consensus_counts_only_the_window(self):
         now = time.time()

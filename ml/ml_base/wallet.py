@@ -272,7 +272,7 @@ class GMGNWalletSource(WalletSource):
     def fetch_wallet_intel(self, address: str) -> Optional[dict]:
         if not address or not str(address).strip():
             return None
-        if gmgn is None:
+        if gmgn is None or not any(hasattr(gmgn, name) for name in ("wallet_balance", "wallet_holdings", "wallet_pnl")):
             return None
         try:
             balance = None

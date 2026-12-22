@@ -385,6 +385,23 @@ class CopyWatchlist:
             con.close()
         return wid
 
+    def import_accounts(self, accounts):
+        """One transaction, preserving existing labels, notes and pause settings."""
+        con = self._con()
+        try:
+            _ensure_copy_tables(con)
+            now = time.time()
+            rows = [(str(uuid.uuid4()), a, kind, int(kind == "wallet"), now)
+                    for a, kind in accounts.items()]
+            cur = con.executemany(
+                f"INSERT INTO {COPY_WATCHLIST_TABLE} (id,address,label,enabled,added_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(address) DO NOTHING", rows)
+            count = cur.rowcount
+            con.commit()
+            return count
+        finally:
+            con.close()
+
     def remove(self, address: str) -> bool:
         con = self._con()
         try:
@@ -426,7 +443,11 @@ class CopyWatchlist:
             con.close()
 
     def addresses(self, enabled_only: bool = True) -> list[str]:
-        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)]
+        return [r["address"] for r in self.get_entries(enabled_only=enabled_only)
+                if not enabled_only or r["label"] != "wallet"]
+
+    def discovery_addresses(self):
+        return [r["address"] for r in self.get_entries(enabled_only=True)]
 
 
 # ---------------------------------------------------------------------------
@@ -1956,8 +1977,9 @@ def set_copy_module_status(status: str, actor: str = "gui", reason: str = None,
 
 def prune_copy_history(older_than_sec: float, db_path=DEFAULT_DB, batch_size: int = 1000,
                        pause_sec: float = 0.0, now: Optional[float] = None) -> dict:
-    """Usuwa stare sygnały, zdarzenia, decyzje i audyt kopiowania; krótkie transakcje.
+    """Usuwa stare zdarzenia, decyzje i audyt kopiowania; krótkie transakcje.
 
+    Sygnały zostają: z całej ich historii uczy się meme_wallets.py.
     Decyzje tokenów z otwartą pozycją PAPER zostają: potrzebuje ich ponawianie sprzedaży.
     """
     from .copy_paper import PAPER_POSITIONS_TABLE, _ensure_paper_tables
@@ -1969,7 +1991,6 @@ def prune_copy_history(older_than_sec: float, db_path=DEFAULT_DB, batch_size: in
         _ensure_paper_tables(con)
         con.commit()
         for table, key, column, extra in (
-                (COPY_SIGNALS_TABLE, "signal_id", "ts", ""),
                 (COPY_EVENTS_TABLE, "event_id", "observed_at", ""),
                 (COPY_AUDIT_TABLE, "audit_id", "ts", ""),
                 (COPY_DECISIONS_TABLE, "decision_id", "created_at",
