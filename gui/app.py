@@ -2400,6 +2400,12 @@ class Handler(BaseHTTPRequestHandler):
                                    timeframe=timeframe, aggregate=aggregate))
         elif route == "/api/scanner":
             qs = parse_qs(urlparse(self.path).query)
+            if "mints" in qs:
+                try:
+                    self._json(scan_events.latest_scan_events(qs["mints"][0].split(",")[:100]))
+                except Exception:
+                    self._json({"ok": False, "msg": "dane skanera niedostępne"}, 503)
+                return
             limit_raw = (qs.get("limit") or ["50"])[0]
             try:
                 limit = int(limit_raw)

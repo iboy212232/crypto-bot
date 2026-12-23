@@ -252,6 +252,18 @@ def query_scan_events(limit=50, stage=None, q=None, before=None, db_path=DEFAULT
     return out
 
 
+def latest_scan_events(mints, db_path=DEFAULT_DB):
+    """Latest event per mint, decisions first; mints without events are skipped."""
+    con = connect(db_path)
+    try:
+        rows = [con.execute("""SELECT * FROM scan_events WHERE mint = ?
+            ORDER BY stage IN ('shortlisted','entered','rejected') DESC, ts DESC, id DESC LIMIT 1""",
+                            (mint,)).fetchone() for mint in mints]
+    finally:
+        con.close()
+    return [dict(row) for row in rows if row]
+
+
 # Backwards-friendly aliases.
 get_scan_events = query_scan_events
 list_scan_events = query_scan_events

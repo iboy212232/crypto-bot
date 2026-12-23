@@ -719,6 +719,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
         <button class="pill" data-stage="rejected">Odrzucone</button>
         <button class="pill" data-stage="shortlisted">Shortlist</button>
         <button class="pill" data-stage="entered">Wejścia</button>
+        <button class="pill" data-stage="watched">Obserwowane</button>
         <input id="sc_q" type="text" placeholder="szukaj symbol/mint/pool">
         <button id="sc_reload" class="primary">Odśwież</button>
         <button id="sc_more">Załaduj więcej</button>
@@ -1374,6 +1375,8 @@ let scannerStage = 'all';
 let scannerQ = '';
 let scannerBefore = null;
 let scannerEvents = [];
+let watchedTokens = {};  // mint -> symbol, zapis w tej przeglądarce (w apce: na telefonie)
+try { watchedTokens = JSON.parse(localStorage.getItem('tokens')) || {}; } catch (e) {}
 let setupAuto = new URLSearchParams(location.search).get('setup');
 const tradeSort = {
   paper: {key: 'ts', direction: -1},
@@ -2689,6 +2692,15 @@ document.querySelectorAll('#view-sc .pill').forEach(btn => {
 });
 const scReload = $('sc_reload');
 if (scReload) scReload.onclick = () => loadScanner(true);
+$('scanner_rows').onclick = e => {
+  const mint = e.target.closest('[data-watch]')?.dataset.watch;
+  if (!mint) return;
+  if (mint in watchedTokens) delete watchedTokens[mint];
+  else if (Object.keys(watchedTokens).length >= 100) { $('sc_status').textContent = 'Limit 100 obserwowanych tokenów'; return; }
+  else watchedTokens[mint] = scannerEvents.find(x => x.mint === mint)?.symbol || '';
+  localStorage.setItem('tokens', JSON.stringify(watchedTokens));
+  if (scannerStage === 'watched') loadScanner(true); else renderScannerTable();
+};
 const scMore = $('sc_more');
 if (scMore) scMore.onclick = () => loadScanner(false);
 const chartIv = $('chart_interval');
@@ -3073,16 +3085,27 @@ async function loadScanner(reset=false) {
   const status = $('sc_status');
   if (reset) { scannerEvents = []; scannerBefore = null; }
   if (status) { status.textContent = 'ładuję…'; status.className = 'hint'; }
+  const watching = scannerStage === 'watched', mints = Object.keys(watchedTokens);
+  $('sc_more').hidden = watching;
   const params = new URLSearchParams();
-  params.set('limit', '50');
-  params.set('stage', scannerStage || 'all');
-  if (scannerQ) params.set('q', scannerQ);
-  if (scannerBefore != null) params.set('before', String(scannerBefore));
+  if (watching) params.set('mints', mints.join(',') || '-');
+  else {
+    params.set('limit', '50');
+    params.set('stage', scannerStage || 'all');
+    if (scannerQ) params.set('q', scannerQ);
+    if (scannerBefore != null) params.set('before', String(scannerBefore));
+  }
   try {
     const r = await fetch('/api/scanner?' + params.toString(), {cache: 'no-store'});
     if (!r.ok) throw new Error('http ' + r.status);
     const data = await r.json();
-    const rows = Array.isArray(data) ? data : (data.events || []);
+    let rows = Array.isArray(data) ? data : (data.events || []);
+    if (watching !== (scannerStage === 'watched')) return;  // filtr zmieniony w trakcie pobierania
+    if (watching) {
+      const q = scannerQ.toLowerCase();
+      rows = mints.map(mint => rows.find(e => e.mint === mint) || {mint, symbol: watchedTokens[mint], reason: 'brak wpisów skanera'})
+        .filter(e => [e.symbol, e.mint, e.pool].some(v => (v || '').toLowerCase().includes(q)));
+    }
     if (reset) scannerEvents = rows; else scannerEvents = scannerEvents.concat(rows);
     if (rows.length) scannerBefore = rows[rows.length-1].ts;
     renderScannerTable();
@@ -3103,17 +3126,18 @@ function renderScannerTable() {
   const tbody = $('scanner_rows');
   if (!tbody) return;
   if (!scannerEvents.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="hint">No scanner events yet</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="hint">${scannerStage !== 'watched' ? 'No scanner events yet'
+      : Object.keys(watchedTokens).length ? 'Brak pasujących tokenów' : 'Kliknij ☆ przy tokenie, aby go obserwować.'}</td></tr>`;
     return;
   }
   tbody.innerHTML = scannerEvents.map(e => `<tr>
-    <td>${esc(e.symbol || (e.mint || '').slice(0,8))}</td>
+    <td>${e.mint ? `<button data-watch="${esc(e.mint)}" aria-pressed="${e.mint in watchedTokens}" aria-label="Obserwuj ${esc(e.symbol || e.mint)}" title="Obserwuj token">${e.mint in watchedTokens ? '★' : '☆'}</button> ` : ''}${esc(e.symbol || (e.mint || '').slice(0,8))}</td>
     <td class="num">${e.age_min == null ? '—' : Number(e.age_min).toFixed(0) + ' min'}</td>
     <td class="num">${e.liq_usd == null ? '—' : nstr(e.liq_usd, 0)}</td>
     <td class="num">${e.vol_5m == null ? '—' : nstr(e.vol_5m, 0)}</td>
     <td class="num">${e.txns == null ? '—' : e.txns}</td>
     <td>${securityBadge(e.security)}</td>
-    <td>${stageBadge(e.stage)}</td>
+    <td>${e.stage ? stageBadge(e.stage) : '—'}</td>
     <td>${esc(e.reason || '')}</td>
     <td>${esc(e.arm || '')}</td>
   </tr>`).join('');

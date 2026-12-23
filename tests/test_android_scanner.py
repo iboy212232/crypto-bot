@@ -22,6 +22,16 @@ def test_scan_feed_and_watch_lookup(tmp_path):
         assert data["events"][1]["reason"] == "low"
 
 
+def test_web_watchlist_prefers_latest_decision(tmp_path):
+    from ml.ml_base import scan_events as scan
+    path = tmp_path / "ml_events.sqlite3"
+    for mint, stage, ts in (("a", "rejected", 1), ("a", "shortlisted", 2), ("a", "evaluated", 3),
+                            ("b", "evaluated", 4), ("c", "entered", 5)):
+        scan.record_scan_event(mint=mint, stage=stage, ts=ts, db_path=path)
+    rows = scan.latest_scan_events(["a", "b", "missing"], db_path=path)
+    assert [(r["mint"], r["stage"]) for r in rows] == [("a", "shortlisted"), ("b", "evaluated")]
+
+
 def test_pause_blocks_paper_before_new_orders(tmp_path, monkeypatch):
     import dex_bot
     monkeypatch.setattr(dex_bot,"PHONE",True)
