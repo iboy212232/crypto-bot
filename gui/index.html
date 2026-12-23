@@ -1178,7 +1178,7 @@ button.tk-i[aria-pressed=true],button.tk-i[aria-pressed=true]:hover:not(:disable
 <p>± pokazuje zakres 95% dla średniej i pojawia się od 30 różnych tokenów. Pierwsza cena to odczyt do 10 sekund po wejściu, więc bot nie znał jej w chwili decyzji. Okresy mogą różnić się ustawieniami bota. Powtarzalna różnica w obu okresach jest mocniejszą wskazówką niż wynik z jednego.</p></details></section></div>
 <div id="pane-net" class="labpane" hidden><section><h3>ML · wynik transakcji PAPER</h3>
 <div id="paperpaired" role="status">Oczekiwanie na prognozy…</div>
-<p>Obie wersje szacują szansę dodatniego wyniku netto. Wariant testowy uwzględnia wielkość pozycji względem płynności, presję zakupową i dostępne dane o portfelach. Większą wagę mają nowsze transakcje, mniejszą powtarzające się tokeny. Ryzyko oznacza szansę straty co najmniej 30%. Niższy wynik Briera oznacza mniejszy błąd prawdopodobieństwa. Te prognozy nie sterują botem.</p></section>
+<p>Trzy wersje szacują szansę dodatniego wyniku netto. Wariant testowy uwzględnia wielkość pozycji względem płynności, presję zakupową i dostępne dane o portfelach. Trzecia wersja to wariant testowy z danymi RugCheck i GMGN zapisanymi przy wejściu. Porównuj ją w wierszach, które mają wszystkie trzy wyniki. Większą wagę mają nowsze transakcje, mniejszą powtarzające się tokeny. Ryzyko oznacza szansę straty co najmniej 30%. Niższy wynik Briera oznacza mniejszy błąd prawdopodobieństwa. Te prognozy nie sterują botem.</p></section>
 </div>
 <div id="pane-meme" class="labpane" hidden><section><h3>ML · memecoiny</h3>
 <p id="memostate" role="status">Przygotowywanie historii cen…</p>
@@ -3718,9 +3718,10 @@ const strategyLab = (() => {
     renderTrades();
     const pair=d.reactions;
     if(pair){
-      const metric=(title,x)=>[title,x.n,x.wins??'—',...(x.brier||[null,null]).map(v=>v==null?'—':Number(v).toFixed(4))];
-      $('paperpaired').innerHTML='<p>Trening · '+pair.train+' transakcji z 7 dni · '+stamp(pair.cutoff)+' · zapisano '+pair.saved+' · otwarte '+pair.pending+' · wykluczone '+(pair.saved-pair.pending-pair.forward.n)+'</p>'+
-        table(['Próba','Ocenione','Zyskowne','Brier bazowy','Brier testowy'],[metric('Nowe wejścia',pair.forward),metric('Ostatnie 20% historii',pair.back)])+
+      const metric=(title,x)=>[title,x.n,x.wins??'—',...[0,1,2].map(i=>x.brier?.[i]==null?'—':Number(x.brier[i]).toFixed(4))];
+      const cover=pair.back.coverage;
+      $('paperpaired').innerHTML='<p>Trening · '+pair.train+' transakcji z 7 dni · '+stamp(pair.cutoff)+' · zapisano '+pair.saved+' · otwarte '+pair.pending+' · wykluczone '+(pair.saved-pair.pending-pair.forward.n)+(cover?' · dane RugCheck '+cover.rugcheck+' / '+cover.n+' · GMGN '+cover.gmgn+' / '+cover.n:'')+'</p>'+
+        table(['Próba','Ocenione','Zyskowne','Brier bazowy','Brier testowy','Brier z RugCheck i GMGN'],[metric('Nowe wejścia',pair.forward),...(pair.intel?[metric('Nowe wejścia, trzy wersje',pair.intel)]:[]),metric('Ostatnie 20% historii',pair.back)])+
         table(['Wejście','Strategia','Szansa zysku · baza','Szansa zysku · test','Ryzyko','Wynik netto'],pair.recent.map(([t,arm,a,b,risk,closed,net])=>[stamp(t),esc(arm),fmt(100*a,'%'),fmt(100*b,'%'),fmt(100*risk,'%'),closed==null?'otwarta':net==null?'wykluczona':signed(net,'%')]));
     }
     memeReport();

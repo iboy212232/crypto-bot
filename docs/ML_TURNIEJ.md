@@ -22,6 +22,10 @@ Dane z ostatnich siedmiu dni są ważone według wieku i liczby powtórzeń toke
 
 Sygnały rynku pochodzą z wcześniejszych zamknięć PAPER w ostatniej godzinie, minimum pięciu. Nietypowa aktywność wymaga co najmniej pięciu zakupów na kupującego oraz obrotu przekraczającego lub równego dwukrotnej płynności albo udziału zakupów od 90%. Wskaźnik nie rozstrzyga o manipulacji.
 
+## Prognozy z RugCheck i GMGN
+
+Tabela „ML · wynik transakcji PAPER” porównuje trzy modele na tych samych wejściach: bazowy, testowy oraz testowy z cechami RugCheck i GMGN. RugCheck daje ocenę ryzyka, zablokowany LP, uprawnienia mint i freeze, launchpad, liczbę wcześniejszych startów twórcy i nazwy ryzyk. GMGN daje liczbę smart money i KOL, rug ratio i bundler rate. Wartości pochodzą z zapisu przy wejściu, a brak danych pozostaje nieznany. Panel podaje, ile zamkniętych transakcji ma te dane. Nowe cechy nie trafiają do turnieju ani do decyzji bota.
+
 ## Portfele
 
 W trybie discovery surowe zdarzenia Helius dają dodatkowo zmiany sald w oddzielnej bazie Lab. Klucz sygnatura, mint i właściciel zapobiega powtórzeniom. Funkcja nie uruchamia copy tradingu. Jeśli webhook milczy, stan w panelu pokazuje brak zmian. Niezależnie działa ograniczone próbkowanie publicznych raportów RugCheck, do jednego zapytania co 30 sekund z przerwą po błędach. Porównujemy obserwowane udziały tych samych posiadaczy z wyłączeniem rozpoznanych kont płynności. Raport może pochodzić z cache. Zmiana udziału nie dowodzi sprzedaży.
