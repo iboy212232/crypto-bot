@@ -180,7 +180,10 @@ def _stream_loop(log, db_path):  # pragma: no cover - sieć
                 await ws.send(json.dumps({"method": "subscribeMigration"}))
             async for raw in ws:
                 try:
-                    handle_message(json.loads(raw), db_path)
+                    message = json.loads(raw)
+                    if handle_message(message, db_path) == 'new' and _want_new():
+                        from lab_wallet_feed import launch
+                        launch(message)
                 except Exception as e:
                     log.warning(f"PumpPortal msg: {e}")
 

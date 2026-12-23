@@ -86,11 +86,11 @@ def label(kind, ticks, ref, liquidity):
                 break
         _,p,l = exit_tick
         gross = units*p
-        net = gross*.995*(1-min(.99,.01+2*gross/l))-10
+        net = gross*.995*max(0.,.99-2*gross/l)-10
     return 300,[peak>=1.25,peak>=1.5,peak>=2,stopped and peak<1.25],net
 
 
-def dataset(db,store,root,now):
+def dataset(db,store,root,now,paths=None):
     ticks = defaultdict(dict)
     def add(rid,ts,price,liq):
         p = number(price)
@@ -129,6 +129,8 @@ def dataset(db,store,root,now):
             if outcome and t+outcome[0]<=now:
                 elapsed,y,net=outcome
                 group[m]=(t,t+elapsed,rid,x,y,net)
+                if k=='path' and paths is not None:
+                    paths[rid]=[(t+dt,v,l) for dt,v,l in seq if 15<=dt<=300 and l and l>0]
     return data
 
 
@@ -142,7 +144,7 @@ def fit(rows):
     return model.fit([r[3] for r in rows],[r[4] for r in rows])
 
 
-def score(kind,pairs):
+def score(kind,pairs,threshold=SIGNAL):
     stats=[]
     for i,name in enumerate(TARGETS[kind]):
         selected=[r for r,p in pairs if p[i]>=SIGNAL]
@@ -154,14 +156,14 @@ def score(kind,pairs):
     net=[]
     if kind=='path':
         for r,p in sorted(pairs,key=lambda pair:pair[0][0]):
-            if r[0]<free or p[1]<SIGNAL or p[-1]>=SIGNAL or r[5] is None:
+            if r[0]<free or p[1]<threshold or p[-1]>=SIGNAL or r[5] is None:
                 continue
             free=r[1]
             net.append(r[5])
             cash+=net[-1]
             peak=max(peak,cash)
             draw=max(draw,peak-cash)
-    return dict(stats=stats,n=len(net),usd=round(cash,2),dd=round(draw,2),
+    return dict(stats=stats,n=len(net),wins=sum(v>0 for v in net),usd=round(cash,2),dd=round(draw,2),
                 med=round(median(net),2) if net else None)
 
 
@@ -224,6 +226,13 @@ def evaluate(store,data,report):
             if r and r[2]==rid and r[0]<=ts<min(r[0]+15,r[1]):
                 pairs.append((r,json.loads(raw)))
         item.update(saved=count,forward=score(k,pairs))
+        if k == 'path' and 'started' in report:
+            fresh = [(r,p) for r,p in pairs if r[0] >= report['started']]
+            item['variants'] = []
+            for level in (25,35,45):
+                result = score(k,fresh,level/100)
+                result.pop('stats')
+                item['variants'].append(dict(level=level, assessed=len(fresh), **result))
 
 
 def run(log,root,path):
@@ -232,6 +241,15 @@ def run(log,root,path):
         store.executescript("""CREATE TABLE IF NOT EXISTS meme_wallet_predictions(
             kind TEXT,mint TEXT,id TEXT,ts REAL,p TEXT,PRIMARY KEY(kind,mint));
             CREATE TABLE IF NOT EXISTS meme_ticks(id TEXT,ts REAL,price REAL,liq REAL,PRIMARY KEY(id,ts));""")
+        with store:
+            store.execute("CREATE TABLE IF NOT EXISTS paper_epochs(name TEXT PRIMARY KEY, started REAL)")
+            store.execute("INSERT OR IGNORE INTO paper_epochs VALUES('path_v2',?)",(time.time(),))
+        started = store.execute("SELECT started FROM paper_epochs WHERE name='path_v2'").fetchone()[0]
+        import threading,dev_tracker,dev_exits
+        with store:
+            store.execute("INSERT OR IGNORE INTO paper_epochs VALUES('dev_v1',?)",(time.time(),))
+        dev_start=store.execute("SELECT started FROM paper_epochs WHERE name='dev_v1'").fetchone()[0]
+        threading.Thread(target=dev_tracker.run,args=(log,root,path),daemon=True,name='paper-dev').start()
         wallets = WalletIndex()
         refresh=0
         while True:
@@ -240,17 +258,27 @@ def run(log,root,path):
                 wallets.refresh_lab(root)
                 if time.time()>=refresh:
                     now=time.time()
-                    data=dataset(db,store,root,now)
+                    paths={}
+                    data=dataset(db,store,root,now,paths)
                     for group in data.values():
                         for mint,row in group.items():
                             wallets.attach(mint,row[0],row[3])
                     models,report=train(data,now)
+                    report['started'] = started
+                    try:
+                        report['dev']=dev_exits.report(root,store,data['path'],paths,wallets,dev_start)
+                    except Exception:
+                        log.exception('Dev PAPER comparison failed')
                     report['last_wallet_flow'] = wallets.latest_flow
                     report['wallet_tokens'] = len({mint for group in data.values()
                         for mint,r in group.items() if any(key.startswith('w_') for key in r[3])})
                     refresh=time.time()+300
                 observe(db,store,models,data,wallets)
                 evaluate(store,data,report)
+                try:
+                    report['tracker']=dev_exits.status(root)
+                except Exception:
+                    log.exception('Dev PAPER status failed')
                 tmp=root/'meme-ml.tmp'
                 tmp.write_text(json.dumps(report,allow_nan=False))
                 tmp.replace(root/'meme-ml.json')

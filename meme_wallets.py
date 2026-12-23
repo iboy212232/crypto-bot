@@ -67,6 +67,7 @@ class WalletIndex:
         self.flows = defaultdict(list)
         self.latest_flow = 0
         self.samples = defaultdict(list)
+        self.initial = {}
 
     def refresh_lab(self, root):
         from contextlib import closing
@@ -77,6 +78,11 @@ class WalletIndex:
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ownership'").fetchone():
                 return
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='dev_launch'").fetchone():
+                for i,m,t,buy,sol in db.execute("SELECT rowid,* FROM dev_launch WHERE rowid>? ORDER BY rowid",
+                                                (self.cursor['dev_launch'],)):
+                    self.initial[m] = (t,buy,sol)
+                    self.cursor['dev_launch']=i
             for i,m,t,raw in db.execute('SELECT rowid,* FROM ownership WHERE rowid>? ORDER BY rowid',
                                         (self.cursor['ownership'],)):
                 self.samples[m].append((t,json.loads(raw)))
@@ -128,6 +134,11 @@ class WalletIndex:
             launches = self.launches.get(addr,())
             n = bisect_left(launches,known)
             x['w_dev_known'] = 1
+            first = self.initial.get(mint)
+            if first and known <= first[0] < ts:
+                x['w_dev_initial_buy'] = first[1]
+                if first[2] is not None:
+                    x['w_dev_initial_sol'] = first[2]
             if n:
                 x['w_dev_prior'] = n
                 x['w_dev_24h'] = n-bisect_left(launches,known-86400)
@@ -151,7 +162,7 @@ def coverage(rows):
     xs = [r[3] for r in rows]
     def count(*keys):
         return sum(any(k in x for k in keys) for x in xs)
-    return dict(n=len(xs), creator=count('w_dev_known','w_dev_pct'), repeat=count('w_dev_prior'),
+    return dict(n=len(xs), initial=count('w_dev_initial_buy'), creator=count('w_dev_known','w_dev_pct'), repeat=count('w_dev_prior'),
                 developer_flow=sum(any(x.get(k,0) for k in ('w_dev_in','w_dev_out','w_dev_delta_pp')) for x in xs),
                 tracked=count('w_tracked_in','w_tracked_out'),
                 large=sum(any(x.get(k,0) for k in ('w_large_in','w_large_out','w_large_up_pp','w_large_down_pp')) for x in xs),

@@ -9,7 +9,13 @@ from contextlib import closing
 from meme_wallets import snapshot
 
 INBOX = queue.Queue(maxsize=2000)
+LAUNCHES = queue.Queue(maxsize=2000)
+active = False
+cooldown = {}
 DDL = """
+CREATE TABLE IF NOT EXISTS dev_launch(
+ mint TEXT PRIMARY KEY, seen REAL, initial_buy REAL, sol_amount REAL);
+CREATE INDEX IF NOT EXISTS dev_seen ON dev_launch(seen);
 CREATE TABLE IF NOT EXISTS deltas(
  signature TEXT, mint TEXT, wallet TEXT, observed REAL, saved REAL, amount REAL,
  UNIQUE(signature,mint,wallet));
@@ -34,7 +40,25 @@ def receive(tx, watched):
                 INBOX.put_nowait((sig,mint,after['address'],after['timestamp'],delta))
 
 
+def launch(message):
+    if not active or message.get('txType') != 'create':
+        return
+    from meme_wallets import numeric
+    amount = numeric(message.get('initialBuy'))
+    sol = numeric(message.get('solAmount'))
+    if amount is not None and amount >= 0:
+        LAUNCHES.put_nowait((message['mint'], time.time(), amount,
+                              sol if sol is not None and sol >= 0 else None))
+
+
 def drain(store):
+    with store:
+        for _ in range(500):
+            try:
+                row = LAUNCHES.get_nowait()
+            except queue.Empty:
+                break
+            store.execute('INSERT OR IGNORE INTO dev_launch VALUES(?,?,?,?)',row)
     with store:
         for _ in range(500):
             try:
@@ -46,15 +70,18 @@ def drain(store):
 
 
 def choose(db, samples, now):
-    # Revisit a sample after one minute. Prefer actual entries and shortlisted pools.
+    for m in list(cooldown):
+        if cooldown[m] <= now:
+            del cooldown[m]
+    # One follow-up per mint, then rotate even when reports are incomplete.
     due=[(ts,m) for m,(ts,_) in samples.items() if 60<=now-ts<=300]
     if due:
         return min(due)[1]
     sql="""SELECT mint,max(ts) AS last FROM scan_events
-        WHERE ts>? AND stage IN ('entered','shortlisted') AND price>0 AND liq_usd>0
-        GROUP BY mint ORDER BY max(stage='entered') DESC,last DESC LIMIT 50"""
+        WHERE ts>? AND stage IN ('entered','shortlisted','evaluated','rejected') AND price>0 AND liq_usd>0
+        GROUP BY mint ORDER BY max(stage='entered') DESC,max(stage='shortlisted') DESC,last DESC LIMIT 100"""
     for (mint,_) in db.execute(sql,(now-240,)):
-        if mint not in samples and re.fullmatch('[1-9A-HJ-NP-Za-km-z]{32,44}',mint or ''):
+        if mint not in cooldown and mint not in samples and re.fullmatch('[1-9A-HJ-NP-Za-km-z]{32,44}',mint or ''):
             return mint
 
 
@@ -67,6 +94,8 @@ def collect(db,store,samples):
     mint=choose(db,samples,now)
     if not mint:
         return 30,'idle'
+    previous = samples.pop(mint,None)
+    cooldown[mint] = now+900
     resp=requests.get('https://api.rugcheck.xyz/v1/tokens/'+mint+'/report',
                       timeout=5,allow_redirects=False)
     if resp.status_code==429:
@@ -78,10 +107,14 @@ def collect(db,store,samples):
     if not isinstance(body,dict) or body.get('mint',mint)!=mint:
         return 60,'missing'
     ts=time.time()
-    attrs,sample=snapshot(body,samples.pop(mint,None),ts)
+    if not body.get('creator'):
+        row=db.execute('SELECT creator FROM pump_launches WHERE mint=? AND ts<?',(mint,ts)).fetchone()
+        if row:
+            body['creator']=row[0]
+    attrs,sample=snapshot(body,previous,ts)
     if not attrs:
         return 30,'missing'
-    if not any(k in attrs for k in ('w_large_up_pp','w_dev_delta_pp')):
+    if previous is None:
         samples[mint]=sample
     with store:
         store.execute('INSERT INTO ownership VALUES(?,?,?)',(mint,ts,json.dumps(attrs,allow_nan=False)))
@@ -96,14 +129,17 @@ def status(store,state):
         sum(coalesce(json_extract(features,'$.w_large_up_pp'),0)+
             coalesce(json_extract(features,'$.w_large_down_pp'),0)>0)
         FROM ownership WHERE seen>?""",(now-3600,)).fetchone()
-    return dict(updated=now,state=state,flows=n,last=last,samples=count,tokens=tokens,
+    launches,positive=store.execute("SELECT count(*),sum(initial_buy>0) FROM dev_launch WHERE seen>?",(now-3600,)).fetchone()
+    return dict(updated=now,state=state,launches=launches,positive=positive or 0,flows=n,last=last,samples=count,tokens=tokens,
                 seen=seen,paired=paired,moved=moved or 0)
 
 
 def run(log,root,path):
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db, closing(
             sqlite3.connect(root/'lab-wallets.sqlite3')) as store:
+        global active
         store.executescript(DDL)
+        active = True
         samples={}
         due=write=0
         state='idle'
