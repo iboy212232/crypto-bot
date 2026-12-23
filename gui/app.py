@@ -594,7 +594,7 @@ def paper_row(r, trade_id=None):
 
 def live_row(r):
     return dict(ts=num(r.get("ts")), time=ts_label(r.get("ts")),
-                arm=r.get("arm", ""), name=r.get("name", ""),
+                arm=r.get("arm", ""), name=r.get("name", ""), mint=r.get("mint", ""),
                 sol_in=num(r.get("sol_in")), sol_out=num(r.get("sol_out")),
                 pnl_sol=num(r.get("pnl_sol")), reason=r.get("reason", ""))
 

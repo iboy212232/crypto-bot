@@ -1906,7 +1906,7 @@ function render(s) {
 
   setHTML('positions', s.positions.length ? s.positions.map(p => `<tr class="pos-row" data-pkey="${esc(`${p.pool}|${p.arm}`)}" data-mint="${esc(p.mint || '')}" data-pool="${esc(p.pool || '')}" data-name="${esc(p.name || '')}" style="cursor:pointer">
     <td><span class="b p">${esc(p.arm)}</span></td>
-    <td>${esc(p.name)}</td>
+    <td>${esc(p.name)}${tokenLinks(p.mint)}</td>
     <td class="num">${price(p.entry)}</td>
     <td class="num">${p.awaiting_price ? '<span class="dim">czeka na cenę</span>' : price(p.last)}</td>
     <td class="num ${cls(p.pnl_pct)}">${pct(p.pnl_pct)}</td>
@@ -1924,7 +1924,7 @@ function render(s) {
   setHTML('paper', paperTrades.length ? paperTrades.map(t => `<tr class="paper-row" data-trade-id="${esc(t.trade_id ?? '')}" data-mint="${esc(t.mint || '')}" data-pool="${esc(t.pool || '')}" data-entry-ts="${t.entry_ts ?? ''}" data-exit-ts="${t.exit_ts ?? t.ts ?? ''}" data-entry="${t.entry_price ?? ''}" data-exit="${t.exit_price ?? ''}" data-name="${esc(t.name || '')}" data-arm="${esc(t.arm || '')}" data-reason="${esc(t.reason || '')}" data-hold="${t.hold_min ?? ''}" style="cursor:pointer">
     <td>${esc(t.time)}</td>
     <td><span class="b p">${esc(t.arm)}</span></td>
-    <td>${esc(t.name)}</td>
+    <td>${esc(t.name)}${tokenLinks(t.mint)}</td>
     <td class="num ${cls(t.pnl_pct)}">${pct(t.pnl_pct)}</td>
     <td class="num ${cls(t.pnl_usd)}">${t.pnl_usd >= 0 ? '+' : ''}${nstr(t.pnl_usd, 2)}$</td>
     <td>${reasonBadge(t.reason)}</td>
@@ -1944,7 +1944,7 @@ function render(s) {
   setHTML('live', liveTrades.length ? liveTrades.map(t => `<tr>
     <td>${esc(t.time)}</td>
     <td><span class="b p">${esc(t.arm)}</span></td>
-    <td>${esc(t.name)}</td>
+    <td>${esc(t.name)}${tokenLinks(t.mint)}</td>
     <td class="num">${fmtMoney(t.sol_in)}</td>
     <td class="num">${fmtMoney(t.sol_out)}</td>
     <td class="num ${cls(t.pnl_sol)}">${fmtMoney(t.pnl_sol, 4, true)}</td>
@@ -2065,7 +2065,7 @@ function render(s) {
     walletRows.innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join('');
     const holdings = w.holdings || [];
     walletHoldingsRows.innerHTML = holdings.length ? holdings.map(h => `<tr>
-      <td>${esc(h.mint)}</td>
+      <td>${esc(h.mint)}${tokenLinks(h.mint)}</td>
       <td class="num">${esc(h.amount)}</td>
       <td class="num">${esc(h.ui_amount)}</td>
     </tr>`).join('') : empty(3, 'brak pozycji');
@@ -2188,6 +2188,10 @@ function copyLink(base, addr) {
   if (!addr) return '—';
   const a = String(addr), short = a.length > 12 ? a.slice(0, 4) + '…' + a.slice(-4) : a;
   return `<a href="${base}${encodeURIComponent(a)}" target="_blank" rel="noopener" title="${esc(a)}" style="color:inherit">${esc(short)}</a>`;
+}
+function tokenLinks(mint) {  // stopPropagation: klik w wiersz otwiera wykres
+  return mint ? [['Solscan', 'https://solscan.io/token/'], ['DexScreener', 'https://dexscreener.com/solana/']].map(([name, base]) =>
+    ` <a style="color:var(--accent);font-size:12px;padding:4px 2px;display:inline-block" href="${base}${encodeURIComponent(mint)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${name}</a>`).join('') : '';
 }
 function copyAction(a) {
   const k = {buy: ['kupno', 'pos'], sell: ['sprzedaż', 'neg'], transfer: ['transfer', 'dim']}[a];
@@ -3131,7 +3135,7 @@ function renderScannerTable() {
     return;
   }
   tbody.innerHTML = scannerEvents.map(e => `<tr>
-    <td>${e.mint ? `<button data-watch="${esc(e.mint)}" aria-pressed="${e.mint in watchedTokens}" aria-label="Obserwuj ${esc(e.symbol || e.mint)}" title="Obserwuj token">${e.mint in watchedTokens ? '★' : '☆'}</button> ` : ''}${esc(e.symbol || (e.mint || '').slice(0,8))}</td>
+    <td>${e.mint ? `<button data-watch="${esc(e.mint)}" aria-pressed="${e.mint in watchedTokens}" aria-label="Obserwuj ${esc(e.symbol || e.mint)}" title="Obserwuj token">${e.mint in watchedTokens ? '★' : '☆'}</button> ` : ''}${esc(e.symbol || (e.mint || '').slice(0,8))}${tokenLinks(e.mint)}</td>
     <td class="num">${e.age_min == null ? '—' : Number(e.age_min).toFixed(0) + ' min'}</td>
     <td class="num">${e.liq_usd == null ? '—' : nstr(e.liq_usd, 0)}</td>
     <td class="num">${e.vol_5m == null ? '—' : nstr(e.vol_5m, 0)}</td>
@@ -3505,7 +3509,7 @@ const strategyLab = (() => {
   const signed=(v,u='')=>v==null?'—':'<span class="'+(v>0?'up':v<0?'down':'')+'">'+(v>0?'+':'')+fmt(v,u)+'</span>';
   const last=v=>v.curve[v.curve.length-1];
   const table=(head,rows,sel=-1)=>rows.length?'<div class="ls" tabindex="0"><table><thead><tr>'+head.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map((row,i)=>'<tr class="'+(sel===i?'chosen':'')+'">'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p>Brak rozliczonych danych.</p>';
-  const ranking=rows=>table(['Token / strategia','Poślizg','Netto','USD'],rows.map(r=>['<b title="'+esc(r.mint)+'">'+esc(r.name)+'</b><br><small>'+esc(r.arm)+' · '+stamp(r.ts)+'</small>',fmt(r.slip,'%'),signed(r.ret,'%'),signed(r.usd)]));
+  const ranking=rows=>table(['Token / strategia','Poślizg','Netto','USD'],rows.map(r=>['<b title="'+esc(r.mint)+'">'+esc(r.name)+'</b>'+tokenLinks(r.mint)+'<br><small>'+esc(r.arm)+' · '+stamp(r.ts)+'</small>',fmt(r.slip,'%'),signed(r.ret,'%'),signed(r.usd)]));
   function plot(){
     if(!data)return;
     const i=+variant.value, v=data.variants[i], base=data.variants[0];
