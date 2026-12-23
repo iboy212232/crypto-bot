@@ -466,6 +466,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 #view-micro .mi-legend{display:inline-block;width:9px;height:9px;border-radius:3px;margin:0 4px 0 8px}
 @media(max-width:1050px){#view-micro .mi-grid{grid-template-columns:1fr}}
 @media(max-width:600px){#view-micro .mi-section{padding:12px}#view-micro .cards{grid-template-columns:repeat(2,minmax(0,1fr))}#view-micro .mi-bars{gap:4px}#view-micro .mi-bars>div{font-size:11px}}
+.tk{display:inline-flex;vertical-align:middle;margin-left:6px}
+.tk-i,button.tk-i{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:0;padding:0;background:transparent;border:0;border-radius:8px;color:var(--dim);vertical-align:middle}
+.tk-i:hover,button.tk-i:hover:not(:disabled){background:var(--active);color:var(--txt)}
+.tk-i:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tk-i svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+button.tk-i[aria-pressed=true],button.tk-i[aria-pressed=true]:hover:not(:disabled){color:var(--warn)}
+.tk-i[aria-pressed=true] svg{fill:currentColor}
+@media (pointer:coarse){.tk-i,button.tk-i{width:38px;height:38px}}
 </style>
 </head>
 <body>
@@ -2189,9 +2197,14 @@ function copyLink(base, addr) {
   const a = String(addr), short = a.length > 12 ? a.slice(0, 4) + '…' + a.slice(-4) : a;
   return `<a href="${base}${encodeURIComponent(a)}" target="_blank" rel="noopener" title="${esc(a)}" style="color:inherit">${esc(short)}</a>`;
 }
+const tkIcon = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const TOKEN_SITES = [
+  ['Solscan', 'https://solscan.io/token/', tkIcon('M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5')],
+  ['DexScreener', 'https://dexscreener.com/solana/', tkIcon('M7 3v3M7 15v4M5 6h4v9H5zM17 5v4M17 16v5M15 9h4v7h-4z')],
+];
 function tokenLinks(mint) {  // stopPropagation: klik w wiersz otwiera wykres
-  return mint ? [['Solscan', 'https://solscan.io/token/'], ['DexScreener', 'https://dexscreener.com/solana/']].map(([name, base]) =>
-    ` <a style="color:var(--accent);font-size:12px;padding:4px 2px;display:inline-block" href="${base}${encodeURIComponent(mint)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${name}</a>`).join('') : '';
+  return mint ? '<span class="tk">' + TOKEN_SITES.map(([name, base, icon]) =>
+    `<a class="tk-i" href="${base}${encodeURIComponent(mint)}" target="_blank" rel="noopener noreferrer" title="${name}" aria-label="Otwórz token w ${name}" onclick="event.stopPropagation()">${icon}</a>`).join('') + '</span>' : '';
 }
 function copyAction(a) {
   const k = {buy: ['kupno', 'pos'], sell: ['sprzedaż', 'neg'], transfer: ['transfer', 'dim']}[a];
@@ -3131,11 +3144,11 @@ function renderScannerTable() {
   if (!tbody) return;
   if (!scannerEvents.length) {
     tbody.innerHTML = `<tr><td colspan="9" class="hint">${scannerStage !== 'watched' ? 'No scanner events yet'
-      : Object.keys(watchedTokens).length ? 'Brak pasujących tokenów' : 'Kliknij ☆ przy tokenie, aby go obserwować.'}</td></tr>`;
+      : Object.keys(watchedTokens).length ? 'Brak pasujących tokenów' : 'Kliknij gwiazdkę przy tokenie, aby go obserwować.'}</td></tr>`;
     return;
   }
   tbody.innerHTML = scannerEvents.map(e => `<tr>
-    <td>${e.mint ? `<button data-watch="${esc(e.mint)}" aria-pressed="${e.mint in watchedTokens}" aria-label="Obserwuj ${esc(e.symbol || e.mint)}" title="Obserwuj token">${e.mint in watchedTokens ? '★' : '☆'}</button> ` : ''}${esc(e.symbol || (e.mint || '').slice(0,8))}${tokenLinks(e.mint)}</td>
+    <td>${e.mint ? `<button class="tk-i" data-watch="${esc(e.mint)}" aria-pressed="${e.mint in watchedTokens}" aria-label="Obserwuj ${esc(e.symbol || e.mint)}" title="${e.mint in watchedTokens ? 'Przestań obserwować' : 'Obserwuj token'}">${tkIcon('M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z')}</button> ` : ''}${esc(e.symbol || (e.mint || '').slice(0,8))}${tokenLinks(e.mint)}</td>
     <td class="num">${e.age_min == null ? '—' : Number(e.age_min).toFixed(0) + ' min'}</td>
     <td class="num">${e.liq_usd == null ? '—' : nstr(e.liq_usd, 0)}</td>
     <td class="num">${e.vol_5m == null ? '—' : nstr(e.vol_5m, 0)}</td>
