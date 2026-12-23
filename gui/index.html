@@ -1139,7 +1139,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 </style>
 <div class="barlab"><div><b style="color:var(--pos)">PAPER</b> · Laboratorium strategii<br><small role="status" id="labstatus">Pobieranie danych…</small></div>
 <button id="labrefresh">Odśwież</button></div>
-<nav class="labtabs" id="labnav" aria-label="Raporty Lab"><button data-pane="cup" aria-controls="pane-cup" aria-pressed="true">Turniej</button><button data-pane="net" aria-controls="pane-net" aria-pressed="false">Wynik PAPER</button><button data-pane="meme" aria-controls="pane-meme" aria-pressed="false">Memecoiny</button><button data-pane="wallet" aria-controls="pane-wallet" aria-pressed="false">Portfele</button><button data-pane="reject" aria-controls="pane-reject" aria-pressed="false">Odrzucone</button><button data-pane="filters" aria-controls="pane-filters" aria-pressed="false">Filtry i wyjścia</button></nav>
+<nav class="labtabs" id="labnav" aria-label="Raporty Lab"><button data-pane="cup" aria-controls="pane-cup" aria-pressed="true">Turniej</button><button data-pane="trades" aria-controls="pane-trades" aria-pressed="false">Transakcje</button><button data-pane="net" aria-controls="pane-net" aria-pressed="false">Wynik PAPER</button><button data-pane="meme" aria-controls="pane-meme" aria-pressed="false">Memecoiny</button><button data-pane="wallet" aria-controls="pane-wallet" aria-pressed="false">Portfele</button><button data-pane="reject" aria-controls="pane-reject" aria-pressed="false">Odrzucone</button><button data-pane="filters" aria-controls="pane-filters" aria-pressed="false">Filtry i wyjścia</button></nav>
 <div id="pane-cup" class="labpane"><section>
 <div class="barlab"><h3>Turniej pięciu modeli</h3>
 <div id="cupscope" class="labtabs" role="group" aria-label="Okres turnieju">
@@ -1149,13 +1149,23 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 <div id="cuprank"></div>
 <div id="cupplot"></div>
 <details><summary>Jak liczymy wynik i co robią modele?</summary>
-<p>Każdy startuje ze 100 USD. Stawka wynosi 10 USD, limit to trzy pozycje jednocześnie. Na każdą stronę przypada 0,5% opłaty i 1% poślizgu powiększone o wpływ kwoty na płynność. Przy załamaniu płynności odejmujemy połowę wartości wyjścia. Obsunięcie mierzymy po zamknięciach. Pominięte zyski to suma dodatnich wyników bazowych na pominiętych okazjach.</p>
+<p>Każdy model stawia 10 USD na każdą okazję spełniającą jego regułę, bez limitu kapitału i liczby pozycji. O kolejności decyduje średni wynik na wejście. Na każdą stronę przypada 0,5% opłaty i 1% poślizgu powiększone o wpływ kwoty na płynność. Przy załamaniu płynności odejmujemy połowę wartości wyjścia. Obsunięcie mierzymy po zamknięciach. Pominięte zyski to suma dodatnich wyników bazowych na pominiętych okazjach.</p>
 <p><b>A · Bot</b> używa czasów wejścia i wyjścia PAPER ze wspólną stawką i kosztami. <b>B · Defender</b> wymaga przynajmniej 10% szansy na zysk. <b>C · Sniper</b> wymaga przynajmniej 25% szansy na wzrost o 50% przed stopem w 5 minut.</p>
 <p><b>D · Exit</b> może wyjść wcześniej. Cel to 20% lub 45%, stop 6% lub 10%, a od wzrostu o 15% działa stop kroczący. Wyjście następuje na kolejnym odczycie lub przy wyjściu bota. <b>E · Hybrid</b> łączy B, C i D, wymaga dodatniej prognozy netto, ryzyka straty ≥30% poniżej 25% i braku nietypowej aktywności.</p>
 <p>Historia obejmuje okres od początku ostatnich 20% zamkniętych wejść z próbkami cen. Trening kończy się przed tym okresem. Okno historii przesuwa się co 5 minut. W teście od wdrożenia spóźnione prognozy i braki danych wykluczamy jednakowo dla całej piątki. Wyniki wirtualne nie uwzględniają niezrealizowanych strat ani gwarancji sprzedaży.</p>
 </details></section>
 <section><h3>Ostatnie prognozy od wdrożenia</h3><div id="cuprecent"></div>
 <details><summary>Jak czytać prognozy?</summary><p>Potencjalny zysk i strata to średnie prognozy zależne od wyniku, ograniczone w treningu do 100%. Rynek pokazuje odsetek zyskownych zamknięć PAPER z poprzedniej godziny. Flaga aktywności wymaga co najmniej 5 zakupów na kupującego oraz wysokiego obrotu względem płynności lub przewagi zakupów. To poszlaka, nie dowód manipulacji.</p></details></section></div>
+<div id="pane-trades" class="labpane" hidden><section>
+<div class="barlab"><h3>Skąd biorą się zyski i straty</h3>
+<div id="tradescope" class="labtabs" role="group" aria-label="Okres transakcji">
+<button data-scope="live" aria-pressed="true">Od startu testu</button><button data-scope="before" aria-pressed="false">Wcześniej</button></div></div>
+<p id="tradenote" role="status">Czekamy na raport z dziennika transakcji…</p>
+<div id="tradestats" class="labgrid"></div>
+<div id="traderows"></div>
+<details><summary>Jak czytać tabele?</summary>
+<p>Raport obejmuje wszystkie zamknięte transakcje PAPER z dziennika. Ruch ceny to zmiana od ceny z decyzji do ceny wyjścia. Koszty to różnica między ruchem ceny a wynikiem netto, w punktach procentowych. Obejmują opłaty i poślizg, a przy załamaniu płynności także założoną utratę połowy wartości.</p>
+<p>± pokazuje zakres 95% dla średniej i pojawia się od 30 różnych tokenów. Pierwsza cena to odczyt do 10 sekund po wejściu, więc bot nie znał jej w chwili decyzji. Okresy mogą różnić się ustawieniami bota. Powtarzalna różnica w obu okresach jest mocniejszą wskazówką niż wynik z jednego.</p></details></section></div>
 <div id="pane-net" class="labpane" hidden><section><h3>ML · wynik transakcji PAPER</h3>
 <div id="paperpaired" role="status">Oczekiwanie na prognozy…</div>
 <p>Obie wersje szacują szansę dodatniego wyniku netto. Wariant testowy uwzględnia wielkość pozycji względem płynności, presję zakupową i dostępne dane o portfelach. Większą wagę mają nowsze transakcje, mniejszą powtarzające się tokeny. Ryzyko oznacza szansę straty co najmniej 30%. Niższy wynik Briera oznacza mniejszy błąd prawdopodobieństwa. Te prognozy nie sterują botem.</p></section>
@@ -3480,7 +3490,7 @@ const strategyLab = (() => {
     for(const a of series)for(const x of a){lo=Math.min(lo,x);hi=Math.max(hi,x)}
     if(lo===hi)hi++;
     const w=Math.max(300,$('labplot').clientWidth||660),h=225;
-    const X=n=>78+n*(w-94)/Math.max(1,data.n),Y=x=>14+166*(hi-x)/(hi-lo);
+    const X=n=>78+n*(w-94)/Math.max(1,v.curve.length-1),Y=x=>14+166*(hi-x)/(hi-lo);
     let g='<svg role="img" aria-label="Skumulowany wynik netto w kolejności zamknięć" class="labchart" viewBox="0 0 '+w+' '+h+'">';
     for(let k=0;k<=4;k++){
       const n=lo+(hi-lo)*k/4,y=Y(n);
@@ -3503,7 +3513,7 @@ const strategyLab = (() => {
     const values=active.flatMap(m=>m.curve);
     const lo=values.reduce((a,b)=>Math.min(a,b),0),hi=values.reduce((a,b)=>Math.max(a,b),0);
     const w=Math.max(300,$('cupplot').clientWidth||660),h=214;
-    const X=i=>61+(w-77)*i/(n+1),Y=y=>14+166*(hi-y)/(hi-lo||1);
+    const X=i=>61+(w-77)*i/(active[0].curve.length-1),Y=y=>14+166*(hi-y)/(hi-lo||1);
     let g='<svg class="labchart" role="img" aria-label="Skumulowany wynik netto w USD" viewBox="0 0 '+w+' '+h+'">';
     for(let i=0;i<5;i++){
       const v=hi-(hi-lo)*i/4,y=Y(v);
@@ -3529,14 +3539,37 @@ const strategyLab = (() => {
       for(const id of ['cupstats','cuprank','cupplot'])$(id).replaceChildren();
       return;
     }
-    const sorted=x.models.map((m,i)=>({...m,i})).sort((a,b)=>Number(!!b.n)-Number(!!a.n)||b.net-a.net);
-    const best=sorted.find(m=>m.n);
+    const sorted=x.models.map((m,i)=>({...m,i})).sort((a,b)=>Number(!!b.ci)-Number(!!a.ci)||(b.avg??-Infinity)-(a.avg??-Infinity));
+    const best=sorted.find(m=>m.ci);
+    const range=m=>m?.ci?signed(m.ci[0])+' do '+signed(m.ci[1]):'—';
     $('cupnote').textContent=(scope==='live'?'Start '+stamp(t.start)+' · '+t.saved+' prognoz':'Powtórka historyczna · oddzielna od nowych prognoz')+' · '+x.missing+' wykluczonych · '+x.pending+' otwartych'+(Date.now()/1000-t.updated>90?' · raport opóźniony':'');
-    $('cupstats').innerHTML=labCards([['Ocenione okazje',x.n],['Najwyższy wynik',best?esc(best.name):'—'],['Netto lidera',best?signed(best.net,' USD'):'—'],['Kapitał na start','100 USD']]);
-    $('cuprank').innerHTML=table(['Model','Netto USD','Saldo USD','Wejścia','Wygrane','Skuteczność','Obsunięcie USD','Pominięte zyski USD','Limit','Wcześniejsze wyjścia'],sorted.map(m=>[cupKey(m.name,m.i),m.n?signed(m.net):'—',fmt(100+m.net),m.n,m.wins,m.n?percent(m.wins/m.n):'—',fmt(m.dd),fmt(m.missed),m.blocked,m.early]))+
-      '<p>Modele bez wejść pozostają poza klasyfikacją. Limit oznacza liczbę wejść zablokowanych przez dostępny kapitał lub liczbę pozycji.</p><p>Modele osobne · '+(t.arms||[]).map(esc).join(', ')+'　Pozostałe strategie korzystają ze wspólnego modelu.</p>';
+    $('cupstats').innerHTML=labCards([['Ocenione okazje',x.n],['Najwyższa średnia',best?esc(best.name):'—'],['Średnio na wejście',best?signed(best.avg,' USD'):'—'],['Stawka','10 USD']]);
+    $('cuprank').innerHTML=table(['Model','Śr. na wejście USD','Zakres 95% USD','Netto USD','Wejścia','Tokeny','Wygrane','Skuteczność','Obsunięcie USD','Pominięte zyski USD','Wcześniejsze wyjścia'],sorted.map(m=>[cupKey(m.name,m.i),signed(m.avg),range(m),m.n?signed(m.net):'—',m.n,m.tokens??'—',m.wins,m.n?percent(m.wins/m.n):'—',fmt(m.dd),fmt(m.missed),m.early]))+
+      '<p>Modele z wejściami na mniej niż 30 różnych tokenach są na końcu, poza klasyfikacją. Jeśli zakresy 95% dwóch modeli mocno się nakładają, różnica między nimi może być przypadkowa.</p><p>Modele osobne · '+(t.arms||[]).map(esc).join(', ')+'　Pozostałe strategie korzystają ze wspólnego modelu.</p>';
     $('cupplot').innerHTML=cupChart(x.models,x.n);
   }
+  let period='live';
+  function renderTrades(){
+    const t=data?.trades,x=t?.[period];
+    if(!t)return;
+    if(!x.total){
+      $('tradenote').textContent='Brak zamkniętych transakcji w tym okresie.';
+      for(const id of ['tradestats','traderows'])$(id).replaceChildren();
+      return;
+    }
+    const a=x.total;
+    $('tradenote').textContent='Start testu '+stamp(t.start)+' · raport co 5 min · '+stamp(t.updated)+(Date.now()/1000-t.updated>450?' · raport opóźniony':'');
+    $('tradestats').innerHTML=labCards([['Transakcje',a.n],['Średnio netto',signed(a.avg,'%')],['Wygrane',percent(a.wins/a.n)],['Wygrane potrzebne na zero',percent(x.need)],['Średni zysk',signed(x.gain,'%')],['Średnia strata',signed(x.loss,'%')]]);
+    $('traderows').innerHTML=x.sections.map(s=>'<h4>'+esc(s.title)+'</h4>'+table(['Zakres','Transakcje','Wygrane','Śr. netto','± 95%','Ruch ceny','Koszty','Netto USD'],
+      s.rows.map(r=>[esc(r.label),r.n,percent(r.wins/r.n),signed(r.avg,'%'),fmt(r.margin,' pkt'),signed(r.gross,'%'),fmt(r.cost,' pkt'),signed(r.usd)]))).join('');
+  }
+  $('tradescope').onclick=e=>{
+    const button=e.target.closest('[data-scope]');
+    if(!button)return;
+    period=button.dataset.scope;
+    for(const b of $('tradescope').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===button));
+    renderTrades();
+  };
   $('labnav').onclick=e=>{
     const button=e.target.closest('[data-pane]');
     if(!button)return;
@@ -3607,6 +3640,7 @@ const strategyLab = (() => {
   function render(d){
     data=d;
     renderCup();
+    renderTrades();
     const pair=d.reactions;
     if(pair){
       const metric=(title,x)=>[title,x.n,x.wins??'—',...(x.brier||[null,null]).map(v=>v==null?'—':Number(v).toFixed(4))];

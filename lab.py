@@ -2,6 +2,7 @@
 import json
 import paper_reaction
 import lab_tournament
+import lab_trades
 import lab_wallet_feed
 import math
 import re
@@ -17,6 +18,7 @@ DB = Path('/app/db')
 REPORT = ROOT / 'strategy-lab.json'
 CACHE = {}
 LEVELS = (50, 100, 200)
+WEEK = 7*86400
 
 
 def num(v):
@@ -84,7 +86,9 @@ def variants(rows):
         ('Mniejsza pozycja', lambda r: True),
         ('Tempo wolumenu ≥ 2×', lambda r: None if r['accel'] is None else r['accel']>=2),
         ('Więcej kupujących', lambda r: None if r['growth'] is None else r['growth']>0),
-        ('Zakupy ≥ 60%', lambda r: None if r['pressure'] is None else r['pressure']>=.6)]
+        ('Zakupy ≥ 60%', lambda r: None if r['pressure'] is None else r['pressure']>=.6),
+        ('Płynność ≥ 20 tys. USD', lambda r:r['liq']>=20000),
+        ('Pozycja < 1% płynności', lambda r:r['size']<.01*r['liq'])]
     results = []
     for i,(name, test) in enumerate(checks):
         curve, kept, omitted, comparable, reference = [0], [], [], [], [0]
@@ -102,8 +106,9 @@ def variants(rows):
             curve.append(curve[-1]+amount)
             reference.append(reference[-1]+(r['usd'] if ok is not None else 0))
         results.append(dict(name=name, n=len(kept), available=len(comparable), wins=sum(x>0 for x,_ in kept),
-            avg=mean(x for x,_ in kept) if kept else None, curve=curve,
-            reference=reference,delta=curve[-1]-sum(comparable), missed=sum(r['usd']>0 for r in omitted),
+            avg=mean(x for x,_ in kept) if kept else None,
+            curve=lab_tournament.thin([round(x,2) for x in curve]),
+            reference=lab_tournament.thin([round(x,2) for x in reference]),delta=curve[-1]-sum(comparable), missed=sum(r['usd']>0 for r in omitted),
             lost=sum(max(0,r['usd']) for r in omitted), saved=-sum(min(0,r['usd']) for r in omitted),
             top=sorted([r for r in omitted if r['usd']>0],key=lambda r:-r['usd'])[:5]))
     return results
@@ -156,13 +161,16 @@ def forecast(r, history):
     return [sum(a['high']>=level for a in near)/len(near) for level in LEVELS]
 
 
-def study(rows, ticks, now, since):
+def study(rows, ticks, now, since, preds):
+    # preds caches forecasts by id: they use only windows finished before the entry.
     mature, scored, missing, waiting = [], [], 0, 0
     for r in rows:
         if r['ts']<since:
             continue
         series=ticks.get(r['id'], [])
-        pred=forecast(r,mature)
+        if r['id'] not in preds:
+            preds[r['id']]=forecast(r,mature)
+        pred=preds[r['id']]
         event=dict(r,pred=pred,high=None)
         scored.append(event)
         if now<r['ts']+900:
@@ -266,12 +274,15 @@ def run(log):
         threading.Thread(target=worker.run,args=(log,ROOT,DB/'ml_events.sqlite3'),
                          name=worker.__name__,daemon=True).start()
     threading.Thread(target=meme_worker,args=(log,),name='memecoin-ml',daemon=True).start()
-    since=db.execute('SELECT min(start) FROM epoch').fetchone()[0]
-    retry=0
+    epoch=db.execute('SELECT min(start) FROM epoch').fetchone()[0]
+    preds={}
+    journal=None
+    retry=refresh=0
     while True:
         try:
             rows=entries(start)
             now=time.time()
+            since=max(epoch,now-WEEK)
             if now>=retry:
                 try:
                     retry=now+poll([r for r in rows if r['ts']>=since],now,db)
@@ -279,7 +290,7 @@ def run(log):
                     retry=now+60
                     log.warning('PAPER lab price fetch failed')
             ticks=defaultdict(list)
-            for k,ts,p,l in db.execute('SELECT * FROM ticks ORDER BY id,ts'):
+            for k,ts,p,l in db.execute('SELECT * FROM ticks WHERE ts>=? ORDER BY id,ts',(since,)):
                 ticks[k].append((ts,p,l))
             closed=sorted([r for r in rows if r['end'] and r['ret'] is not None],key=lambda r:r['end'])
             ranked=sorted(closed,key=lambda r:r['usd'], reverse=True)
@@ -292,7 +303,15 @@ def run(log):
                 WHERE o.created_at>=? AND o.status='done' GROUP BY horizon_min ORDER BY h""",(start,))
             payload=dict(start=start,since=since,updated=time.time(),n=len(closed),pending=len(rows)-len(closed),
                 variants=variants(closed),groups=buckets(closed),best=ranked[:5],worst=ranked[::-1][:5],
-                study=study(rows,ticks,time.time(),since), observed=observed,backoff=retry>time.time())
+                study=study(rows,ticks,time.time(),since,preds), observed=observed,backoff=retry>time.time())
+            if now>=refresh:
+                refresh=now+300
+                try:
+                    journal=lab_trades.report(DB/'trades.sqlite3',DB/'ml_events.sqlite3',
+                                              ROOT/'dex_trails.jsonl',start,now)
+                except Exception:
+                    log.exception('PAPER trade journal report failed')
+            payload['trades']=journal
             for key,filename in (('rejection_ml','rejection-ml'),('meme_ml','meme-ml'),
                                  ('reactions','paper-reactions'),('tournament','tournament'),
                                  ('wallet_feed','lab-wallets')):
