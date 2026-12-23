@@ -16,6 +16,7 @@ Zmienne środowiskowe:
   SOLANA_RPC           tylko odczyt sald; publiczny wystarczy, własny jest stabilniejszy
   JUPITER_RPS          limit zapytań do /order (domyślnie 1.0 z kluczem, 0.5 bez)
   ORDER_SLIPPAGE_BPS   puste = automatyczny RTSE; liczba = sztywny slippage
+  PRIORITY_FEE_LAMPORTS  puste = dobiera Jupiter; liczba = górny limit priority fee na transakcję
   ROUNDTRIP_MIN        min. zwrot z natychmiastowego kup+sprzedaj (anty-honeypot)
 
 Używaj OSOBNEGO portfela z małą kwotą. Klucza nie wpisuj w kod.
@@ -58,6 +59,25 @@ CHECK_TTL = int(os.getenv("JUPITER_CHECK_TTL", "120"))
 HTTP_TIMEOUT = float(os.getenv("JUPITER_TIMEOUT", "15"))
 MAX_RETRIES = int(os.getenv("JUPITER_RETRIES", "3"))
 MAX_POSITIVE_SLIPPAGE_BPS = int(os.getenv("MAX_EXIT_SLIPPAGE_BPS", "1500"))
+
+
+# Poniżej LIVE_MIN_EXIT_SOL (0.005 SOL): literówka nie może zjeść rezerwy na sprzedaż.
+MAX_PRIORITY_FEE_LAMPORTS = 4_000_000
+
+
+def _priority_fee(raw):
+    """Limit priority fee w lamportach; None = dobiera Jupiter."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if not (raw.isascii() and raw.isdigit()) or not 0 < int(raw) <= MAX_PRIORITY_FEE_LAMPORTS:
+        log.error("PRIORITY_FEE_LAMPORTS musi być liczbą całkowitą 1-%d; opłatę dobiera Jupiter",
+                  MAX_PRIORITY_FEE_LAMPORTS)
+        return None
+    return int(raw)
+
+
+PRIORITY_FEE_LAMPORTS = _priority_fee(os.getenv("PRIORITY_FEE_LAMPORTS"))
 
 
 class JupiterError(RuntimeError):
@@ -192,6 +212,9 @@ class Jupiter:
         params = {"inputMint": inp, "outputMint": out, "amount": str(amount)}
         if taker:
             params["taker"] = taker
+            if PRIORITY_FEE_LAMPORTS:  # same wyceny (bez taker) zostają bez zmian
+                params["priorityFeeLamports"] = str(PRIORITY_FEE_LAMPORTS)
+                params["broadcastFeeType"] = "maxCap"
         slip = slippage_bps if slippage_bps is not None else ORDER_SLIPPAGE_BPS
         if slip:
             params["slippageBps"] = str(max(0, min(int(slip), MAX_POSITIVE_SLIPPAGE_BPS)))

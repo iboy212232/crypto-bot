@@ -42,6 +42,7 @@ potwierdzasz go w panelu. Przekroczony limit albo nieudana sprzedaż cofa o etap
 | `LIVE_MIN_SOL` | 0.02 | bufor na opłaty |
 | `MAX_EXIT_SLIPPAGE_BPS` | 1500 | sufit poślizgu przy ponawianiu sprzedaży |
 | `ORDER_SLIPPAGE_BPS` | puste | puste = automatyczny |
+| `PRIORITY_FEE_LAMPORTS` | puste | górny limit priority fee na transakcję (maks. 4000000 = 0.004 SOL); puste = dobiera Jupiter |
 
 Portfel: `SOLANA_KEYPAIR_PATH` (plik JSON, `chmod 600`) albo `WALLET_PRIVATE_KEY`.
 
