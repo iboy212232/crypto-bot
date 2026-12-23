@@ -68,6 +68,34 @@ _lock = threading.RLock()   # schedule() woła _get_executor() pod tą samą blo
 _verdicts = {}     # mint -> (ts, {"action": ...} | None)
 _pending = {}      # mint -> (ts, Future)
 _executor = None
+_retry_at = 0.0
+_backoff = 60
+
+
+def _rate_limit(response):
+    """Honor provider reset times, with exponential backoff if none are supplied."""
+    global _retry_at, _backoff
+    now = time.time()
+    headers = dict(response.headers)
+    try:
+        extra = response.json()["error"]["metadata"]["headers"]
+        if isinstance(extra, dict):
+            headers.update(extra)
+    except (ValueError, KeyError, TypeError):
+        pass
+    delay = _backoff
+    for name, value in headers.items():
+        try:
+            if name.lower() == "retry-after":
+                delay = max(delay, int(value))
+            elif name.lower() == "x-ratelimit-reset":
+                reset = int(value)
+                delay = max(delay, (reset / 1000 if reset > 10**12 else reset) - now + 1)
+        except (ValueError, TypeError, OverflowError):
+            continue
+    _backoff = min(3600, _backoff * 2)
+    _retry_at = time.monotonic() + delay
+    raise RuntimeError(f"HTTP 429, przerwa AI na {delay:.0f} s")
 
 
 def enabled():
@@ -105,16 +133,27 @@ def _prune(messages):
     return system + list(reversed(kept))
 
 
-def _post(messages, max_tokens=300):
+def _post(messages, max_tokens=300, *, analysis=None):
     """Wysyła zapytanie do modelu AI, zwraca tekst odpowiedzi."""
+    global _backoff
     headers = {"Content-Type": "application/json"}
     if KEY:
         headers["Authorization"] = f"Bearer {KEY}"
     messages = _prune(messages)
     body = {"model": MODEL, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+    if (analysis is not None and MODE == "shadow" and MODEL.endswith(":free")
+            and URL == "https://openrouter.ai/api/v1/chat/completions"):
+        body["models"] = [MODEL, "openrouter/free"]
+        body["response_format"] = {"type": "json_object"}
     r = requests.post(URL, headers=headers, json=body, timeout=TIMEOUT)
+    if analysis is not None and r.status_code == 429:
+        _rate_limit(r)
     r.raise_for_status()
-    text = r.json()["choices"][0]["message"].get("content")
+    payload = r.json()
+    if analysis is not None:
+        _backoff = 60
+        analysis["model"] = payload.get("model") or MODEL
+    text = payload["choices"][0]["message"].get("content")
     if not text:   # modele "myślące" potrafią zużyć cały limit tokenów na rozumowanie
         raise ValueError("pusta odpowiedź modelu (limit tokenów?)")
     return text
@@ -200,11 +239,11 @@ def note_ask(p, stage, arm=None):
         log.warning(f"[AI] licznik: {e}")
 
 
-def _log_verdict(mint, verdict, latency, error=None):
+def _log_verdict(mint, verdict, latency, error=None, model=None):
     """Dopisuje werdykt do pliku, żeby po fakcie porównać go z wynikiem papieru. Nie rzuca."""
     # shortcut: JSONL jak dex_shadow.jsonl, gdy test wypadnie dobrze przenieść do DB
     try:
-        row = dict(ts=time.time(), mint=mint, model=MODEL, mode=MODE,
+        row = dict(ts=time.time(), mint=mint, model=model or MODEL, mode=MODE,
                    latency_s=round(latency, 2), verdict=verdict, error=error)
         with _lock, open(VERDICT_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -213,17 +252,21 @@ def _log_verdict(mint, verdict, latency, error=None):
 
 
 def _veto_call(mint, ctx):
+    # The single worker can already have jobs queued when a 429 arrives.
+    if time.monotonic() < _retry_at:
+        return None
+    analysis = {}
     t0 = time.time()
     try:
         txt = _post([{"role": "system", "content": SYSTEM},
                      {"role": "user", "content": "<dane>" + json.dumps(ctx, ensure_ascii=False) + "</dane>"}],
-                    max_tokens=1000)
+                    max_tokens=1000, analysis=analysis)
         verdict = _parse(txt)
-        _log_verdict(mint, verdict, time.time() - t0)
+        _log_verdict(mint, verdict, time.time() - t0, **analysis)
         return verdict
     except Exception as e:
         log.warning(f"[AI] brak werdyktu dla {mint}: {e}")
-        _log_verdict(mint, None, time.time() - t0, error=str(e)[:200])
+        _log_verdict(mint, None, time.time() - t0, error=str(e)[:200], **analysis)
         return None
 
 
@@ -231,6 +274,8 @@ def schedule(p):
     """Startuje analizę w tle (raz na mint). Nie blokuje pętli bota."""
     # shadow: analiza i zapis werdyktu, ale allow()/confidence() nadal nie wpływają na bota
     if not enabled() or MODE not in ("veto", "shadow") or not p.get("mint"):
+        return
+    if time.monotonic() < _retry_at:
         return
     mint = p["mint"]
     now = time.time()

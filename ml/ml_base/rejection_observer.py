@@ -242,13 +242,13 @@ def record_observation(
 
 def expire_stale(
     max_age_sec: float = 3600.0,
-    db_path=DEFAULT_DB,
+    db_path=DEFAULT_DB, *, now=None,
 ) -> int:
     """Mark pending observations older than max_age_sec as expired.
 
     Returns number of expired rows.
     """
-    now = time.time()
+    now = time.time() if now is None else now
     cutoff = now - max_age_sec
     con = connect(db_path)
     try:
@@ -270,7 +270,7 @@ def process_pending(
     now: Optional[float] = None,
     limit: int = 50,
     db_path=DEFAULT_DB,
-    timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC,
+    timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC, max_age_sec: float = 3600.0,
 ) -> dict:
     """Process all pending observations due now.
 
@@ -278,25 +278,13 @@ def process_pending(
     Returns a summary dict with counts.
     """
     now = float(now if now is not None else time.time())
+    # Clear stale rows in bulk before spending the API budget.
+    expired = expire_stale(max_age_sec=max_age_sec, db_path=db_path, now=now)
     pending = get_pending_observations(now=now, limit=limit, db_path=db_path)
     processed = 0
-    expired = 0
-    outcomes: dict[str, int] = {o: 0 for o in OUTCOMES}
+    outcomes = {o: 0 for o in OUTCOMES}
+    outcomes[OUTCOME_OBSERVATION_EXPIRED] = expired
     for obs in pending:
-        sched_at = obs["scheduled_at"]
-        # Check if observation is too late (expired)
-        age = now - sched_at
-        if age > 3600.0:  # more than 1 hour past due → expired
-            record_observation(
-                obs["schedule_id"],
-                None,
-                None,
-                OUTCOME_OBSERVATION_EXPIRED,
-                db_path=db_path,
-            )
-            expired += 1
-            outcomes[OUTCOME_OBSERVATION_EXPIRED] += 1
-            continue
         try:
             price, liq, found, avail = fetch_price(obs["mint"], obs.get("pool"))
         except Exception:
@@ -315,7 +303,7 @@ def process_pending(
     return {
         "processed": processed,
         "expired": expired,
-        "total_due": len(pending),
+        "total_due": expired + len(pending),
         "outcomes": outcomes,
     }
 
@@ -532,14 +520,14 @@ class RejectionObserver:
         try:
             stats = process_pending(
                 self._fetch_price,
-                now=None,
+                now=None, max_age_sec=120,
                 limit=limit,
                 db_path=self.db_path,
             )
             outcomes = stats.get("outcomes", {})
             return {
                 "due": stats.get("total_due", 0),
-                "observed": stats.get("processed", 0),
+                "observed": outcomes.get(OUTCOME_OBSERVED, 0),
                 "data_unavailable": outcomes.get(OUTCOME_DATA_UNAVAILABLE, 0),
                 "unknown": outcomes.get(OUTCOME_UNKNOWN, 0),
                 "expired": stats.get("expired", 0),
