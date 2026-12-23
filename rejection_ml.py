@@ -7,7 +7,8 @@ from statistics import median
 from contextlib import closing
 from pathlib import Path
 
-BANDS = ((3, 10), (10, 22), (22, 35), (35, 50), (50, 80))
+# Each band holds one observer horizon (5, 15, 30, 60 min).
+BANDS = ((3, 10), (10, 22), (22, 35), (50, 80))
 LEVELS = (50, 100, 200)
 FIELDS = ('price', 'liq', 'age', 'sells', 'buyers', 'buys', 'sellers',
           'pc_m5', 'pc_h1', 'volume', 'acceleration', 'growth')

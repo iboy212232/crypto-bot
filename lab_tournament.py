@@ -5,6 +5,7 @@ import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from math import sqrt
 from statistics import mean
 
 from meme_ml import label
@@ -12,7 +13,7 @@ from meme_wallets import WalletIndex
 from paper_reaction import WEEK, vector
 from rejection_ml import number
 
-START, STAKE, LIMIT = 100., 10., 3
+STAKE, MIN_TOKENS = 10., 30
 NAMES = ('Bot', 'Defender', 'Sniper', 'Exit', 'Hybrid')
 SQL = """SELECT d.decision_id,d.mint,d.ts,d.strategy,d.features_json,a.entry_json,
         d.labelled_at,d.net_return_pct,a.exit_json FROM decisions d JOIN decision_audits a
@@ -140,36 +141,55 @@ def outcomes(r,p,ticks,stamp):
     return base,base
 
 
+def thin(curve,size=400):
+    """Evenly spaced chart points, first and last always kept."""
+    if len(curve)<=size:
+        return curve
+    return [curve[i*(len(curve)-1)//(size-1)] for i in range(size)]
+
+
+def margin(groups):
+    """Half of the 95% range of the mean. Clustered: entries of one token are correlated."""
+    if len(groups)<MIN_TOKENS:
+        return None
+    n=sum(map(len,groups.values()))
+    avg=sum(map(sum,groups.values()))/n
+    return 1.96*sqrt(sum(sum(v-avg for v in vs)**2 for vs in groups.values()))/n
+
+
 def portfolio(opportunities,idx):
-    cash=high=START
-    dd=missed=0.
+    # Fixed stake on every accepted entry. A cash limit would end the comparison at ruin.
+    net=high=dd=missed=0.
     opened=[]
     curve=[0.]
-    wins=trades=blocked=early=0
-    for ts,flags,base,alt in opportunities+[(float('inf'),None,None,None)]:
+    wins=trades=early=0
+    results=defaultdict(list)
+    for ts,flags,base,alt,mint in opportunities+[(float('inf'),None,None,None,None)]:
         while opened and opened[0][0]<=ts:
             _,profit=opened.pop(0)
-            cash+=STAKE+profit
+            net+=profit
             wins+=profit>0
             trades+=1
-            equity=cash+len(opened)*STAKE
-            high=max(high,equity)
-            dd=max(dd,high-equity)
+            high=max(high,net)
+            dd=max(dd,high-net)
         if flags is None:
             break
-        if not flags[idx] or len(opened)>=LIMIT or cash<STAKE:
-            blocked+=int(flags[idx])
-            missed+=max(0,base[1])
-        else:
+        if flags[idx]:
             chosen=alt if idx in (3,4) else base
             early+=chosen[0]<base[0]
-            cash-=STAKE
             opened.append(chosen)
             opened.sort()
-        curve.append(round(cash+len(opened)*STAKE-START,2))
-    curve.append(round(cash-START,2))
-    return dict(name=NAMES[idx],n=trades,wins=wins,blocked=blocked,early=early,
-                missed=round(missed,2),net=round(cash-START,2),dd=round(dd,2),curve=curve)
+            results[mint].append(chosen[1])
+        else:
+            missed+=max(0,base[1])
+        curve.append(round(net,2))
+    curve.append(round(net,2))
+    avg=net/trades if trades else None
+    half=margin(results)
+    ci=None if half is None else [round(avg-half,3),round(avg+half,3)]
+    return dict(name=NAMES[idx],n=trades,tokens=len(results),wins=wins,early=early,
+                avg=round(avg,3) if trades else None,ci=ci,
+                missed=round(missed,2),net=round(net,2),dd=round(dd,2),curve=thin(curve))
 
 
 def replay(rows,preds,ticks):
@@ -188,7 +208,7 @@ def replay(rows,preds,ticks):
         if not exits:
             missing+=1
             continue
-        usable.append((r[2],allowed(p),*exits))
+        usable.append((r[2],allowed(p),*exits,r[1]))
     return dict(n=len(usable),missing=missing,pending=pending,
                 models=[portfolio(usable,i) for i in range(5)])
 
@@ -224,7 +244,8 @@ def cycle(db,store,bundle,wallets,now,root):
     if not fresh:
         return
     wallets.refresh_lab(root)
-    preds=forecast(bundle,fresh,wallets,db.execute(SQL,(now-3600,)).fetchall())
+    # Same window as training: inputs() needs closes from the last hour, whenever they opened.
+    preds=forecast(bundle,fresh,wallets,db.execute(SQL,(now-WEEK,)).fetchall())
     with store:
         for r in fresh:
             if r[0] in preds:
