@@ -61,6 +61,7 @@ def test_round_trip_restart_fees_and_model(wallet):
     assert first(w)["net"]==962000
     assert first(w)["curve"]==[sw.START,100962000]
     assert state(w)["history"][0]["reason"]=="TP"
+    assert state(w)["history"][0]["mint"]
     enter(w)
     assert len(w.quote.calls)==3
     assert w.notify.call_count==2

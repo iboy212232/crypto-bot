@@ -343,7 +343,7 @@ def report(path, now=None):
                                 position=pos, block=blocked(a,cfg,now), checks=checks,
                                 skipped=a["skipped"], note=a["note"], **dict(stats)))
         history = []
-        for trade in db.execute("""SELECT arm,name,opened,closed,cost,proceeds,balance,
+        for trade in db.execute("""SELECT arm,name,mint,opened,closed,cost,proceeds,balance,
                                   reason,prediction,details FROM trades ORDER BY closed DESC LIMIT 100"""):
             item = dict(trade)
             details = json.loads(item.pop("details"))

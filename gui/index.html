@@ -1044,7 +1044,8 @@ button.tk-i[aria-pressed=true],button.tk-i[aria-pressed=true]:hover:not(:disable
     <h2>Wykres pozycji (PAPER)</h2>
     <div class="pad">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-        <div id="position_chart_status" class="hint" style="flex:1">Kliknij pozycję w Przeglądzie albo wiersz w Transakcjach.</div>
+        <div id="position_chart_status" class="hint" style="min-width:0;margin:0">Kliknij pozycję w Przeglądzie albo wiersz w Transakcjach.</div>
+        <span id="position_chart_links" style="display:inline-flex;margin-right:auto"></span>
         <select id="chart_interval">
           <option value="minute">1m</option>
           <option value="5m">5m</option>
@@ -2926,6 +2927,7 @@ async function loadPositionChart(key) {
   const status = $('position_chart_status');
   const details = $('position_chart_details');
   const name = p.name || '';
+  $('position_chart_links').innerHTML = tokenLinks(p.mint);
   status.textContent = `Ładowanie wykresu: ${name}…`;
   status.className = 'hint';
   if (details) details.textContent = '';
@@ -3020,6 +3022,7 @@ async function loadTradeChart(tradeId, interval) {
   const bucket = (CHART_IV[iv] || CHART_IV.minute)[2];
   const status = $('position_chart_status');
   const details = $('position_chart_details');
+  $('position_chart_links').innerHTML = '';
   status.textContent = 'Ładowanie wykresu transakcji…';
   status.className = 'hint';
   if (details) details.textContent = '';
@@ -3038,6 +3041,7 @@ async function loadTradeChart(tradeId, interval) {
     return;
   }
   if (seq !== pcSeq) return;
+  $('position_chart_links').innerHTML = tokenLinks(j?.trade?.mint);
   if (!j || j.available === false || (j.chart && j.chart.error)) {
     const err = (j && j.chart && j.chart.error) ? j.chart.error : (j && j.msg ? j.msg : 'błąd');
     status.textContent = 'Wykres niedostępny: ' + err;
@@ -3314,7 +3318,7 @@ function forwardRender(d) {
   const history = $('forward_history');
   const expanded = new Set(Array.from(history.querySelectorAll('details[open]'), el=>el.closest('tr').dataset.trade));
   history.innerHTML = d.history.map(h =>
-    '<tr data-trade="'+esc(h.arm+'-'+h.closed)+'"><td>'+adminTime(h.closed)+'</td><td>'+esc(h.arm)+'</td><td>'+esc(h.name)+'</td><td>'+esc(h.reason)+
+    '<tr data-trade="'+esc(h.arm+'-'+h.closed)+'"><td>'+adminTime(h.closed)+'</td><td>'+esc(h.arm)+'</td><td>'+esc(h.name)+tokenLinks(h.mint)+'</td><td>'+esc(h.reason)+
     '</td><td>'+(h.costs?asSol(h.costs.gross):'—')+'</td><td>'+costDetails(h)+'</td><td class="'+cls(h.proceeds-h.cost)+'">'+
     asSol(h.proceeds-h.cost)+'</td><td>'+asSol(h.balance)+'</td></tr>').join('') || empty(8,'Brak zamkniętych pozycji SHADOW');
   for (const el of history.querySelectorAll('details')) el.open = expanded.has(el.closest('tr').dataset.trade);
