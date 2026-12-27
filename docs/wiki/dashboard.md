@@ -6,11 +6,10 @@
 
 ## Views
 
-(The dashboard UI text is currently in Polish; Polish names in brackets.)
 
 | View | Contents |
 |---|---|
-| Overview (Przegląd) | open positions, chart, trades, memory |
+| Overview | open positions, chart, trades, memory |
 | Scanner (Skaner) | candidates and rejection reasons |
 | Wallets (Portfele) | tracked addresses |
 | Copy (Kopiuj) | copy-trading signals, pause and emergency stop |

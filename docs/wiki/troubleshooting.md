@@ -4,13 +4,13 @@
 
 ## Log messages
 
-The bot's log output is currently in Polish; the English meaning is in the second column.
+Common log lines and what they mean.
 
 | Log | Meaning |
 |---|---|
-| `WEJŚCIE` / `WYJŚCIE` | paper trade (entry / exit) |
-| `bezpieczeństwo -> (False, ...)` | token rejected by the safety check |
-| `PAMIĘĆ blokuje` | memory blocks: a similar setup produced losses |
+| `ENTRY` / `EXIT` | paper trade (entry / exit) |
+| `safety -> (False, ...)` | token rejected by the safety check |
+| `MEMORY blocks` | memory blocks: a similar setup produced losses |
 | `[SIZING-REDUCE]` / `[SIZING-REJECT]` | position reduced or rejected |
 | `[GAP]` | exit worse than the stop level |
 | `[time] stage: N s` | a loop stage took at least a second |
@@ -32,7 +32,7 @@ Often this is correct behaviour. Check in order:
 - whether adaptive mode is in `WAIT` (the `[adaptive]` line),
 - whether the demo wallet has free funds,
 - whether memory or the slippage limit is blocking,
-- whether the APIs work (the `Skan ...` lines, i.e. "Scan ...").
+- whether the APIs work (the `Scan ...` lines).
 
 ## `429` and long pauses
 

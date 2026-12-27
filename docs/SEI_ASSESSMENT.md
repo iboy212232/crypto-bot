@@ -1,77 +1,77 @@
-# SEI (Self-Evolving Intelligence) — ocena koncepcji i rekomendacje
+# SEI (Self-Evolving Intelligence) — assessment of the concept and recommendations
 
-**Data:** 2026-12-04
-**Status:** analiza koncepcyjna. Bez audytu repo i serwera; oceny dotyczące istniejących elementów to domysły z nazw modułów.
+**Date:** 2026-12-04
+**Status:** a conceptual analysis. No audit of the repo or the server; assessments of existing elements are guesses from module names.
 
-## Werdykt
+## Verdict
 
-Wizja jest spójna, ale kolejność etapów jest odwrócona. Do prawdziwego CryptoBota pasuje mniej więcej jedna trzecia: warstwa **badań i walidacji** ("Research Lab" wewnątrz bota). Reszta ma sens dopiero po wykazaniu, że jakakolwiek strategia zarabia po kosztach.
+The vision is coherent, but the order of the stages is inverted. Roughly a third of it fits the real CryptoBot: the **research and validation** layer (a “Research Lab” inside the bot). The rest makes sense only after it is shown that any strategy earns money after costs.
 
-## Mocne strony koncepcji
-- DB jako źródło prawdy, integracja z istniejącym botem zamiast drugiego systemu.
-- Brak kluczy i brak Live Trading po stronie AI.
-- Champion/Challenger z rollbackiem.
-- Osobny etap 0 (read-only audit).
-- Metryki szersze niż win rate.
+## Strengths of the concept
+- The DB as the source of truth, integration with the existing bot instead of a second system.
+- No keys and no Live Trading on the AI side.
+- Champion/Challenger with a rollback.
+- A separate stage 0 (read-only audit).
+- Metrics broader than win rate.
 
-## Główne zastrzeżenia
+## Main reservations
 
-1. **Lokalny LLM 1.5–4B na low-end CPU nie będzie traderem ani inżynierem kodu.** Kilka tokenów/s, słabe użycie narzędzi i edycja kodu. Decyzje handlowe powinien podejmować model tabelaryczny (LightGBM) plus reguły. LLM tylko jako analityk i autor raportów.
-2. **Overfitting przy autonomicznych eksperymentach.** Setki wariantów na ograniczonych danych dadzą fałszywe odkrycia. Potrzebne: holdout ukryty przed AI, licznik prób (deflated Sharpe), minimalna liczba transakcji, przedziały ufności, walidacja w różnych reżimach.
-3. **Paper trading na Solanie zawyża wyniki** (slippage, nieudane transakcje, płynność). Wcześniejszy błąd z Jito bundle (kwoty z quote księgowane jako fille) to potwierdza.
-4. **Ochrona walidatorów musi być techniczna:** osobne repo lub mount tylko do odczytu, osobny kontener evaluatora, brak klucza portfela w procesie SEI. Dodatkowo prompt injection z metadanych tokenów i danych on-chain.
-5. **Za dużo architektury.** Osiem ról agentów to nadmiar. Wystarczy jeden worker z kolejką w Postgresie (`SKIP LOCKED`). Decision Engine wystawia tylko intencje, wykonanie i risk gates zostają w istniejącym silniku.
-6. **Zdalne GPU jest prawie niepotrzebne.** Modele tabelaryczne i backtesting to CPU. Compute Provider Manager to przedwczesna abstrakcja.
-7. **Zasoby są ciasne:** pełny swap, other services ok. 1,4 GB RAM, 4 wątki. Jeden ciężki job naraz, limity cgroup/`nice`, okna nocne.
+1. **A local 1.5–4B LLM on a low-end CPU will be neither a trader nor a code engineer.** A few tokens/s, weak tool use and code editing. Trading decisions should be made by a tabular model (LightGBM) plus rules. The LLM only as an analyst and report author.
+2. **Overfitting with autonomous experiments.** Hundreds of variants on limited data will produce false discoveries. Needed: a holdout hidden from the AI, a trial counter (deflated Sharpe), a minimum number of trades, confidence intervals, validation across regimes.
+3. **Paper trading on Solana overstates results** (slippage, failed transactions, liquidity). The earlier Jito bundle bug (quote amounts booked as fills) confirms this.
+4. **Protection of the validators must be technical:** a separate repo or a read-only mount, a separate evaluator container, no wallet key in the SEI process. Plus prompt injection from token metadata and on-chain data.
+5. **Too much architecture.** Eight agent roles is excessive. One worker with a queue in Postgres (`SKIP LOCKED`) is enough. The Decision Engine exposes intents only; execution and the risk gates stay in the existing engine.
+6. **A remote GPU is almost unnecessary.** Tabular models and backtesting are CPU work. The Compute Provider Manager is a premature abstraction.
+7. **Resources are tight:** full swap, other services about 1.4 GB RAM, 4 threads. One heavy job at a time, cgroup/`nice` limits, night windows.
 
-## Co ma sens
+## What makes sense
 
-- Rejestr eksperymentów i walidacja z zamkniętym holdoutem.
-- Shadow Champion/Challenger na tym samym strumieniu sygnałów.
-- Model tabelaryczny do oceny sygnałów.
-- Raporty i analiza wyników przez tani lub darmowy LLM.
-- Kolejka zadań i limity zasobów.
+- An experiment registry and validation with a sealed holdout.
+- Shadow Champion/Challenger on the same signal stream.
+- A tabular model for scoring signals.
+- Reports and result analysis by a cheap or free LLM.
+- A job queue and resource limits.
 
-## Czego nie robić (na razie)
+## What not to do (for now)
 
-- Autonomicznego tradera opartego na LLM.
-- Autonomicznej ewolucji kodu i architektury.
-- Kilku frameworków ML naraz (Optuna, XGBoost, CatBoost).
-- Drugiego magazynu danych albo wielu nowych tabel "na zapas".
-- Lokalnego LoRA, zdalnego GPU, wielu agentów z rolami.
+- An autonomous LLM-based trader.
+- Autonomous evolution of code and architecture.
+- Several ML frameworks at once (Optuna, XGBoost, CatBoost).
+- A second data store or many new tables “just in case”.
+- A local LoRA, a remote GPU, many agents with roles.
 
-## Czego brakuje w koncepcji
+## What the concept lacks
 
-- Dowodu, że jakakolwiek obecna strategia ma dodatni expectancy netto po kosztach (do potwierdzenia przez właściciela).
-- Kontroli wycieku danych z przyszłości (time-aligned features).
-- Kill switcha dla samego SEI i budżetu na API.
-- Liczbowych kryteriów PASS/FAIL (min. N transakcji, maks. drawdown challengera).
+- Proof that any current strategy has a positive net expectancy after costs (to be confirmed by the owner).
+- Control of future data leakage (time-aligned features).
+- A kill switch for SEI itself and an API budget.
+- Numeric PASS/FAIL criteria (min. N trades, the challenger max drawdown).
 
-## LLM: koszt i zwrot
+## LLM: cost and return
 
-Płatne API ma sens dopiero, gdy istnieje strategia z mierzalnym zwrotem. Do tego czasu koszt LLM powinien być bliski zera.
+A paid API makes sense only once a strategy with a measurable return exists. Until then the LLM cost should be close to zero.
 
-- **LLM opcjonalny:** rdzeń działa bez niego. Brak limitu lub dostępu nic nie psuje.
-- **Warstwa providera** z `base_url`, `model` i kluczem w configu (API zgodne z OpenAI). Łańcuch zapasowy: darmowy, potem tani, płatny tylko za zgodą. Licznik zużycia i dzienny limit w DB.
-- **Dwa poziomy:** tani model do rutyny, mocniejszy tylko do zmian w kodzie.
-- **Darmowe opcje do sprawdzenia:** Nemotron (kredyty NVIDIA), modele darmowe w OpenRouter, Gemini Flash (darmowy tier), Groq, OpenCode/DeepSeek. Oferty i limity zmieniają się, a darmowe tiery bywają używane do trenowania. Nie wysyłać nic wrażliwego. Ofert nie weryfikowano na żywo.
-- Do raportów darmowe limity wystarczą. Rozwój kodu zostaje w sesjach z narzędziem, bez autonomicznej pętli palącej tokeny.
-- Nigdy nie wysyłać kluczy, `.env` ani konfiguracji portfela. Metadane tokenów traktować jako niezaufane dane.
+- **The LLM is optional:** the core works without it. A missing limit or access breaks nothing.
+- **A provider layer** with `base_url`, `model` and a key in the config (OpenAI-compatible API). A fallback chain: free, then cheap, paid only with consent. A usage counter and a daily limit in the DB.
+- **Two tiers:** a cheap model for routine work, a stronger one only for code changes.
+- **Free options to check:** Nemotron (NVIDIA credits), free models on OpenRouter, Gemini Flash (free tier), Groq, OpenCode/DeepSeek. Offers and limits change, and free tiers are sometimes used for training. Send nothing sensitive. The offers were not verified live.
+- For reports the free limits are enough. Code development stays in sessions with a tool, without an autonomous loop burning tokens.
+- Never send keys, `.env` or the wallet configuration. Treat token metadata as untrusted data.
 
-## Proponowane minimum (v1)
+## Proposed minimum (v1)
 
-1. Rejestr eksperymentów w istniejącej DB.
-2. Harness ewaluacji z zamkniętym holdoutem i realistycznymi kosztami.
+1. An experiment registry in the existing DB.
+2. An evaluation harness with a sealed holdout and realistic costs.
 3. Shadow Champion/Challenger.
-4. Jeden model tabelaryczny.
-5. LLM tylko do raportów (darmowy lub tani).
-6. Dopiero po wynikach decyzja o dalszej autonomii.
+4. One tabular model.
+5. The LLM only for reports (free or cheap).
+6. A decision on further autonomy only after results.
 
-Automatycznie mogą się wdrażać parametry i modele w granicach limitów. Zmiany kodu na produkcję na początku przechodzą przez człowieka albo wymuszony pipeline testów.
+Parameters and models may deploy automatically within limits. Code changes to production initially go through a human or an enforced test pipeline.
 
-## Otwarte pytania dla właściciela
+## Open questions for the owner
 
-- Czy jakakolwiek strategia ma dziś potwierdzony dodatni wynik netto?
-- Jaki miesięczny budżet na API jest akceptowalny, zanim pojawi się zwrot?
-- Które usługi na serwerze można ograniczyć, żeby zwolnić RAM?
-- Kiedy przeprowadzić etap 0 (read-only audit repo i serwera)?
+- Does any strategy have a confirmed positive net result today?
+- What monthly API budget is acceptable before a return appears?
+- Which services on the server can be limited to free up RAM?
+- When should stage 0 (a read-only audit of the repo and the server) be done?

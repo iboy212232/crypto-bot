@@ -1,152 +1,152 @@
-# Analityka ML i on-chain (Stages 9–14)
+# ML and on-chain analytics (Stages 9–14)
 
-Ten dokument opisuje **opcjonalną** warstwę analityczną w `ml/ml_base/`.
-Jest przeznaczony dla osób, które chcą czytać dane, eksperymentować z ML
-albo rozwijać projekt. **Nie musisz tego znać, żeby uruchomić bota w trybie
-papierowym.**
+This document describes the **optional** analytics layer in `ml/ml_base/`.
+It is meant for people who want to read the data, experiment with ML
+or develop the project. **You do not need to know any of this to run the bot in
+paper mode.**
 
-## Najważniejsza zasada
+## The most important rule
 
-Moduły analityczne są odseparowane od ścieżki handlowej:
+The analytics modules are separated from the trading path:
 
-- nie podpisują i nie wysyłają transakcji,
-- nie zmieniają limitów ryzyka,
-- nie włączają trybu LIVE,
-- błąd dostawcy danych kończy się brakiem/nieznaną informacją, a nie
-  pozornie bezpieczną wartością.
+- they do not sign or send transactions,
+- they do not change risk limits,
+- they do not enable LIVE mode,
+- a data provider failure ends in missing/unknown information, not in a
+  seemingly safe value.
 
-Innymi słowy: analityka **obserwuje i opisuje**, ale nie autoryzuje transakcji.
+In other words: analytics **observes and describes**, but does not authorise trades.
 
 ## Stage 9 — On-chain intelligence (`ml/ml_base/onchain.py`)
 
-- Ujednolica dane o tokenach i pulach z adapterów GeckoTerminal, GMGN i RPC:
-  market cap, FDV, holderzy, koncentracja, aktywność KOL/smart money,
-  bundle/rug, płynność, wolumen i opłaty.
-- Adaptery są testowalne offline; wspólny klient zapewnia timeout, retry,
-  cache, rate limiting i circuit breaker.
-- `OnchainIntel` normalizuje odpowiedzi dostawców; brakujące dane pozostają
-  `None`, a wynik ma poziom confidence i listę źródeł.
-- Snapshoty są dopisywane do tabeli `onchain_snapshots` w SQLite; dostępne są
-  odczyt pojedynczego snapshotu i podsumowanie.
-- Brak danych o opłacie nie jest traktowany jako opłata 0 bps. Zero oznacza
-  wyłącznie wartość jawnie zwróconą przez dostawcę.
+- Unifies token and pool data from the GeckoTerminal, GMGN and RPC adapters:
+  market cap, FDV, holders, concentration, KOL/smart money activity,
+  bundle/rug, liquidity, volume and fees.
+- The adapters are testable offline; a shared client provides timeout, retry,
+  cache, rate limiting and a circuit breaker.
+- `OnchainIntel` normalises provider responses; missing data stays
+  `None`, and the result carries a confidence level and a list of sources.
+- Snapshots are appended to the `onchain_snapshots` table in SQLite; reading a
+  single snapshot and a summary are available.
+- A missing fee value is not treated as a 0 bps fee. Zero means
+  only a value explicitly returned by the provider.
 
 ## Stage 10 — Wallet tracking (`ml/ml_base/wallet.py`)
 
-- Adaptery GMGN i Solana RPC pobierają publiczne dane portfela: saldo,
-  holdings, PnL, transakcje i etykiety, o ile dostawca je udostępnia.
-- Warstwa ma timeout, retry, cache, rate limiting i circuit breaker; nie
-  wymaga klucza prywatnego do odczytu publicznego adresu.
-- Snapshoty trafiają addytywnie do tabeli `wallet_snapshots`. Nieznane pola
-  pozostają nieznane; błędy źródeł nie są interpretowane jako zerowe saldo.
-- Import adresu do watchlisty nie uruchamia sam z siebie pobierania danych.
-  Pobieranie wymaga osobnego wywołania adaptera/trackera.
+- The GMGN and Solana RPC adapters fetch public wallet data: balance,
+  holdings, PnL, transactions and labels, as far as the provider exposes them.
+- The layer has timeout, retry, cache, rate limiting and a circuit breaker; it does not
+  need a private key to read a public address.
+- Snapshots go additively into the `wallet_snapshots` table. Unknown fields
+  stay unknown; source errors are not interpreted as a zero balance.
+- Importing an address into the watchlist does not fetch data by itself.
+  Fetching requires a separate call of the adapter/tracker.
 
 ## Stage 11 — Copy-trading signals (`ml/ml_base/copy_trading.py`)
 
-- `CopyWatchlist` przechowuje publiczne adresy, etykiety (KOL, smart money,
-  whale), status i notatki w tabeli `copy_watchlist`.
-- `detect_copy_signals(current, previous)` porównuje snapshoty i może wykryć
-  nowe holdingi (buy), znikające holdingi (sell) lub wzrost liczby transakcji
-  (activity/transfer).
-- Sygnały są obserwacyjne i mogą być przechowywane w tabeli `copy_signals`;
-  `CopyTrader` pozostaje wyłączony domyślnie (`DEFAULT_COPY_ENABLED = False`).
-- Nie ma tu automatycznego kopiowania transakcji, podpisywania ani wysyłania
-  zleceń. Dane sygnału nie stanowią zgody na handel.
+- `CopyWatchlist` stores public addresses, labels (KOL, smart money,
+  whale), status and notes in the `copy_watchlist` table.
+- `detect_copy_signals(current, previous)` compares snapshots and can detect
+  new holdings (buy), disappearing holdings (sell) or a rise in the number of
+  transactions (activity/transfer).
+- Signals are observational and may be stored in the `copy_signals` table;
+  `CopyTrader` stays disabled by default (`DEFAULT_COPY_ENABLED = False`).
+- There is no automatic trade copying, signing or order sending here. Signal data
+  is not consent to trade.
 
-**Operacyjne uruchomienie (Stage 11 — advisory/paper):**
+**Operational run (Stage 11 — advisory/paper):**
 
-- Bot automatycznie sprawdza obserwowane portfele co `COPY_TICK_SEC` sekund
-  (domyślnie 60 s).
-- Dla każdego adresu z `copy_watchlist` (`enabled_only`) pobiera aktualny
-  snapshot z łańcucha, porównuje z poprzednim i zapisuje sygnały do tabeli
-  `copy_signals`.
-- `COPY_CONFIDENCE_MIN` (low/medium/high) określa próg dokładności dla
+- The bot checks the watched wallets automatically every `COPY_TICK_SEC` seconds
+  (60 s by default).
+- For every address in `copy_watchlist` (`enabled_only`) it fetches the current
+  snapshot from the chain, compares it with the previous one and writes signals to the
+  `copy_signals` table.
+- `COPY_CONFIDENCE_MIN` (low/medium/high) sets the accuracy threshold for
   auto-copy.
-- `COPY_AUTO_COPY=YES` uruchamia papierowe auto-kopiowanie (zapis `copied=1`);
-  domyślnie wyłączony.
-- Konfiguracja: `COPY_TICK_SEC`, `COPY_CONFIDENCE_MIN`, `COPY_AUTO_COPY`
-  w `.env`.
-- Panel WWW pokazuje podsumowanie sygnałów pod `/api/state` →
+- `COPY_AUTO_COPY=YES` turns on paper auto-copying (writes `copied=1`);
+  disabled by default.
+- Configuration: `COPY_TICK_SEC`, `COPY_CONFIDENCE_MIN`, `COPY_AUTO_COPY`
+  in `.env`.
+- The web dashboard shows a signal summary under `/api/state` →
   `copy_trading`.
 
 ## Stage 12 — KOL Tracking (`ml/ml_base/kol.py`)
 
-- `detect_kol_signals(current, previous, watchlist)` wykorzystuje porównanie
-  snapshotów Stage 11 i zachowuje sygnały z portfeli oznaczonych jako KOL lub
-  smart money.
-- `kol_consensus(signals)` agreguje sygnały na mint, liczy unikalne portfele
-  kupujące/sprzedające, liczbę i wartość sygnałów, kierunek netto, poziom
-  konsensusu oraz strength 0–1. Transfery nie wpływają na kierunek.
-- Domyślne okno konsensusu wynosi 1 godzinę; poziomy medium/high wymagają
-  odpowiednio co najmniej 2/3 różnych portfeli.
-- `KOLTracker` udostępnia watch/unwatch, sprawdzenie snapshotu, konsensus,
-  top tokens i podsumowanie. Sygnały są dopisywane do `kol_signals`.
-- Wynik jest wyłącznie advisory: `can_place_trade` zawsze jest `False`.
+- `detect_kol_signals(current, previous, watchlist)` uses the Stage 11 snapshot
+  comparison and keeps signals from wallets labelled KOL or smart
+  money.
+- `kol_consensus(signals)` aggregates signals per mint, counts unique buying/selling
+  wallets, the number and value of signals, the net direction, the consensus
+  level and a strength of 0–1. Transfers do not affect the direction.
+- The default consensus window is 1 hour; the medium/high levels require
+  at least 2/3 different wallets respectively.
+- `KOLTracker` offers watch/unwatch, a snapshot check, consensus,
+  top tokens and a summary. Signals are appended to `kol_signals`.
+- The result is advisory only: `can_place_trade` is always `False`.
 
 ## Stage 13 — Fee Analysis (`ml/ml_base/fees.py`)
 
-- `analyze_fees()` wylicza szacowany koszt round-trip w bps: opłata buy +
-  sell + dwie opłaty transferowe (jeśli znane) + szacowany slippage.
-  Udostępnia też koszt procentowy, confidence i flagi ostrzegawcze.
-- Poziomy kosztu: low, medium, high, extreme lub unknown. Brak wszystkich
-  danych o opłatach pozostawia koszt jako `None` i ryzyko `unknown`; nie
-  zakłada zera.
-- `is_fee_acceptable()` jest wyłącznie pomocniczym/advisory gate. Nieznany
-  koszt jest nieakceptowalny (fail-closed); funkcja nie autoryzuje transakcji.
-- Analizy można zapisywać addytywnie w tabeli `fee_analyses`;
-  `FeeAnalyzer` udostępnia fetch, odczyt i podsumowanie.
+- `analyze_fees()` computes the estimated round-trip cost in bps: buy fee +
+  sell fee + two transfer fees (if known) + estimated slippage.
+  It also exposes the percentage cost, confidence and warning flags.
+- Cost levels: low, medium, high, extreme or unknown. Missing all
+  fee data leaves the cost as `None` and the risk as `unknown`; it does not
+  assume zero.
+- `is_fee_acceptable()` is only a helper/advisory gate. An unknown
+  cost is unacceptable (fail-closed); the function does not authorise trades.
+- Analyses can be stored additively in the `fee_analyses` table;
+  `FeeAnalyzer` offers fetch, read and summary.
 
-## Stage 14 — Token risk i market-cap depth (`ml/ml_base/token_risk.py`)
+## Stage 14 — Token risk and market-cap depth (`ml/ml_base/token_risk.py`)
 
-- `analyze_token_risk()` oblicza przejrzysty score 0–100 i flagi ryzyka na
-  podstawie FDV względem market cap, płynności, relacji market cap/liquidity,
-  koncentracji i liczby holderów, bundle rate, rug ratio oraz wolumenu.
-- Wynik zawiera wartości źródłowe, wyliczone wskaźniki, dostępność danych,
-  confidence, score, poziom low/medium/high/extreme/unknown i wyjaśniające
-  flagi.
-- Brak pomiarów daje `risk=unknown`, `risk_score=None`; ujemne i niepoprawne
-  pomiary nie mogą zostać przedstawione jako bezpieczne wartości.
-- `is_risk_acceptable()` odrzuca wynik nieznany. Jest wyłącznie advisory i nie
-  zmienia limitów bota ani nie zatwierdza zleceń.
-- Analizy można zapisywać addytywnie w tabeli `token_risk_scores`;
-  `TokenRiskAnalyzer` udostępnia fetch, odczyt i podsumowanie.
+- `analyze_token_risk()` computes a transparent 0–100 score and risk flags
+  from FDV relative to market cap, liquidity, the market cap/liquidity ratio,
+  concentration and number of holders, bundle rate, rug ratio and volume.
+- The result contains the source values, computed indicators, data availability,
+  confidence, the score, a low/medium/high/extreme/unknown level and explanatory
+  flags.
+- No measurements give `risk=unknown`, `risk_score=None`; negative and invalid
+  measurements cannot be presented as safe values.
+- `is_risk_acceptable()` rejects an unknown result. It is advisory only and does not
+  change the bot limits or approve orders.
+- Analyses can be stored additively in the `token_risk_scores` table;
+  `TokenRiskAnalyzer` offers fetch, read and summary.
 
-## Pozostałe moduły analityczne
+## Other analytics modules
 
-| Moduł | Co robi |
+| Module | What it does |
 |---|---|
-| `ml_base/autopsy.py` | analiza po fakcie: dlaczego wejście wyglądało dobrze/źle |
-| `ml_base/features.py` | zamiana danych puli na cechy liczbowe |
-| `ml_base/market_regime.py` | klasyfikacja reżimu rynku (bull/bear/sideways itd.) |
-| `ml_base/rejection_observer.py` | pasywna obserwacja odrzuconych tokenów po 5/15/30/60 min |
-| `ml_base/shadow.py` | zapis predykcji „na boku”, bez wpływu na handel |
-| `ml_base/store.py` | SQLite: decyzje, audyty, odrzucenia, wyniki |
-| `ml_base/train.py` | chronologiczny trening modeli (offline) |
-| `ml_base/evaluation.py` | metryki, kalibracja, drift |
-| `ml_base/adaptive_strategy.py` | ranking ramion dla trybu PAPER |
-| `ml_base/strategy_performance.py` | wyniki strategii w podziale na reżim rynku |
+| `ml_base/autopsy.py` | post-mortem: why an entry looked good/bad |
+| `ml_base/features.py` | turns pool data into numeric features |
+| `ml_base/market_regime.py` | market regime classification (bull/bear/sideways etc.) |
+| `ml_base/rejection_observer.py` | passive observation of rejected tokens after 5/15/30/60 min |
+| `ml_base/shadow.py` | records predictions on the side, with no effect on trading |
+| `ml_base/store.py` | SQLite: decisions, audits, rejections, results |
+| `ml_base/train.py` | chronological model training (offline) |
+| `ml_base/evaluation.py` | metrics, calibration, drift |
+| `ml_base/adaptive_strategy.py` | ranking of arms for PAPER mode |
+| `ml_base/strategy_performance.py` | strategy results split by market regime |
 
-## Jak uruchomić testy ML
+## How to run the ML tests
 
 ```bash
 pip install -r ml/requirements-ml.txt
 PYTHONPATH=. python -m unittest discover -s ml/tests
 ```
 
-Na Windows PowerShell:
+On Windows PowerShell:
 
 ```powershell
 $env:PYTHONPATH="."
 python -m unittest discover -s ml/tests
 ```
 
-Testy wymagające `scikit-learn` są pomijane, gdy ta opcjonalna zależność
-nie jest zainstalowana.
+Tests that need `scikit-learn` are skipped when this optional dependency
+is not installed.
 
-## Gdzie szukać szczegółów
+## Where to look for details
 
-- `ml/README.md` — instrukcja pakietu ML,
-- `ml/INTEGRATION_NOTES.md` — notatki integracyjne,
-- `docs/reports/` — raporty z etapów 1–3 i audytu,
-- `docs/wiki/code.md` — mapa całego projektu.
+- `ml/README.md` — instructions for the ML package,
+- `ml/INTEGRATION_NOTES.md` — integration notes,
+- `docs/reports/` — reports of stages 1–3 and the audit,
+- `docs/wiki/code.md` — a map of the whole project.

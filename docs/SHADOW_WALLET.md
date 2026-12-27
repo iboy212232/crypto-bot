@@ -1,72 +1,72 @@
-# SHADOW LIVE w panelu
+# SHADOW LIVE in the dashboard
 
-Tryb korzysta ze zdarzeń otwarcia pozycji PAPER. Proces dex_bot.py prowadzi
-osobny portfel po 0,1 wirtualnego SOL na strategię. Zamknięcie karty nie
-przerywa pracy. Portfele wymagają działającego bota w trybie quote i
-SHADOW_ENABLED=true. Nowa baza uruchamia symulację domyślnie. Plik
-shadow_wallet.sqlite3 leży obok DEX_STATE_FILE i wymaga trwałego wolumenu.
+This mode uses the PAPER position opening events. The dex_bot.py process keeps
+a separate wallet of 0.1 virtual SOL per strategy. Closing the card does not
+stop the work. The wallets require a running bot in quote mode and
+SHADOW_ENABLED=true. A new database starts the simulation by default. The file
+shadow_wallet.sqlite3 sits next to DEX_STATE_FILE and needs a persistent volume.
 
-## Sterowanie
+## Controls
 
-- W zakładce Shadow wybierz PAPER lub pauzę, żeby zatrzymać kolejne wejścia
-  symulowane. Otwarte pozycje są nadal monitorowane. SHADOW LIVE wznawia
-  przyjmowanie nowych sygnałów. Zwykłe transakcje PAPER i wcześniejszy
-  dziennik dex_shadow.jsonl działają niezależnie.
-- Zapis limitów modyfikuje wyłącznie portfele SHADOW. Każdy ma jedną
-  pozycję. Limity dzienne sumują straty brutto według lokalnej daty serwera.
-  Limit łączny i spadek od szczytu dotyczą salda po zamknięciu.
-- LIVE otwiera kreator lub podgląd. Brama L3 pozostaje zamknięta. Przycisk
-  awaryjny w uwierzytelnionym trybie LIVE tworzy live_buys.stop obok pliku
-  stanu. Blokuje nowe zakupy SOL przez Jupiter, pozostawia sprzedaże
-  i nie cofa już wysłanych zleceń. Po kontroli stanu operator może ręcznie
-  usunąć ten znacznik na hoście. Panel nie umożliwia jego zdjęcia.
-- W Ustawieniach ntfy można osobno wyciszyć zdarzenia SHADOW dotyczące
-  transakcji oraz problemów. Przerwa w wycenach wyjścia generuje alarm
-  po trzecim niepowodzeniu. Wysyłka zależy od konfiguracji ntfy.
+- In the Shadow tab choose PAPER or pause to stop further simulated
+  entries. Open positions are still monitored. SHADOW LIVE resumes
+  accepting new signals. Regular PAPER trades and the earlier
+  dex_shadow.jsonl log work independently.
+- Saving limits modifies the SHADOW wallets only. Each has a single
+  position. Daily limits sum gross losses by the server local date.
+  The total limit and the drawdown from the peak apply to the balance after closing.
+- LIVE opens a wizard or a preview. The L3 gate stays closed. The emergency
+  button in authenticated LIVE mode creates live_buys.stop next to the state
+  file. It blocks new SOL purchases through Jupiter, leaves sales in place
+  and does not undo orders that were already sent. After checking the state the operator can
+  remove this marker by hand on the host. The dashboard does not allow lifting it.
+- In the ntfy Settings the SHADOW events about trades and about problems can be
+  muted separately. A gap in exit quotes raises an alarm
+  after the third failure. Delivery depends on the ntfy configuration.
 
-## Interpretacja
+## Interpretation
 
-Przy wejściu pobieramy dwie wyceny Jupiter bez klucza. Limit kosztów wynosi
-domyślnie 500 pb (5% kwoty zakupu), maksymalnie 800 pb. Porównujemy z nim
-większą z dwóch kwot — stratę przy natychmiastowym wyjściu i sumę kosztów
-modelu. Obowiązuje też limit wpływu zakupu na cenę 10%. Domyślny zakup to
-0,005 SOL przy rezerwie 0,02 SOL. Stare pozycje zachowują poprzedni model.
+On entry we fetch two Jupiter quotes without a key. The cost limit is
+500 bp by default (5% of the purchase amount), 800 bp at most. We compare it with
+the larger of two amounts — the loss on an immediate exit and the sum of the model
+costs. A 10% limit on the price impact of the purchase also applies. The default purchase is
+0.005 SOL with a reserve of 0.02 SOL. Old positions keep the previous model.
 
-### Rozliczenie
+### Settlement
 
-- Brutto szacujemy po kosztach trasy zawartych w wycenie. Wycena sprzedaży
-  dotyczy kupionej ilości po poślizgu. Do obliczenia brutto skalujemy ją
-  liniowo do ilości przed poślizgiem. To przybliżenie przy zmiennej płynności.
-  Stawki feeBps mają charakter informacyjny. Nie odejmujemy ich drugi raz.
-- Netto = brutto minus poślizg z obu stron (domyślnie po 30 pb),
-  opłaty sieciowe, modelowane zamknięcie ATA, ewentualne tipy i nieudane próby.
-  Opóźnienie (1500 ms) wpływa na cenę, bez dodatkowego potrącenia. Po
-  sygnale wyjścia pobieramy nową wycenę. Przy błędzie zachowujemy powód
-  sprzedaży i ponawiamy wycenę w kolejnej rundzie.
-- Dodatnie opłaty podpisu i priorytetu pobieramy z wyceny. Bez nich
-  przyjmujemy jeden podpis za 5000 lamportów oraz priorytet z 75. percentyla
-  próby getRecentPrioritizationFees za ostatnie sloty, bez filtra kont.
-  Szacunek to stawka w mikrolamportach pomnożona przez budżet 250 000 CU,
-  podzielona przez milion i zaokrąglona w górę. Próba jest ważna 30 s.
-  Przy awarii RPC wracamy do 0,00001 SOL na stronę (co najmniej koszt podpisu).
-- Domyślnie zakładamy nowe konto tokena, pełną sprzedaż i osobne zamknięcie
-  za 5000 lamportów. Depozyt z wyceny lub getMinimumBalanceForRentExemption
-  dla standardowego konta 165 bajtów zmniejsza wolne środki do zamknięcia.
-  Brak danych blokuje wejście. Rozszerzenia Token-2022 mogą wymagać innej
-  kwoty. Wybór ATA=0 symuluje posiadanie konta przed zakupem.
-- Jito tip i liczba nieudanych prób są domyślnie zerowe. Próba kosztuje
-  tyle co podpis i priorytet sprzedaży. Są to scenariusze do testów,
-  bez wysyłania transakcji i potwierdzeń sieci.
+- Gross is estimated after the route costs contained in the quote. The sell quote
+  concerns the quantity bought after slippage. To compute gross we scale it
+  linearly to the quantity before slippage. This is an approximation with changing liquidity.
+  The feeBps rates are informational. We do not subtract them a second time.
+- Net = gross minus slippage on both sides (30 bp each by default),
+  network fees, the modelled ATA closing, possible tips and failed attempts.
+  The delay (1500 ms) affects the price, with no extra deduction. After an
+  exit signal we fetch a new quote. On an error we keep the sell reason
+  and retry the quote in the next round.
+- Positive signature and priority fees are taken from the quote. Without them
+  we assume one signature at 5000 lamports and a priority from the 75th percentile
+  of a getRecentPrioritizationFees sample for the latest slots, with no account filter.
+  The estimate is the rate in micro-lamports multiplied by a 250,000 CU budget,
+  divided by a million and rounded up. The sample is valid for 30 s.
+  On an RPC failure we fall back to 0.00001 SOL per side (at least the signature cost).
+- By default we assume a new token account, a full sale and a separate closing
+  for 5000 lamports. The deposit from the quote or getMinimumBalanceForRentExemption
+  for a standard 165-byte account reduces the free funds until closing.
+  Missing data blocks the entry. Token-2022 extensions may need a different
+  amount. Choosing ATA=0 simulates owning the account before the purchase.
+- The Jito tip and the number of failed attempts are zero by default. An attempt costs
+  as much as the signature and the sell priority. These are scenarios for tests,
+  with no transactions sent and no network confirmations.
 
-Proces sprawdza każdą otwartą pozycję po około 10 s od ostatniej rundy,
-zależnie od limitów i opóźnień API. Wyjście uwzględnia TP, SL, trailing
-od dodatniego szczytu, limit straty pozycji i czas strategii. Brak wyceny
-pozostawia pozycję otwartą z ostatnim kursem. Po restarcie proces wznawia
-monitorowanie. Nie odtwarza pominiętych sygnałów ani cen z czasu przestoju.
+The process checks every open position about 10 s after the last round,
+depending on the API limits and delays. The exit takes into account TP, SL, a trailing stop
+from the positive peak, the position loss limit and the strategy time. A missing quote
+leaves the position open at the last price. After a restart the process resumes
+monitoring. It does not reconstruct missed signals or prices from the downtime.
 
-Raport pokazuje czas aktywnej symulacji na podstawie sygnałów procesu.
-Przerwy dłuższe niż minuta nie są doliczane. Wyniki to łączna historia
-portfela, również po zmianach limitów. Cele 168 h i 100 zamknięć na
-strategię służą do ręcznego przeglądu. ML mierzy trafność znaku i średni
-błąd prognozy w punktach procentowych tylko dla pozycji z prognozą.
-Ocena dotyczy sygnałów dopuszczonych przez PAPER. Nie uruchamia LIVE.
+The report shows the active simulation time based on the process signals.
+Gaps longer than a minute are not counted. The results are the total history
+of the wallet, also across limit changes. The goals of 168 h and 100 closes per
+strategy serve manual review. ML measures sign accuracy and the mean
+forecast error in percentage points only for positions with a forecast.
+The evaluation concerns signals admitted by PAPER. It does not start LIVE.

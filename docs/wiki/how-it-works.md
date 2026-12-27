@@ -78,12 +78,11 @@ The `[GAP]` log line shows how much worse the actual exit was than the stop.
 Every `REPORT_SEC` (10 min):
 
 ```text
-RAPORT | obserwowane: 20 | otwarte: 3 | champion: momentum_fast
-  momentum_fast   n=31 win=55% śr=+4.2% med=+1.8% najgorsza=-10%
+REPORT | watched: 20 | open: 3 | champion: momentum_fast
+  momentum_fast   n=31 win=55% avg=+4.2% med=+1.8% worst=-10%
 ```
 
-(Log output is currently in Polish: `obserwowane` = watched, `otwarte` = open, `śr` = mean,
-`najgorsza` = worst.) Computed from the arm's last 60 trades. The **champion** needs at least
+Computed from the arm's last 60 trades. The **champion** needs at least
 30 trades, a positive mean and a median above -5%. Only the champion (or `LIVE_ARM`) may trade in LIVE.
 
 ## 8. Memory

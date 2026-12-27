@@ -15,7 +15,7 @@ Do the steps in order. Do not skip ahead.
   `docker compose exec webui python live_check.py` without `--trade`.
   The command reads the .env next to DEX_STATE_FILE unless ENV_FILE is set.
   Compose sets LIVE_MODE=off (quote) by default and overrides the file on startup.
-- Check "Kontrola LIVE" in Overview. Protect the panel with GUI_AUTH_TOKEN
+- Check the LIVE readiness card in Overview. Protect the panel with GUI_AUTH_TOKEN
   before configuring a wallet. The checklist does not check balances or sign swaps.
 - Fund a fresh wallet with a small amount you can afford to lose entirely.
 - `python live_check.py` and fix every red line.
@@ -38,8 +38,8 @@ New live entries are blocked by `live_gate.LIVE_ENTRIES_APPROVED = False` and no
 When steps 1-3 look good, set it to `True` in `live_gate.py` yourself. Revert it to switch new entries off.
 
 ## 5. Promotion
-After 20 clean live trades (sell succeeded first try, no review state) the panel's "Etap LIVE" card shows
-"Potwierdź awans". Confirming writes the new stage to `dex_live_stage.json`; it applies at the next bot restart.
+After 20 clean live trades (sell succeeded first try, no review state) the panel's "LIVE stage" card shows
+"Confirm promotion". Confirming writes the new stage to `dex_live_stage.json`; it applies at the next bot restart.
 A hard limit, an ambiguous/failed sell or a review state demotes one stage automatically.
 
 ## 6. Turning it off
