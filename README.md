@@ -1,18 +1,64 @@
 # Crypto Bot
 
-An educational memecoin bot for Solana. It scans new pools, filters out suspicious tokens and
-tests four strategies **on paper**, then reports which of them actually makes money.
+A Solana memecoin trading bot built for **learning and research**. It scans newly created DEX pools,
+rejects suspicious tokens, and runs several strategies side by side on **paper** (simulated money)
+to find out which of them actually earns after realistic costs. A real-money mode exists, but it is
+off by default and locked in code.
 
-> **This is not a money machine.** Memecoins can lose all their value within minutes,
-> and no filter protects your capital. The default `quote` mode spends no real money;
-> new LIVE entries are additionally blocked in code.
+> **This is not a money machine.** Memecoins can lose all their value within minutes and no filter
+> protects your capital. The default `quote` mode spends no real money, and new LIVE entries are
+> additionally blocked in code. Past paper results do not carry over to real trading.
+
+## What it does
+
+New tokens live for hours and have no history, so you cannot pick a strategy by backtesting one token.
+Crypto Bot picks the strategy across **all** tokens instead:
+
+1. **Scans** new pools (GeckoTerminal, DexScreener, optionally GMGN, wallet signals and a PumpPortal stream).
+2. **Filters** cheaply: liquidity, age, buyers and sells (no sells is the classic honeypot sign).
+3. **Checks safety:** mint and freeze authorities, Token-2022 extensions, RugCheck, and a Jupiter
+   "buy and immediately sell" round-trip test.
+4. **Trades on paper** with four strategies in parallel (`momentum_fast`, `momentum_slow`,
+   `dip_after_pump`, `buy_flow`), using a slippage model that depends on pool liquidity.
+5. **Exits** on stop loss, target, trailing stop, time limit or a liquidity collapse.
+6. **Reports** every 10 minutes which strategy really earns on the latest trades. A "champion"
+   appears only after enough trades and a positive average.
+7. **Remembers** losing setups and blocks similar entries later.
+
+```text
+new pools -> cheap filters -> token safety -> 4 strategies -> position -> exit -> report and memory
+```
+
+The bot is not a sniper: it sees new pools every ~2.5 minutes, so part of each move has already happened.
+
+## Modes
+
+| Mode | What happens | Money |
+|---|---|---|
+| `quote` (default) | Paper trading plus real Jupiter quotes and an anti-honeypot test. No wallet needed. | none |
+| `live` | Real swaps through Jupiter. Requires a wallet, `LIVE_CONFIRM=YES` and a staged rollout. | **real** |
+
+LIVE has hard limits (daily loss, drawdown, net loss), a stage ladder, an emergency stop and a code-level
+lock on new entries. See the [LIVE guide](docs/wiki/live.md) and the [rollout runbook](docs/LIVE_ROLLOUT_RUNBOOK.md).
+
+## Features
+
+- **Web dashboard** (no framework, one HTML file): positions, charts, trades, memory, logs, settings, wallets.
+- **Shadow wallets:** next to each paper entry it records a real Jupiter quote to measure how
+  optimistic the paper results are.
+- **Paper copy trading** from watched wallets (Helius webhook or polling), advisory only.
+- **Optional AI advisor** (any OpenAI-compatible API) that can veto entries, with a "shadow" test mode.
+- **ML analytics:** on-chain and wallet data, fee and token-risk scoring, a strategy lab and tournament.
+- **Notifications** through ntfy, with quiet hours and deduplication.
+- **Android app** (Kotlin, runs the same Python core) with Polish and English UI.
+- **Trade ledger** in SQLite with an audit trail, backups and a restore plan.
 
 ## Quick start
 
 All you need is Docker with Compose v2. No wallet and no API keys required.
 
 ```bash
-git clone <repository-url> crypto-bot
+git clone https://github.com/iboy212232/crypto-bot.git
 cd crypto-bot
 cp .env.example .env      # optional: GUI_AUTH_TOKEN and API keys
 docker compose up -d --build
@@ -27,15 +73,34 @@ docker compose down       # stop; data stays on disk
 Data is stored in `/DATA/AppData/cryptobot/` (for a different disk layout, edit the `volumes:`
 section in `docker-compose.yml`).
 
-## How it works
+Without Docker (Python 3.12):
 
-```text
-new pools → filters (liquidity, age, sells) → safety (mint, RugCheck, Jupiter)
-          → 4 strategies → exit (stop / target / trailing / time / liquidity) → report and memory
+```bash
+./setup.sh                 # creates a venv and installs requirements.txt
+python tools/setup.py      # first-run wizard, writes .env
+python dex_bot.py          # the bot (paper)
+python gui/app.py          # the dashboard
 ```
 
-It also ships with a web dashboard, ntfy notifications, paper copy trading, an optional AI advisor
-and ML analytics.
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `dex_bot.py` | the engine: scan, filters, strategies, exits, report |
+| `jupiter_exec.py`, `live_gate.py`, `live_stage.py`, `live_check.py` | real-money execution, its lock, stage ladder and preflight |
+| `gui/` | the dashboard (`app.py` server, `index.html` UI) |
+| `ml/` | analytics and ML package (ledger, on-chain data, wallet history, training) |
+| `settings_admin/` | dashboard settings, backups, notifications |
+| `android/` | the Android app |
+| `tools/` | CLI reports and maintenance tools |
+| `tests/`, `ml/tests/` | the test suite |
+| `docs/` | wiki and design documents |
+
+## Tests
+
+```bash
+./run_tests.sh             # or: python -m pytest tests ml/tests
+```
 
 ## Documentation
 
@@ -51,10 +116,12 @@ Full details: **[wiki](docs/wiki/README.md)**
 
 - Do not expose the dashboard to the internet. By default anyone on your LAN/VPN can control it
   without a password; set `GUI_AUTH_TOKEN` to lock it down.
-- Never commit `.env` or a wallet file.
+- Never commit `.env` or a wallet file. Use a separate wallet with a small amount for LIVE.
 - Paper results do not automatically carry over to LIVE.
 
-## GMGN in read-only mode
+## Optional integrations
+
+### GMGN in read-only mode
 
 In the web wizard, or on Android under **API keys**, a shared demo key is used by default.
 To use your own access, enter your **API key** from [GMGN](https://gmgn.ai/ai) and save.
@@ -71,7 +138,7 @@ Minute charts for a token address use GMGN with GeckoTerminal as a fallback sour
 standard filters. The default set of scan sources is unchanged. GMGN data is also available to ML
 token analysis and to the [history fetcher](ml/GECKO_HISTORY.md). Every installation has its own configuration.
 
-## Micro AI in the web UI
+### Micro AI in the web UI
 
 Open the **Micro AI** tab or the `/#micro` address. The panel shows chronological test results,
 sell scenarios up to 60 s, wallet history, pairs and the candle queue status. The model scores the
@@ -92,7 +159,7 @@ collector's SQLite file (`MICRO_AI_CANDLES`) as read-only volumes. The JSON file
 addresses, so restrict access to the dashboard. The report updates after a new export, and the
 candle counter reads the database live.
 
-### Persistent Micro AI panel on a server
+#### Persistent Micro AI panel on a server
 
 The web UI uses the existing `/app/data` volume. Put the export in
 `/DATA/AppData/cryptobot/data/micro/panel.json` and leave `MICRO_AI_DIR` unset.
@@ -102,4 +169,4 @@ The web UI requires a trusted network or authentication.
 
 ## License
 
-MITNC-1.1 (MIT + No Capture), see [LICENSE](LICENSE).
+MITNC-1.1 (MIT + No Capture), see [LICENSE](LICENSE). It is a source-available license, not an OSI open-source one.

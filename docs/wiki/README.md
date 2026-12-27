@@ -14,4 +14,3 @@
 
 Separate documents: [analytics and on-chain](../ANALYTICS.md), [ML package](../../ml/README.md),
 [CSV schema](../PAPER_TRADES_CSV_SCHEMA.md), [Docker and databases](../DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
-The other files in `docs/` are historical plans and reports, not a description of the current state.
