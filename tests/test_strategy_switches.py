@@ -1,4 +1,4 @@
-"""Przełączniki strategii z panelu: bot łapie je bez restartu, w LIVE tylko w stronę wyłączania."""
+"""Strategy switches from the dashboard: the bot picks them up without a restart, in LIVE only towards disabling."""
 
 import os
 import tempfile
@@ -49,7 +49,7 @@ class SwitchTests(unittest.TestCase):
 
     def test_live_start_drops_panel_values_even_if_settings_are_unreadable(self):
         with patch.multiple(dex_bot, LIVE_MODE="live", PAPER_ADAPTIVE_MODE=False,
-                            PAPER_DISABLED_ARMS=set()):   # tak zostawia je apply_to_environ
+                            PAPER_DISABLED_ARMS=set()):   # this is how apply_to_environ leaves them
             dex_bot._reset_live_switches()
             with patch.object(sa, "export", side_effect=OSError):
                 self.assertEqual(self.read(), (True, {"a"}))

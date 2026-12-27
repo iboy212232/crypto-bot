@@ -77,7 +77,7 @@ class Stage6Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_copy_module_status("ACTIVE", reason="", db_path=self.db)
         self.assertEqual(get_copy_module_status(self.db)["status"], "EMERGENCY")
-        with self.assertRaises(ValueError):         # pauza nie może być obejściem
+        with self.assertRaises(ValueError):         # a pause must not be a workaround
             set_copy_module_status("PAUSED", reason="", db_path=self.db)
         with self.assertRaises(ValueError):
             set_copy_module_status("ACTIVE", db_path=self.db, reset_emergency=True)

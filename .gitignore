@@ -1,4 +1,4 @@
-# sekrety
+# secrets
 .env
 .env.*
 !.env.example
@@ -6,7 +6,7 @@
 *keypair*.json
 id.json
 
-# stan bota i logi transakcji
+# bot state and transaction logs
 state.json
 dex_state.json
 bot_desired.json
@@ -31,23 +31,23 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# wygenerowane artefakty i kopie zapasowe
+# generated artifacts and backups
 graphify-out/
 *.bak
 
-# systemowe
+# system
 .DS_Store
 ai_verdicts.jsonl
 ai_asks.jsonl
 
-# runtime bota i lokalne wyniki
+# bot runtime and local results
 dex_shadow.jsonl
 shadow_wallet.sqlite3*
 live_buys.stop
 dex_live_stage.json
 test_output*.txt
 
-# lokalne narzędzia i kopie
+# local tools and copies
 .agents/
 skills-lock.json
 dex_trades.csv.bak*

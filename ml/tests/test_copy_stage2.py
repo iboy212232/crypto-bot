@@ -1,6 +1,6 @@
-"""Offline testy adaptera wycen Jupiter quote-only (Etap 2 Copy Trading).
+"""Offline tests of the Jupiter quote-only quote adapter (Stage 2 Copy Trading).
 
-Żaden test nie wysyła zapytania do sieci, nie podpisuje i nie wykonuje swapu.
+No test sends a network request, signs or executes a swap.
 """
 
 import os
@@ -236,7 +236,7 @@ class Stage2QuoteOnlyTests(unittest.TestCase):
             FakeResponse(BAD_JSON),
         )
         adapter = adapter_with(http, clock, cache_ttl_sec=0)
-        adapter.limiter.max_wait_sec = 120.0  # test sprawdza statusy HTTP, nie limit czekania
+        adapter.limiter.max_wait_sec = 120.0  # the test checks the HTTP statuses, not the wait limit
 
         rate = adapter.quote(SOL, TOKEN, 1_000_000_000)
         self.assertEqual(rate.status, jq.STATUS_RATE_LIMITED)
@@ -300,12 +300,12 @@ class Stage2QuoteOnlyTests(unittest.TestCase):
         clock = Clock()
         http = FakeHTTP(FakeResponse(order_payload()))
         adapter = adapter_with(http, clock, cache_ttl_sec=0)
-        adapter.limiter.penalize(clock.now() + 120.0)  # np. reset po 429
+        adapter.limiter.penalize(clock.now() + 120.0)  # e.g. a reset after 429
 
         q = adapter.quote(SOL, TOKEN, 1_000_000_000)
 
         self.assertEqual(q.status, jq.STATUS_RATE_LIMITED)
-        self.assertEqual(clock.sleeps, [])  # brak długiego sleepa
+        self.assertEqual(clock.sleeps, [])  # no long sleep
         self.assertEqual(len(http.calls), 0)
 
     def test_concurrent_same_key_is_coalesced(self):

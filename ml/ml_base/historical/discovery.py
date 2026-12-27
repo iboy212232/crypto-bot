@@ -1,4 +1,4 @@
-"""Token Discovery & Protocol Coverage (Etap 2 historical).
+"""Token Discovery & Protocol Coverage (Stage 2 historical).
 
 Source-neutral, deterministic, idempotent. Registries keyed by stable IDs.
 No trading impact. No network by default.

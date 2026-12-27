@@ -1,4 +1,4 @@
-"""Pamięć pul, duplikaty manifestów, panel i dobowa retencja migawek."""
+"""Pool memory, duplicate manifests, the dashboard and daily snapshot retention."""
 
 import os
 import subprocess
@@ -33,7 +33,7 @@ class DonePoolsCapTests(unittest.TestCase):
                     self.assertEqual(len(done), 5000)
                     self.assertIn("1newpool|momentum_fast", done)
                     self.assertNotIn("REJ|00000", done)
-                # kolejność przeżywa restart: następny wypada drugi najstarszy
+                # the order survives a restart: the next one dropped is the second oldest
                 reloaded.done.add("2newpool|buy_flow")
                 reloaded._save()
                 self.assertNotIn("REJ|00001", reloaded.done)

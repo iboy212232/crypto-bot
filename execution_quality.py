@@ -1,6 +1,6 @@
 """Append-only, best-effort telemetry for LIVE swap execution quality."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - record
 
 

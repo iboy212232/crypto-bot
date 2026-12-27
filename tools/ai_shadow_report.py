@@ -1,7 +1,7 @@
-"""Raport testu AI shadow: czy wejścia, które AI chciało zablokować (deny), wypadły gorzej.
+"""AI shadow test report: whether the entries the AI wanted to block (deny) did worse.
 
-Użycie: python tools/ai_shadow_report.py [ai_verdicts.jsonl]
-Werdykty z pliku łączymy po mincie z papierowymi transakcjami z ledgera (tylko do odczytu).
+Usage: python tools/ai_shadow_report.py [ai_verdicts.jsonl]
+We join the verdicts from the file by mint with the paper trades from the ledger (read-only).
 """
 import json
 import os
@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-MIN_N = 30   # poniżej tego różnica między grupami to szum
+MIN_N = 30   # below this the difference between the groups is noise
 
 
 def load_verdicts(path):
@@ -50,7 +50,7 @@ def _group(trades):
 
 def build(verdicts, trades):
     ok = [v for v in verdicts if v.get("verdict")]
-    first = {}   # pierwszy werdykt per mint: tak AI "widziało" kandydata przed wejściem
+    first = {}   # first verdict per mint: yes AI "saw" candidate before entry
     for v in sorted(ok, key=lambda r: r["ts"]):
         first.setdefault(v["mint"], v)
     groups = {"allow": [], "deny": []}
@@ -73,10 +73,10 @@ def _f(v, spec="{:+.2f}"):
 def verdict_text(s):
     a, d = s["allow"], s["deny"]
     if a["n"] < MIN_N or d["n"] < MIN_N:
-        return f"ZA MAŁO DANYCH: potrzeba min. {MIN_N} transakcji w każdej grupie (jest allow={a['n']}, deny={d['n']})."
+        return f"TOO LITTLE DATA: at least this many are needed {MIN_N} trades in each group (there is allow={a['n']}, deny={d['n']})."
     if d["mean_pct"] < a["mean_pct"]:
-        return "AI wyłapuje gorsze wejścia (deny średnio gorsze niż allow). Warto je testować dalej, to jeszcze nie dowód."
-    return "AI nie odróżnia lepszych wejść od gorszych: deny nie wypadło gorzej niż allow."
+        return "The AI catches worse entries (deny is worse than allow on average). Worth testing further, but this is not proof yet."
+    return "The AI does not tell better entries from worse: deny did not do worse than allow."
 
 
 def main(argv):
@@ -85,15 +85,15 @@ def main(argv):
     path = argv[1] if len(argv) > 1 else VERDICT_FILE
     db = default_ledger_path()
     if not Path(db).exists():
-        print(f"Brak ledgera {db}. Uruchom raport tam, gdzie działa bot (albo ustaw DEX_LEDGER_DB).")
+        print(f"No ledger {db}. Run the report where the bot runs (or set DEX_LEDGER_DB).")
         return 1
     s = build(load_verdicts(path), load_paper_trades(db))
-    print(f"Werdykty: {s['total']} | błędy API: {s['errors']} | mediana czasu: {_f(s['median_latency_s'], '{:.1f}')} s"
-          f" | udział deny: {_f(s['deny_share'], '{:.0%}')}")
+    print(f"Verdicts: {s['total']} | API errors: {s['errors']} | median time: {_f(s['median_latency_s'], '{:.1f}')} s"
+          f" | deny share: {_f(s['deny_share'], '{:.0%}')}")
     for name in ("allow", "deny"):
         g = s[name]
-        print(f"{name:>5}: n={g['n']} | średnio {_f(g['mean_pct'])}% | trafność {_f(g['win'], '{:.0%}')} | suma {_f(g['sum_usd'])} USD")
-    print("WERDYKT:", verdict_text(s))
+        print(f"{name:>5}: n={g['n']} | on average {_f(g['mean_pct'])}% | accuracy {_f(g['win'], '{:.0%}')} | sum {_f(g['sum_usd'])} USD")
+    print("VERDICT:", verdict_text(s))
     return 0
 
 

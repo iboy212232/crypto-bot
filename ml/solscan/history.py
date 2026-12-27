@@ -27,7 +27,7 @@ def wallet_file(path):
     keys = [address(x.get("trackedWalletAddress") or x.get("address"))
             if isinstance(x, dict) else address(x) for x in items]
     if not keys:
-        raise ValueError("Pusta lista portfeli")
+        raise ValueError("Empty wallet list")
     return list(dict.fromkeys(keys))
 
 
@@ -50,14 +50,14 @@ class Solscan:
                              params=params, headers={"token": self.key},
                              allow_redirects=False, timeout=(5, 25))
             if r.status_code != 200:
-                raise ApiError(f"Solscan HTTP {r.status_code} ({path}). Sprawdź plan, limit i klucz.",
+                raise ApiError(f"Solscan HTTP {r.status_code} ({path}). Check the plan, the limit and the key.",
                                retry=r.status_code == 429 or r.status_code >= 500)
             data = r.json()
             if not isinstance(data, dict) or data.get("success") is not True or not isinstance(data.get("data"), list):
-                raise ApiError("Nieoczekiwany format odpowiedzi Solscan")
+                raise ApiError("Unexpected Solscan response format")
             return data["data"]
         except (requests.RequestException, ValueError):
-            raise ApiError("Brak poprawnej odpowiedzi Solscan", retry=True) from None
+            raise ApiError("No valid Solscan response", retry=True) from None
 
 
 def database(path):
@@ -123,12 +123,12 @@ def page(db, api, job, end):
             try:
                 trade = swap(row)
             except (TypeError, ValueError, KeyError, OverflowError):
-                raise ApiError("Niepełny rekord swapu. Nie przesunięto kursora.") from None
+                raise ApiError("An incomplete swap record. The cursor was not advanced.") from None
             if not trade:
                 continue
             mint, _, ts, sig, wallet, side, *_ = trade
             if not start <= ts < stop:
-                raise ApiError("Solscan zwrócił transakcję spoza okna")
+                raise ApiError("Solscan returned a transaction outside the window")
             if kind == "account":
                 if side == "buy" and wallet == addr:
                     accepted += db.execute("INSERT OR IGNORE INTO discoveries VALUES(?,?,?,?)",

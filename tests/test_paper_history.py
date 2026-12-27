@@ -1,8 +1,8 @@
-"""Historia PAPER w ledgerze: odczyt przy starcie, zapis, panel i /api/trades.
+"""PAPER history in the ledger: read at startup, write, dashboard and /api/trades.
 
-Dane wchodzą przez import z CSV (tak jak na serwerze) albo przez silnik. Każdy test
-ma własny ledger tymczasowy (``use_temp_ledger``); prawdziwa historia nie jest otwierana.
-Parser CSV (``LoaderTests``) nadal obsługuje import.
+Data comes in through a CSV import (as on the server) or through the engine. Every test
+has its own temporary ledger (``use_temp_ledger``); the real history is not opened.
+Parser CSV (``LoaderTests``) still handles the import.
 """
 
 import csv
@@ -48,7 +48,7 @@ class HistoryTestCase(unittest.TestCase):
         return self.path
 
     def import_rows(self, header, rows):
-        """Zapisuje CSV w starym formacie, parsuje go i importuje do ledgera (jak narzędzie)."""
+        """Writes a CSV in the old format, parses it and imports it into the ledger (like the tool)."""
         with open(self.path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(header)
@@ -141,7 +141,7 @@ class EngineStartupTests(HistoryTestCase):
                 patch.multiple(dex_bot, STATE_FILE=str(state), TRAILS_FILE=str(self.dir / "trails"),
                                memory=None, ai_advisor=None, X_VERIFY_REQUIRED=reject_x),
                 patch.object(dex_bot, "_record_rejection_and_schedule"),
-                patch.object(dex_bot.x_verify, "verify_token", return_value=(False, "X: konto prywatne")),
+                patch.object(dex_bot.x_verify, "verify_token", return_value=(False, "X: private account")),
             ):
                 engine = dex_bot.Engine(now=lambda: 1001)
                 self.assertTrue(engine._ledger_open_paper(dict(pos)))
@@ -251,9 +251,9 @@ class LoaderTests(HistoryTestCase):
         res = load_paper_trades(self.path)
         self.assertEqual([r["ts"] for r in res.rows], ["1000", "1001", "2001"])
         self.assertEqual(len(res.errors), 2)
-        self.assertIn("wiersz 3", res.errors[0])   # numer linii w pliku
-        self.assertIn("wiersz 5", res.errors[1])
-        self.assertEqual(res.ordinals, [1, 3, 5])   # id zachowane mimo błędów
+        self.assertIn("row 3", res.errors[0])   # line number in the file
+        self.assertIn("row 5", res.errors[1])
+        self.assertEqual(res.ordinals, [1, 3, 5])   # ids kept despite errors
 
     def test_missing_optional_hold_min_is_accepted(self):
         row = ["1000", "a", "tok", "mint1", "1", "2", "target", ""]
@@ -272,7 +272,7 @@ class LoaderTests(HistoryTestCase):
         self.write(["a", "b"], [["1", "2"]])
         res = load_paper_trades(self.path)
         self.assertEqual(res.rows, [])
-        self.assertIn("nieobsługiwany nagłówek", res.errors[0])
+        self.assertIn("unsupported header", res.errors[0])
 
     def test_missing_file_is_empty_without_error(self):
         res = load_paper_trades(self.dir / "nope.csv")
@@ -314,7 +314,7 @@ class EngineHistoryTests(HistoryTestCase):
         eng._write_trade(row)
         self.assertTrue(row["trade_id"])
         self.assertEqual(len(dex_bot.open_trade_ledger().history_rows("PAPER")), 1)
-        self.assertFalse(self.path.exists())                  # żadnego CSV
+        self.assertFalse(self.path.exists())                  # no CSV at all
 
     def test_open_with_ml_decision_is_linked_exactly(self):
         eng = self.engine()
@@ -339,7 +339,7 @@ class EngineHistoryTests(HistoryTestCase):
                    mint="m1", pool="p1", entry_ts=1000, entry_price=1.0, exit_price=1.1,
                    qty=10.0, usd=10.0, pnl_usd=1.0, pnl_pct=10.0, reason="target", hold_min=1.7)
         eng._write_trade(dict(row))
-        eng._write_trade(dict(row))                           # powtórka po awarii
+        eng._write_trade(dict(row))                           # repeat after a crash
         self.assertEqual(len(dex_bot.open_trade_ledger().history_rows("PAPER")), 1)
         self.assertEqual(len(eng.trades), 1)
 
@@ -371,7 +371,7 @@ class PanelTests(HistoryTestCase):
         self.assertEqual([t["ts"] for t in paper["trades"]], [3000.0, 2000.0, 1000.0])
         self.assertTrue(all(t["time"] for t in paper["trades"]))
         self.assertEqual(paper["pnl_usd"], -4.0)                  # -10 + 5 + 1
-        self.assertAlmostEqual(paper["win"], 66.7, places=1)     # 2 z 3 dodatnie
+        self.assertAlmostEqual(paper["win"], 66.7, places=1)     # 2 of 3 positive
 
     def test_today_pnl_and_return_on_deposits(self):
         now = int(time.time())

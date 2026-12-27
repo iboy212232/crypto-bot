@@ -13,7 +13,7 @@ def q(status="OK", impact=8.0):
 
 class ShadowTests(unittest.TestCase):
     def test_default_file_sits_next_to_state_file(self):
-        # w kontenerze tylko katalog stanu jest na wolumenie
+        # in the container only the state directory is on the volume
         with patch.dict(os.environ, {"DEX_STATE_FILE": os.path.join("data", "dex_state.json")}):
             os.environ.pop("DEX_SHADOW_FILE", None)
             self.assertEqual(shadow.default_file(), os.path.join("data", "dex_shadow.jsonl"))

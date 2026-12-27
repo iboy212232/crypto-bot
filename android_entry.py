@@ -1,6 +1,6 @@
-"""Wejście bota na Androidzie (Chaquopy): ustawia środowisko telefonu i uruchamia dex_bot.
+"""Bot entry on Android (Chaquopy): sets up the phone environment and starts dex_bot.
 
-configure() musi zadziałać PRZED importem dex_bot: moduły czytają env przy imporcie.
+configure() must run BEFORE importing dex_bot: modules read env at import.
 """
 import importlib
 import logging
@@ -23,12 +23,12 @@ DATA_FILES = {
     "DEX_LEDGER_DB": "trades.sqlite3",
 }
 
-# profil "telefon": tylko wartości domyślne, .env użytkownika ma pierwszeństwo
+# profile "phone": defaults only, the user .env takes precedence
 PHONE_DEFAULTS = {
     "POSITION_TICK_SEC": "10",
 }
 
-# v1 nie handluje prawdziwymi środkami, cokolwiek mówi .env
+# v1 does not trade real funds, whatever .env says
 FORCED = {"LIVE_MODE": "quote", "LIVE_CONFIRM": "", "CRYPTOBOT_ANDROID": "1",
           "COPY_LIVE_ENABLED": "NO", "COPY_DECISION_ENABLED": "false",
           "SHADOW_ENABLED": "true", "WALLET_PRIVATE_KEY": "", "SOLANA_KEYPAIR_PATH": "",
@@ -46,8 +46,8 @@ def redact(text):
                  "X_BEARER_TOKEN", "AI_ADVISOR_KEY", "SOLANA_RPC"):
         value = os.getenv(name)
         if value:
-            text = text.replace(value, "[ukryto]")
-    return _SENSITIVE.sub("[ukryto]", text)
+            text = text.replace(value, "[hidden]")
+    return _SENSITIVE.sub("[hidden]", text)
 
 
 class PhoneLogFormatter(logging.Formatter):
@@ -73,7 +73,7 @@ class PhoneLogFormatter(logging.Formatter):
 
 
 class BotLog:
-    """Jeden strumień dla logging i print. faulthandler potrzebuje stałego deskryptora."""
+    """One stream for logging and print. faulthandler needs a fixed descriptor."""
 
     def __init__(self, path):
         self.path = path
@@ -106,15 +106,15 @@ def _trim_log(path):
 
 
 def configure(data_dir, trim=True):
-    """Ustawia ścieżki i tryb. Zwraca ścieżkę logu."""
+    """Sets the paths and mode. Returns the log path."""
     from dotenv import load_dotenv
 
     for name, filename in DATA_FILES.items():
         os.environ[name] = os.path.join(data_dir, filename)
-    load_dotenv(os.environ["ENV_FILE"])   # przed profilem, żeby .env wygrał
+    load_dotenv(os.environ["ENV_FILE"])   # before the profile, so that .env wins
     for name, value in PHONE_DEFAULTS.items():
         os.environ.setdefault(name, value)
-    os.environ.update(FORCED)             # load_dotenv w modułach nie nadpisuje ustawionych
+    os.environ.update(FORCED)             # load_dotenv in the modules does not override the ones already set
     log_path = os.path.join(data_dir, "bot.log")
     if trim:
         _trim_log(log_path)
@@ -130,34 +130,34 @@ def settings_changed():
 
 
 def _engine():
-    """Ekran pozycji mógł załadować silnik przed zapisem ustawień."""
+    """The position screen may have loaded the engine before settings were saved."""
     global _settings_changed
     if _settings_changed:
-        # Zmieniamy stałe tylko przy starcie, nigdy w pracującym silniku.
+        # We change constants only at startup, never in a running engine.
         for name in ("ai_advisor", "x_verify", "jupiter_exec", "dex_bot"):
             if name in sys.modules:
                 importlib.reload(sys.modules[name])
         _settings_changed = False
     import dex_bot
     if dex_bot.LIVE_MODE != "quote":
-        raise RuntimeError("Android obsługuje wyłącznie tryb quote")
+        raise RuntimeError("Android supports only quote mode")
     return dex_bot
 
 
 def run_bot(data_dir, service=None):
     log_path = configure(data_dir)
-    os.chdir(data_dir)   # ścieżki względne (domyślne w modułach) lądują w danych apki
-    # Strumienie Chaquopy nie mają fileno(), a faulthandler w pętli bota go wymaga.
+    os.chdir(data_dir)   # relative paths (the defaults in the modules) land in the app data
+    # Chaquopy streams have no fileno(), and faulthandler in the bot loop requires it.
     sys.stdout = sys.stderr = BotLog(log_path)
-    # ekran mógł zaimportować dex_bot wcześniej (ten sam proces): przepnij logi na plik
+    # the screen may have imported dex_bot earlier (the same process): redirect logs to a file
     handler = logging.StreamHandler()
     handler.setFormatter(PhoneLogFormatter("%(asctime)s %(levelname)s [%(phone_module)s] %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     try:
-        import numpy, pandas, sklearn   # noqa: E401,F401 - sprawdzenie bibliotek ML na telefonie
+        import numpy, pandas, sklearn   # noqa: E401,F401 - checking the ML libraries on the phone
         print(f"ML: numpy {numpy.__version__}, pandas {pandas.__version__}, sklearn {sklearn.__version__}")
     except Exception as e:
-        print(f"ML: biblioteki niedostępne: {e}")
+        print(f"ML: libraries unavailable: {e}")
     engine = _engine()
     if service is not None:
         engine.mobile_notify = service.onBotEvent

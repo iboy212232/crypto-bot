@@ -1,6 +1,6 @@
 """Observation-only pool condition labels and paper decision autopsy payloads."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - pool_condition
 
 

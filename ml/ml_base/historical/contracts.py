@@ -1,4 +1,4 @@
-"""Versioned data contracts for Historical Meme Market Data Engine (Etap 1)."""
+"""Versioned data contracts for Historical Meme Market Data Engine (Stage 1)."""
 
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 import json
 
 SCHEMA_VERSION = 1
-CONTRACT_VERSION = 3  # ETAP 4.2.1: explicit protocol scope on coverage intervals
+CONTRACT_VERSION = 3  # STAGE 4.2.1: explicit protocol scope on coverage intervals
 
 
 def _utc_now():
@@ -117,7 +117,7 @@ IMPORT_STATUSES = (
 
 
 # ---------------------------------------------------------------------------
-# Source coverage intervals (Etap 4.2)
+# Source coverage intervals (Stage 4.2)
 # ---------------------------------------------------------------------------
 
 COVERAGE_STATUSES = ("CONFIRMED", "PARTIAL", "GAP", "MISSING", "UNKNOWN")

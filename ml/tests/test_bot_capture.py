@@ -8,7 +8,7 @@ import dex_bot
 
 class BotCaptureTests(unittest.TestCase):
     def setUp(self):
-        # Lokalny profil adaptacyjny (baza) zawęża ramiona; test ma być niezależny od niego.
+        # The local adaptive profile (database) narrows the arms; the test should be independent of it.
         p = patch("dex_bot.PAPER_ADAPTIVE_MODE", False)
         p.start()
         self.addCleanup(p.stop)

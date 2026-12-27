@@ -1,8 +1,8 @@
-"""Kopie baz SQLite, stanu bota, wpłat PAPER i modeli; manifest, weryfikacja, plan odtworzenia.
+"""Backups of SQLite databases, bot state, PAPER deposits and models; manifest, verification, restore plan.
 
-Ledger kopiuje istniejące ``SqliteTradeRepository.backup()``; pozostałe bazy to to samo API
-backup SQLite. PostgreSQL (``DATABASE_URL``) tu nie jest kopiowany: manifest to zapisuje.
-Odtworzenia nie wykonujemy automatycznie, ``restore_plan`` tylko opisuje kroki.
+The ledger copies the existing ``SqliteTradeRepository.backup()``; the other databases are the same API
+backup SQLite. PostgreSQL (``DATABASE_URL``) is not copied here: the manifest records it.
+We do not perform the restore automatically, ``restore_plan`` it only describes the steps.
 """
 
 import hashlib
@@ -25,8 +25,8 @@ from . import settings_path
 
 MANIFEST = "manifest.json"
 KEEP_DEFAULT = 7
-SECRETS_EXCLUDED = [".env", "WALLET_PRIVATE_KEY i pliki kluczy", "NTFY_TOKEN", "klucze API"]
-_OPS = {}          # op_id -> status; w pamięci procesu panelu
+SECRETS_EXCLUDED = [".env", "WALLET_PRIVATE_KEY and key files", "NTFY_TOKEN", "API keys"]
+_OPS = {}          # op_id -> status; in the memory of the dashboard process
 
 
 def backup_root():
@@ -35,7 +35,7 @@ def backup_root():
 
 
 def sources():
-    """nazwa -> ścieżka żywej bazy SQLite (tylko istniejące pliki)."""
+    """name -> path of a live SQLite database (existing files only)."""
     found = {"ledger.sqlite3": default_ledger_path(), "ml_events.sqlite3": Path(DEFAULT_DB),
              "settings.sqlite3": settings_path()}
     return {k: v for k, v in found.items() if v.is_file()}
@@ -50,7 +50,7 @@ def _runtime_files():
 
 
 def model_files():
-    """Pliki modeli zapisywane przez train.py (ml/models); sam katalog nie jest konfigurowalny."""
+    """Model files written by train.py (ml/models); the directory itself is not configurable."""
     import ml.ml_base
     return sorted((Path(ml.ml_base.__file__).resolve().parents[1] / "models").glob("*.joblib"))
 
@@ -94,19 +94,19 @@ def _copy(name, src, dest):
 
 
 def create(root=None, srcs=None, keep=KEEP_DEFAULT):
-    """Tworzy zestaw kopii, weryfikuje go i dopiero potem stosuje retencję. Zwraca manifest."""
+    """Creates a set of backups, verifies it and only then applies retention. Returns the manifest."""
     root = Path(root or backup_root())
     default_backup = srcs is None
     srcs = sources() if default_backup else srcs
     runtime = _runtime_files() if default_backup else {}
     if not srcs and not runtime:
-        raise RuntimeError("brak plików do skopiowania")
+        raise RuntimeError("no files to copy")
     models = {f"models/{path.name}": path for path in model_files()} if default_backup else {}
     plain_files = {**runtime, **models}
     need = sum(p.stat().st_size for p in [*srcs.values(), *plain_files.values()])
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free < need * 1.1:
-        raise RuntimeError(f"za mało miejsca na kopię (potrzeba ok. {need // 2**20} MB)")
+        raise RuntimeError(f"not enough space for the backup (about this much is needed: {need // 2**20} MB)")
     name = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     folder = root / name
     folder.mkdir()
@@ -125,37 +125,37 @@ def create(root=None, srcs=None, keep=KEEP_DEFAULT):
         manifest = dict(name=name, created=time.time(), files=files, format=1,
                         ledger_schema=LEDGER_SCHEMA_VERSION, secrets_excluded=SECRETS_EXCLUDED,
                         models=list(models),
-                        note="import nie promuje modeli",
-                        postgres="nie kopiowany" if os.getenv("DATABASE_URL") else None)
+                        note="the import does not promote models",
+                        postgres="not copied" if os.getenv("DATABASE_URL") else None)
         if "ledger.sqlite3" in files:
             manifest["inventory"] = _counts(folder / "ledger.sqlite3")
         (folder / MANIFEST).write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         problems = verify(folder)
         if problems:
-            raise RuntimeError("weryfikacja kopii nie powiodła się: " + "; ".join(problems))
+            raise RuntimeError("backup verification failed: " + "; ".join(problems))
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)     # tylko katalog utworzony przez nas
+        shutil.rmtree(folder, ignore_errors=True)     # only a directory created by us
         raise
     prune(root, keep)
     return manifest
 
 
 def verify(folder):
-    """Lista problemów (pusta = kopia poprawna): sumy SHA-256 i PRAGMA integrity_check."""
+    """List of problems (empty = backup valid): SHA-256 sums and PRAGMA integrity_check."""
     folder = Path(folder)
     try:
         manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ["brak lub uszkodzony manifest"]
+        return ["missing or corrupted manifest"]
     problems = []
     for fname, info in manifest["files"].items():
         path = folder / fname
         if not path.is_file():
-            problems.append(f"{fname}: brak pliku")
+            problems.append(f"{fname}: no file")
         elif _sha256(path) != info["sha256"]:
-            problems.append(f"{fname}: suma SHA-256 się nie zgadza")
+            problems.append(f"{fname}: the SHA-256 sum does not match")
         elif path.suffix == ".sqlite3" and not _integrity(path):
-            problems.append(f"{fname}: integrity_check nieudany")
+            problems.append(f"{fname}: integrity_check failed")
     return problems
 
 
@@ -172,13 +172,13 @@ def list_backups(root=None):
 
 
 def prune(root, keep=KEEP_DEFAULT):
-    """Zostawia ``keep`` najnowszych zestawów z manifestem; cudzych katalogów nie rusza."""
+    """Keeps ``keep`` of the newest sets with the manifest; does not touch other directories."""
     for old in list_backups(root)[max(1, int(keep)):]:
         shutil.rmtree(Path(root) / old["name"], ignore_errors=True)
 
 
 def restore_plan(name, root=None):
-    """Opis odtworzenia, bez wykonywania. Najpierw weryfikuje kopię."""
+    """A description of the restore, without executing. First it verifies the backup."""
     folder = Path(root or backup_root()) / Path(name).name
     problems = verify(folder)
     manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8")) if not problems else {}
@@ -186,17 +186,17 @@ def restore_plan(name, root=None):
         name=name, verified=not problems, problems=problems,
         steps=[dict(file=f, restore_to=i["source"], target_exists=Path(i["source"]).is_file(),
                     bytes=i["bytes"]) for f, i in manifest.get("files", {}).items()],
-        warnings=["zatrzymaj bota i panel przed podmianą plików",
-                  "zachowaj bieżące pliki jako .before-restore",
-                  "po odtworzeniu LIVE_MODE ma pozostać quote"])
+        warnings=["stop the bot and the dashboard before swapping files",
+                  "keep the current files as .before-restore",
+                  "after the restore LIVE_MODE must stay quote"])
 
 
 def import_dry_run(name, root=None, target=None):
-    """Tylko odczyt: czy paczka jest poprawna i co by się stało z ledgerem celu.
+    """Read-only: whether the package is valid and what would happen to the target ledger.
 
-    Duplikaty to ``trade_id`` obecne po obu stronach; konflikt to ten sam id z innymi
-    wynikami. Polityka: istniejące rekordy celu wygrywają, nic nie jest nadpisywane.
-    Zastosowanie paczki to ``restore_plan`` (ręcznie, przy zatrzymanym bocie).
+    Duplikaty to ``trade_id`` present on both sides; a conflict is the same id with different
+    results. Policy: existing target records win, nothing is overwritten.
+    Applying the package is ``restore_plan`` (manually, with the bot stopped).
     """
     folder = Path(root or backup_root()) / Path(name).name
     problems = verify(folder)
@@ -228,7 +228,7 @@ def import_dry_run(name, root=None, target=None):
 
 
 def start_op(work, name):
-    """Uruchamia ``work`` w tle. Zwraca op_id do odczytu statusu."""
+    """Runs ``work`` in the background. Returns an op_id to read the status."""
     op = uuid.uuid4().hex[:8]
     _OPS[op] = dict(status="running", started=time.time())
 
@@ -242,14 +242,14 @@ def start_op(work, name):
 
 
 def start(root=None):
-    """Uruchamia kopię w tle (duża baza ML)."""
+    """Runs the backup in the background (a large ML database)."""
     def work():
         try:
             return create(root)
         except Exception as e:
             try:
                 from . import notify
-                notify.emit("backup_failed", uuid.uuid4().hex[:8], "Kopia zapasowa nieudana", str(e)[:200])
+                notify.emit("backup_failed", uuid.uuid4().hex[:8], "Backup failed", str(e)[:200])
             except Exception:
                 pass
             raise
@@ -261,13 +261,13 @@ def status(op):
 
 
 def due(every_hours, root=None, now=None):
-    """Czy minął okres od ostatniej kopii (po restarcie bota nie robi kopii na zapas)."""
+    """Whether the period since the last backup has passed (after a bot restart it makes no spare backup)."""
     last = max((b["created"] for b in list_backups(root)), default=0)
     return (now or time.time()) - last >= every_hours * 3600
 
 
 def start_scheduler(every_hours=None, check_sec=600):
-    """Kopia co ``BACKUP_EVERY_HOURS`` (0 lub brak = wyłączone; baza ML bywa rzędu GB)."""
+    """Backup every ``BACKUP_EVERY_HOURS`` (0 or none = disabled; an ML database can be on the order of GB)."""
     try:
         hours = float(os.getenv("BACKUP_EVERY_HOURS", "0") if every_hours is None else every_hours)
     except ValueError:
@@ -284,9 +284,9 @@ def start_scheduler(every_hours=None, check_sec=600):
                 try:
                     from . import notify
                     notify.emit("backup_failed", f"{time.time() // 3600:.0f}",
-                                "Kopia zapasowa nieudana", str(e)[:200])
+                                "Backup failed", str(e)[:200])
                 except Exception:
-                    pass                      # dedupe po godzinie; błąd nie zatrzyma bota
+                    pass                      # dedupe by the hour; an error will not stop the bot
             time.sleep(check_sec)
     threading.Thread(target=loop, name="backup-scheduler", daemon=True).start()
     return True
@@ -326,27 +326,27 @@ def _counts(path):
 
 
 def reset_paper(apply=False, confirm="", actor="owner", ledger=None, root=None, srcs=None):
-    """Kasuje zamkniętą historię PAPER z ledgera (istniejące ``prune_paper``: archiwum JSONL.gz,
-    potem usunięcie). Zostają: LIVE, otwarte pozycje PAPER, ML, ustawienia, kopie, portfel PAPER.
+    """Deletes the closed PAPER history from the ledger (existing ``prune_paper``: JSONL.gz archive,
+    then deletion). Kept: LIVE, open PAPER positions, ML, settings, backups, the PAPER wallet.
 
-    Bez ``apply`` tylko podgląd. Z ``apply`` wymaga potwierdzenia, świeżej zweryfikowanej kopii
-    i zatrzymanego bota (blokada zapisu ledgera ją wymusza). Powtórka jest bezpieczna.
+    Without ``apply`` preview only. With ``apply`` requires confirmation, a fresh verified backup
+    and a stopped bot (the ledger write lock enforces it). A repeat is safe.
     """
     ledger = Path(ledger or default_ledger_path())
     before = _counts(ledger)
     if not apply:
         return dict(applied=False, will_delete=before["paper_trades"], keeps=before)
     if confirm != PAPER_CONFIRM:
-        raise PermissionError(f"wpisz potwierdzenie: {PAPER_CONFIRM}")
-    backup = create(root, srcs)["name"]            # błąd kopii przerywa, nic nie kasujemy
+        raise PermissionError(f"type the confirmation: {PAPER_CONFIRM}")
+    backup = create(root, srcs)["name"]            # a backup error aborts, we delete nothing
     try:
-        with SqliteTradeRepository(ledger) as repo:    # zajęta blokada = bot działa: odmowa
+        with SqliteTradeRepository(ledger) as repo:    # the lock is held = the bot is running: refusal
             archive_dir = os.getenv("DEX_LEDGER_ARCHIVE_DIR") or str(ledger.parent / "archive")
             report = repo.prune_paper(1e12, archive_dir, apply=True, reset_pnl=True)
         after = _counts(ledger)
         if (after["live_trades"], after["live_positions"]) != (
                 before["live_trades"], before["live_positions"]):
-            raise RuntimeError("LIVE zmienione podczas resetu PAPER: przywróć kopię " + backup)
+            raise RuntimeError("LIVE changed during the PAPER reset: restore the backup " + backup)
     except BaseException as e:
         _log(actor, "reset_paper", backup, f"failed: {type(e).__name__}: {str(e)[:200]}")
         raise
@@ -355,11 +355,11 @@ def reset_paper(apply=False, confirm="", actor="owner", ledger=None, root=None, 
                 backup=backup, keeps=after)
 
 
-# --- reset ML: zdarzenia treningowe / obserwacje ---------------------------------------
+# --- ML reset: training events / observations ---------------------------------------
 
 ML_EVENTS_CONFIRM = "RESET ML EVENTS"
-# Dzieci przed rodzicem (FK -> decisions). Nie ma tu: copy_live_*, copy_audit_events,
-# model_registry, model_evaluations, adaptive_*, memory_* ani żadnych snapshotów.
+# Children before the parent (FK -> decisions). Not here: copy_live_*, copy_audit_events,
+# model_registry, model_evaluations, adaptive_*, memory_* nor any snapshots.
 ML_EVENT_TABLES = ("shadow_predictions", "decision_audits", "decisions", "rejections",
                    "observation_schedules", "scan_events", "scan_cycles")
 
@@ -374,9 +374,9 @@ def _ml_con(db, ledger=None):
     return con, attached
 
 
-# Dodatkowe zakresy tylko w bazie: (tabela, warunek WHERE albo None = cała). Modeli (rejestr + pliki
-# .joblib) tu nie ma: pliki są już w kopii, ale reset modeli wymaga jeszcze strażnika aktywnego modelu.
-# Aktywnego/rekomendowanego profilu adaptacji i adaptive_state (stan bezpieczeństwa) nie ruszamy.
+# Extra scopes in the database only: (table, WHERE condition or None = whole). Models (the registry + files
+# .joblib) are not here: the files are already in the backup, but the model reset still needs an active-model guard.
+# The active/recommended adaptation profile and adaptive_we do not touch state (the safety state).
 ML_SCOPES = {
     "events": ("RESET ML EVENTS", tuple((t, None) for t in ML_EVENT_TABLES)),
     "evaluations": ("RESET ML EVALUATIONS", (("model_evaluations", None),)),
@@ -391,7 +391,7 @@ def _ml_counts(con, attached, scope="events"):
     counts = {t: con.execute(f'SELECT COUNT(*) FROM "{t}"' + (f" WHERE {w}" if w else "")).fetchone()[0]
               for t, w in ML_SCOPES[scope][1] if t in have}
     orphaned = 0
-    if scope == "events" and attached and "decisions" in have:       # transakcje ledgera wskazujące te decyzje
+    if scope == "events" and attached and "decisions" in have:       # ledger trades pointing to these decisions
         orphaned = con.execute("SELECT COUNT(*) FROM led.trades WHERE decision_id IN "
                                "(SELECT decision_id FROM decisions)").fetchone()[0]
     return counts, orphaned
@@ -399,17 +399,17 @@ def _ml_counts(con, attached, scope="events"):
 
 def reset_ml_events(apply=False, confirm="", actor="owner", db=None, ledger=None,
                     root=None, srcs=None, scope="events"):
-    """Kasuje zdarzenia treningowe i obserwacje z bazy ML. Zostają: LIVE copy-trading, kill switch,
-    modele i ich rejestr, oceny, historia adaptacji, pamięć, snapshoty, ledger i ustawienia.
+    """Deletes training events and observations from the ML database. Kept: LIVE copy-trading, the kill switch,
+    models and their registry, scores, adaptation history, memory, snapshots, ledger and settings.
 
-    Ledger zachowuje transakcje; te z ``decision_id`` do usuwanych decyzji stają się „odłączone”
-    (zgłaszane w ``detached_ledger_trades``). Wymaga zatrzymanego bota (wywołujący sprawdza).
+    The ledger keeps trades; te z ``decision_id`` to the deleted decisions become „detached”
+    (reported in ``detached_ledger_trades``). Requires a stopped bot (the caller checks).
     """
     if scope not in ML_SCOPES:
-        raise ValueError(f"nieznany zakres ML: {scope}")
+        raise ValueError(f"unknown ML scope: {scope}")
     phrase, tables = ML_SCOPES[scope]
     if (os.getenv("DATABASE_URL") or "").strip():
-        raise RuntimeError("reset ML dla PostgreSQL nie jest obsługiwany")
+        raise RuntimeError("ML reset for PostgreSQL is not supported")
     db = Path(db or DEFAULT_DB)
     con, attached = _ml_con(db, ledger)
     try:
@@ -418,8 +418,8 @@ def reset_ml_events(apply=False, confirm="", actor="owner", db=None, ledger=None
             return dict(applied=False, will_delete=counts, detached_ledger_trades=orphaned,
                         confirm_phrase=phrase)
         if confirm != phrase:
-            raise PermissionError(f"wpisz potwierdzenie: {phrase}")
-        backup = create(root, srcs)["name"]           # błąd kopii przerywa, nic nie kasujemy
+            raise PermissionError(f"type the confirmation: {phrase}")
+        backup = create(root, srcs)["name"]           # a backup error aborts, we delete nothing
         try:
             con.execute("BEGIN IMMEDIATE")
             for table, where in tables:

@@ -1,13 +1,13 @@
-"""Etap 0: raport bazowy źródeł historii (tylko odczyt) do porównań po migracji.
+"""Stage 0: a baseline report of the history sources (read-only) for comparison after the migration.
 
     python tools/ledger_baseline.py --paper dex_trades.csv \\
         [--live dex_live_trades.csv] [--memory dex_memory.jsonl] \\
         [--state dex_state.json] [--ml-db ml/data/ml_events.sqlite3]
 
-Wypisuje JSON na stdout. Plików źródłowych nie modyfikuje. Brakujący plik jest
-raportowany jako ``exists: false``. Baza ML jest otwierana w trybie ``ro``.
-Sumy SHA-256 i liczby odpowiadają chwili odczytu: przy działającym bocie pliki
-mogą się zmieniać, więc do migracji używaj kopii.
+Prints JSON to stdout. Does not modify the source files. A missing file is
+reported as ``exists: false``. The ML database is opened in mode ``ro``.
+The SHA-256 sums and counts match the moment of the read: with a running bot the files
+can change, so use a copy for the migration.
 """
 
 from __future__ import annotations
@@ -111,12 +111,12 @@ def state_report(path):
                     open_live=sum(1 for p in positions if p.get("real")),
                     done=len(state.get("done", [])))
     except (ValueError, AttributeError, TypeError) as exc:
-        info["error"] = f"nie można odczytać stanu: {exc}"
+        info["error"] = f"cannot read the state: {exc}"
     return info
 
 
 def ml_report(path):
-    """Tylko liczby wierszy; bez sumy SHA-256, bo baza bywa bardzo duża."""
+    """Row counts only; without a SHA-256 sum, since the database can be very large."""
     path = Path(path)
     if not path.is_file():
         return {"path": str(path), "exists": False}
@@ -136,12 +136,12 @@ def ml_report(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Raport bazowy historii transakcji (read-only).")
+    parser = argparse.ArgumentParser(description="Baseline report of the trade history (read-only).")
     parser.add_argument("--paper", default="dex_trades.csv")
     parser.add_argument("--live", default="dex_live_trades.csv")
     parser.add_argument("--memory", default="dex_memory.jsonl")
     parser.add_argument("--state", default="dex_state.json")
-    parser.add_argument("--ml-db", help="opcjonalnie: baza ML (otwierana tylko do odczytu)")
+    parser.add_argument("--ml-db", help="optional: the ML database (opened read-only)")
     args = parser.parse_args(argv)
     report = {
         "paper": paper_report(args.paper),

@@ -102,7 +102,7 @@ def main(argv=None):
     pcov = sub.add_parser("coverage")
     pcov.add_argument("--input")
 
-    # Etap 4: Feature Engineering + Label Generation
+    # Stage 4: Feature Engineering + Label Generation
     pfeatures = sub.add_parser("features")
     pfeatures.add_argument("--list", action="store_true")
     pfeatures.add_argument("--plan", action="store_true",
@@ -279,7 +279,7 @@ def main(argv=None):
         print(json.dumps(qr, indent=2, default=str))
         return 0
 
-    # Etap 4: Feature Engineering
+    # Stage 4: Feature Engineering
     if args.cmd == "features":
         from .features import compute_batch_feature_snapshots
         from .feature_registry import FEATURE_REGISTRY, list_features
@@ -525,7 +525,7 @@ def main(argv=None):
         print("No features subcommand matched. Use --list to see options.")
         return 1
 
-    # Etap 4: Label Generation
+    # Stage 4: Label Generation
     if args.cmd == "labels":
         from .labels import generate_batch_labels
         from .label_registry import LABEL_REGISTRY, list_labels

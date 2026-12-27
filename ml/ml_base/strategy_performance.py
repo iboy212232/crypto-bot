@@ -9,7 +9,7 @@ Historical audits without a regime snapshot are labelled NOT_RECORDED
 (never back-filled with future data).
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _to_float
 # - _load_rows
 # - _aggregate

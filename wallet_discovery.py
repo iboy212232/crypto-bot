@@ -37,7 +37,7 @@ def parse_addresses(raw):
         items = [i.get("address") if isinstance(i, dict) else i for i in data]
     else:
         items = [v for v in re.split(r"[,;\s]+", raw) if v]
-        if items and items[0].lower() in ("address", "wallet", "adres"):
+        if items and items[0].lower() in ("address", "wallet", "address"):
             items.pop(0)
     if not items or len(items) > 1000:
         raise ValueError
@@ -75,7 +75,7 @@ def inspect_accounts(addresses, rpc):
             if not isinstance(values, list) or len(values) != len(batch):
                 raise ValueError
         except (requests.RequestException, ValueError, KeyError, TypeError):
-            raise ValueError("RPC nie zweryfikowało kont. Spróbuj ponownie.") from None
+            raise ValueError("RPC did not verify the accounts. Try again.") from None
         result.update((a, account_type(a, v)) for a, v in zip(batch, values))
     return result
 
@@ -156,7 +156,7 @@ class Discovery:
                     signatures, tokens = stats.setdefault(owner, (set(), set()))
                     signatures.add(sig)
                     tokens.add(mint)
-            activity = {a: f"{len(sigs)} tx · {len(mints)} tokenów"
+            activity = {a: f"{len(sigs)} tx · {len(mints)} tokens"
                         for a, (sigs, mints) in stats.items()}
             return dict(status=self.status, recent=list(self.recent),
                         queued=len(self.pending), activity=activity)

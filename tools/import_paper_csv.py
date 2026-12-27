@@ -1,11 +1,11 @@
-"""Jednorazowy import historii PAPER z dex_trades.csv do ledgera. Domyślnie tylko podgląd.
+"""One-off import of the PAPER history from dex_trades.csv into the ledger. Preview only by default.
 
     python tools/import_paper_csv.py --file dex_trades.csv
     python tools/import_paper_csv.py --file dex_trades.csv --apply
 
-Import jest idempotentny: wiersz o tym samym numerze źródłowym nie powstaje drugi raz.
-Przy ``--apply`` ledger zostaje utworzony, jeśli go nie ma. Bot musi być zatrzymany
-albo nie trzymać ledgera (repozytorium piszące jest pojedyncze).
+The import is idempotent: a row with the same source number is not created twice.
+With ``--apply`` the ledger is created if it does not exist. The bot must be stopped
+or do not hold the ledger (the writing repository is single).
 """
 
 from __future__ import annotations
@@ -29,13 +29,13 @@ from ml.ml_base.trade_repository import (  # noqa: E402
 from paper_trades import load_paper_trades  # noqa: E402
 
 
-# Rekordy odłożone przez starego bota (`<plik>.unwritten.jsonl`) dostają numery
-# z osobnej przestrzeni, żeby nie kolidować z numerami wierszy CSV.
+# Records parked by the old bot (`<file>.unwritten.jsonl`) get numbers
+# from a separate space, so as not to collide with the CSV row numbers.
 PARKED_ORDINAL_BASE = 1_000_000
 
 
 def load_parked(path):
-    """Czyta odłożone rekordy. Zwraca (wiersze, numery, odrzucone)."""
+    """Reads the parked records. Returns (rows, numbers, rejected)."""
     rows, ordinals, rejected = [], [], 0
     if not path.is_file():
         return rows, ordinals, rejected
@@ -47,7 +47,7 @@ def load_parked(path):
                 record = json.loads(line)
                 row = record["row"]
                 if not isinstance(row, dict):
-                    raise ValueError("row nie jest obiektem")
+                    raise ValueError("row is not an object")
             except (ValueError, KeyError):
                 rejected += 1
                 continue
@@ -57,15 +57,15 @@ def load_parked(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Import dex_trades.csv do ledgera PAPER.")
+    parser = argparse.ArgumentParser(description="Import dex_trades.csv into the PAPER ledger.")
     parser.add_argument("--file", default=os.getenv("DEX_TRADES_FILE", "dex_trades.csv"))
-    parser.add_argument("--ledger", help="ścieżka ledgera (domyślnie jak w botie)")
-    parser.add_argument("--parked", help="plik odłożonych rekordów (domyślnie <file>.unwritten.jsonl)")
-    parser.add_argument("--apply", action="store_true", help="zapisz do ledgera")
+    parser.add_argument("--ledger", help="ledger path (default as in the bot)")
+    parser.add_argument("--parked", help="file of parked records (default <file>.unwritten.jsonl)")
+    parser.add_argument("--apply", action="store_true", help="write to the ledger")
     args = parser.parse_args(argv)
     source = Path(args.file)
     if not source.is_file():
-        parser.error(f"brak pliku: {source}")
+        parser.error(f"no file: {source}")
     ledger_path = Path(args.ledger) if args.ledger else default_ledger_path()
 
     loaded = load_paper_trades(source)
@@ -79,7 +79,7 @@ def main(argv=None):
                   rows_valid=len(rows), rows_from_csv=len(loaded.rows),
                   rows_parked=len(parked_rows), rows_rejected=rejected,
                   legacy_format=loaded.legacy_count, canonical_format=loaded.canonical_count,
-                  errors=(loaded.errors + [f"odłożony: {n}" for n in range(parked_rejected)])[:20],
+                  errors=(loaded.errors + [f"parked: {n}" for n in range(parked_rejected)])[:20],
                   applied=False)
     if not args.apply:
         print(json.dumps(report, indent=2, ensure_ascii=False))

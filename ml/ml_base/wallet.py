@@ -12,7 +12,7 @@ Builds on Stage 9 resilience primitives (CircuitBreaker, RateLimiter,
 TTLCache, OnchainSource) imported from :mod:`ml.ml_base.onchain`.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _RpcCaller
 # - WalletSource
 # - GMGNWalletSource
@@ -78,15 +78,15 @@ FINALITY_UNKNOWN = "unknown"
 
 WALLET_TABLE = "wallet_snapshots"
 WALLET_BASELINES_TABLE = "wallet_baselines"
-# Deduplikacja: ostatni stan portfela (mały rekord) i dziennik zmian bez listy tokenów.
+# Deduplication: the last wallet state (a small record) and a change journal without the token list.
 WALLET_STATE_TABLE = "wallet_snapshot_state"
 WALLET_CHANGES_TABLE = "wallet_snapshot_changes"
-# Pola, które mogą się zmieniać przy tej samej zawartości portfela.
+# Fields that may change with the same wallet contents.
 _ACTIVITY_FIELDS = ("balance_native", "balance_usd", "tx_count_24h", "latest_signature",
                     "latest_slot", "pnl_24h_usd", "pnl_7d_usd", "pnl_24h_pct", "win_rate",
                     "snapshot_digest")
-# Zmiana któregoś z tych pól sama w sobie trafia do dziennika zmian
-# (snapshot_digest i slot są pochodnymi i nie wystarczają).
+# A change of any of these fields by itself goes to the change journal
+# (snapshot_digest and slot are derived and are not enough).
 _LOGGED_FIELDS = tuple(f for f in _ACTIVITY_FIELDS if f != "snapshot_digest")
 
 # Known data sources
@@ -752,16 +752,16 @@ def wallet_for_decision(address: str, chain: str = "solana",
 
 
 def snapshot_dedupe_enabled() -> bool:
-    """``WALLET_SNAPSHOT_DEDUPE=false`` przywraca zapis pełnej migawki przy każdym odczycie."""
+    """``WALLET_SNAPSHOT_DEDUPE=false`` restores writing a full snapshot on every read."""
     import os
     return os.getenv("WALLET_SNAPSHOT_DEDUPE", "true").strip().lower() not in ("0", "false", "no")
 
 
 def holdings_key(holdings, data_quality=None, finality_status=None, provider=None,
                  confidence=None, labels=None) -> str:
-    """Skrót tego, co wymaga nowej pełnej migawki: zawartość portfela i jakość danych.
+    """A hash of what requires a new full snapshot: wallet contents and data quality.
 
-    Kolejność pozycji nie ma znaczenia; liczy się każdy (mint, amount, decimals).
+    The order of positions does not matter; every (mint, amount, decimals) counts.
     """
     items = sorted(
         [str(h.get("mint")), str(h.get("amount")), str(h.get("decimals"))]
@@ -775,7 +775,7 @@ def holdings_key(holdings, data_quality=None, finality_status=None, provider=Non
 
 
 def _ensure_wallet_dedupe_tables(con):
-    """Małe nowe tabele. Bez ``executescript``: nie zatwierdza transakcji wywołującego."""
+    """Small new tables. Without ``executescript``: does not commit the caller transaction."""
     con.execute(f"""CREATE TABLE IF NOT EXISTS {WALLET_STATE_TABLE} (
         address TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL, content_key TEXT NOT NULL,
         first_seen_ts REAL NOT NULL, last_seen_ts REAL NOT NULL,
@@ -817,7 +817,7 @@ def _latest_usable_row(con, address, columns="*"):
 
 
 def _content_key_of_row(row) -> str:
-    """Klucz istniejącej (np. sprzed aktualizacji) migawki."""
+    """The key of an existing (e.g. pre-update) snapshot."""
     row = dict(row)
     return holdings_key(_json_list(row.get("holdings_json")), row.get("data_quality"),
                         row.get("finality_status"), row.get("provider"),
@@ -837,20 +837,20 @@ def _save_state(con, address, snapshot_id, key, first_seen, last_seen, observati
 
 
 def _current_state(con, address: str) -> Optional[dict]:
-    """Bieżący stan portfela: ostatnio widziana zawartość i czas tego odczytu.
+    """The current wallet state: the last seen contents and the time of that read.
 
-    Zwykle to mały rekord stanu. Do dużej tabeli sięgamy tylko po wiersze nowsze
-    niż stan (dopisane np. przez starszą wersję), a pełne wyszukanie robimy
-    jedynie wtedy, gdy stanu jeszcze nie ma. ``from_row`` oznacza stan
-    odtworzony z wiersza migawki (jeszcze nieutrwalony).
+    Usually this is a small state record. We reach for the large table only for rows newer
+    than the state (added e.g. by an older version), and we do the full lookup
+    only when the state does not exist yet. ``from_row`` means the state
+    restored from the snapshot row (not yet persisted).
     """
     state = con.execute(f"SELECT * FROM {WALLET_STATE_TABLE} WHERE address=?",
                         (address,)).fetchone()
     row = None
     if state is not None:
         state = dict(state)
-        # INDEXED BY: przegląd po czasie dotyka tylko nowych wierszy, a nie całej
-        # historii portfela z wielomegabajtowymi listami tokenów.
+        # INDEXED BY: a time scan touches only new rows, not the whole
+        # wallet history with multi-megabyte token lists.
         hint = (" INDEXED BY idx_wallet_ts"
                 if getattr(con, "backend", "sqlite") == "sqlite" else "")
         newer = con.execute(
@@ -875,16 +875,16 @@ def _current_state(con, address: str) -> Optional[dict]:
 
 
 def _deduplicate(con, address, data, key, observed, current) -> Optional[str]:
-    """Gdy zawartość się nie zmieniła: odświeża stan i zwraca id istniejącej migawki.
+    """When the contents did not change: refreshes the state and returns the id of the existing snapshot.
 
-    Zwraca None, gdy trzeba zapisać nową pełną migawkę. Wywoływane w transakcji
-    zapisu wywołującego.
+    Returns None when a new full snapshot has to be written. Called in the transaction
+    of the caller write.
     """
     if current is None or current["content_key"] != key:
         return None
     snapshot_id = current["snapshot_id"]
     if observed <= current["last_seen_ts"]:
-        return snapshot_id          # powtórzenie lub spóźniony odczyt: nic nie cofamy
+        return snapshot_id          # a repeat or a late read: we undo nothing
     values = _activity_values(data)
     if any(values[f] != current.get(f) for f in _LOGGED_FIELDS):
         columns = ("change_id", "address", "snapshot_id", "ts", *_ACTIVITY_FIELDS)
@@ -899,8 +899,8 @@ def _deduplicate(con, address, data, key, observed, current) -> Optional[str]:
 
 
 def _with_current_state(row: dict, state: dict) -> dict:
-    """Nakłada bieżący stan na migawkę: ``ts`` to czas ostatniego odczytu,
-    ``first_seen_ts`` to czas zapisania zawartości."""
+    """Applies the current state onto the snapshot: ``ts`` is the time of the last read,
+    ``first_seen_ts`` is the time the contents were written."""
     row["first_seen_ts"] = row.get("ts")
     row.update({f: state[f] for f in _ACTIVITY_FIELDS}, ts=state["last_seen_ts"])
     return row
@@ -908,7 +908,7 @@ def _with_current_state(row: dict, state: dict) -> dict:
 
 def _current_snapshot(con, address: str) -> Optional[dict]:
     if not snapshot_dedupe_enabled():
-        # Wyłączona deduplikacja: jak dawniej, z uwzględnieniem istniejącego stanu.
+        # Deduplication disabled: as before, taking the existing state into account.
         row = _latest_usable_row(con, address)
         if row is None:
             return None
@@ -1082,8 +1082,8 @@ def _insert_wallet_snapshot(con, data: dict, snap_id: Optional[str] = None,
         ),
     )
     if key is not None:
-        # Spóźniona, starsza migawka trafia do historii, ale nie staje się bieżącym
-        # stanem - wtedy utrwalamy dotychczasowy (mógł być odtworzony z wiersza).
+        # A late, older snapshot goes to the history, but does not become the current
+        # state - then we persist the existing one (it could have been restored from the row).
         if current is None or observed >= current["last_seen_ts"]:
             _save_state(con, str(address), snap_id, key, observed, observed, 1,
                         _activity_values(data))
@@ -1139,8 +1139,8 @@ def record_wallet_snapshot(intel: WalletIntel | dict,
         if snapshot_dedupe_enabled():
             _ensure_wallet_dedupe_tables(con)
             con.commit()
-        # Blokada zapisu przed odczytem ostatniego stanu: dwóch piszących nie
-        # zapisze tej samej zawartości dwa razy.
+        # A write lock before reading the last state: two writers do not
+        # will not write the same contents twice.
         if getattr(con, "backend", "sqlite") == "sqlite":
             con.execute("BEGIN IMMEDIATE")
         else:  # pragma: no cover - PostgreSQL
@@ -1208,7 +1208,7 @@ def wallet_summary(db_path=DEFAULT_DB, period: Optional[float] = None) -> dict:
             params,
         ).fetchone()
         latest = dict(latest) if latest else None
-        # Portfel bez zmian zawartości ma nowszy stan niż najnowsza migawka.
+        # A wallet with unchanged contents has a newer state than the latest snapshot.
         _ensure_wallet_dedupe_tables(con)
         head = con.execute(
             f"SELECT s.address, s.last_seen_ts FROM {WALLET_STATE_TABLE} s "
@@ -1310,7 +1310,7 @@ def prune_wallet_snapshots(older_than_sec: float, db_path=DEFAULT_DB, apply: boo
             batch = candidates[start:start + batch_size]
             if sqlite_backend:
                 con.execute("BEGIN IMMEDIATE")
-            # Ochronę sprawdzamy ponownie pod blokadą zapisu: bot mógł coś dopisać.
+            # We check the protection again under the write lock: the bot may have appended something.
             marks = ",".join("?" * len(batch))
             still = {r[0] for r in con.execute(
                 f"SELECT snapshot_id FROM {WALLET_STATE_TABLE} "

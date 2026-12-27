@@ -1,4 +1,4 @@
-"""Kursy SOL/USD/EUR tylko do wyświetlania w panelu; nigdy nie wpływają na decyzje bota."""
+"""SOL/USD/EUR rates for display in the dashboard only; never affect the bot decisions."""
 
 import os
 import threading
@@ -14,7 +14,7 @@ TIMEOUT_SEC = 3.0
 _lock = threading.Lock()
 _last = {"sol_usd": None, "sol_eur": None, "ts": None}
 _thread = None
-_tried = 0.0  # kiedy ostatnio pytaliśmy (także nieudanie), żeby nie męczyć API
+_tried = 0.0  # when we last asked (also unsuccessfully), so as not to hammer the API
 
 
 def _reset():
@@ -34,7 +34,7 @@ def _num(v):
 
 
 def refresh(now=None, http_get=requests.get):
-    """Pobiera kursy (maks. raz na TTL). Sieć działa poza blokadą, żeby czytelnicy nie czekali."""
+    """Fetches rates (at most once per TTL). The network runs outside the lock so readers do not wait."""
     global _tried
     now = time.time() if now is None else now
     with _lock:
@@ -50,7 +50,7 @@ def refresh(now=None, http_get=requests.get):
             with _lock:
                 _last.update(sol_usd=usd, sol_eur=eur, ts=now)
     except Exception:
-        pass  # zostaje ostatnia znana wartość
+        pass  # the last known value stays
 
 
 def _loop():
@@ -61,7 +61,7 @@ def _loop():
 
 def _ensure_thread():
     global _thread
-    if os.getenv("FX_OFFLINE"):  # testy: bez wątku i sieci
+    if os.getenv("FX_OFFLINE"):  # tests: no thread and no network
         return
     with _lock:
         if _thread is not None:
@@ -71,8 +71,8 @@ def _ensure_thread():
 
 
 def get_rates(now=None, http_get=None):
-    """Bez http_get: tylko odczyt z cache, kursy odświeża wątek w tle (nigdy nie blokuje).
-    Z http_get: odświeża synchronicznie (testy, CLI)."""
+    """Without http_get: cache read only, rates are refreshed by a background thread (never blocks).
+    Z http_get: refreshes synchronously (tests, CLI)."""
     now = time.time() if now is None else now
     if http_get is not None:
         refresh(now, http_get)

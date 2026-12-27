@@ -1,4 +1,4 @@
-"""Canonical event normalization (Etap 3 historical)."""
+"""Canonical event normalization (Stage 3 historical)."""
 
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone

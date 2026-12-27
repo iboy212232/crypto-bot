@@ -47,7 +47,7 @@ class DataTransferTest(unittest.TestCase):
             self.assertIn("error", call(self.dir, f"android_api.import_preview(d, {self.zip!r})"), files)
         pack(self.zip, {"ml/learner.json": model(1)})
         with zipfile.ZipFile(self.zip, "a") as z:
-            z.writestr("pnl.csv", "poza manifestem")
+            z.writestr("pnl.csv", "outside the manifest")
         self.assertIn("error", call(self.dir, f"android_api.import_preview(d, {self.zip!r})"))
 
     def test_overflow_is_rejected_at_preview(self):
@@ -103,7 +103,7 @@ class DataTransferTest(unittest.TestCase):
             self.assertFalse([n for n in z.namelist() if "env" in n])
 
     def test_training_without_data_explains(self):
-        self.assertIn("Za mało danych", call(self.dir, "android_api.model_train(d)")["message"])
+        self.assertIn("Too little data", call(self.dir, "android_api.model_train(d)")["message"])
 
 
 if __name__ == "__main__":

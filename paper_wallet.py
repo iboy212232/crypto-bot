@@ -1,14 +1,14 @@
-"""Portfel quote (USD) dla papieru: saldo startowe + wpłaty - otwarte pozycje + wynik zamkniętych.
+"""The quote wallet (USD) for paper: the starting balance + deposits - open positions + result of the closed ones.
 
-Wspólne dla bota (blokada wejść ponad saldo) i panelu (wyświetlanie, wpłaty).
-Wpłaty to dopisywane linie JSON (dex_wallet.jsonl obok pliku stanu): dwa procesy
-nie nadpisują się nawzajem, a historia wpłat zostaje.
+Shared by the bot (the lock on entries above the balance) and the dashboard (display, deposits).
+Deposits are appended JSON lines (dex_wallet.jsonl next to the state file): two processes
+do not overwrite each other, and the deposit history stays.
 """
 import json
 import os
 import time
 
-MAX_DEPOSIT_USD = 1e9  # ochrona przed literówką w panelu
+MAX_DEPOSIT_USD = 1e9  # a typo guard in the dashboard
 
 
 def wallet_file(state_file):
@@ -24,28 +24,28 @@ def deposits_total(path):
                 try:
                     total += float(json.loads(line)["usd"])
                 except (ValueError, KeyError, TypeError):
-                    continue  # uszkodzona linia nie może zablokować bota
+                    continue  # a damaged line must not block the bot
     except FileNotFoundError:
         pass
     return total
 
 
 def add_deposit(path, usd, note=""):
-    """Dopisuje wpłatę. Zwraca (ok, komunikat)."""
+    """Appends a deposit. Returns (ok, message)."""
     try:
         if isinstance(usd, bool):
             raise TypeError
         usd = float(usd)
     except (TypeError, ValueError):
-        return False, "kwota musi być liczbą"
+        return False, "the amount must be a number"
     if not (0 < usd <= MAX_DEPOSIT_USD):
-        return False, f"kwota musi być w zakresie (0, {MAX_DEPOSIT_USD:g}]"
+        return False, f"the amount must be in the range (0, {MAX_DEPOSIT_USD:g}]"
     line = json.dumps({"ts": int(time.time()), "usd": usd, "note": str(note)[:80]}) + "\n"
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(line)
         fh.flush()
         os.fsync(fh.fileno())
-    return True, f"wpłacono ${usd:g}"
+    return True, f"deposited ${usd:g}"
 
 
 def free_cash(start_usd, deposits_usd, open_cost_usd, realized_pnl_usd):

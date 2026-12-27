@@ -1,4 +1,4 @@
-"""Shadow-live: obok każdej pozycji papierowej zapisujemy prawdziwą wycenę Jupitera (bez portfela)."""
+"""Shadow-live: next to each paper position we record a real Jupiter quote (without a wallet)."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import time
 
 
 def default_file():
-    """Obok pliku stanu: w kontenerze to wolumen, więc dane przeżywają jego odtworzenie."""
+    """Next to the state file: in the container it is a volume, so the data survives its recreation."""
     return os.getenv("DEX_SHADOW_FILE") or os.path.join(
         os.path.dirname(os.getenv("DEX_STATE_FILE", "")), "dex_shadow.jsonl")
 
@@ -47,7 +47,7 @@ def load_rows(path=None):
                 try:
                     rows.append(json.loads(line))
                 except ValueError:
-                    continue  # uszkodzona linia (np. przerwany zapis)
+                    continue  # corrupted line (e.g. an interrupted write)
     except OSError:
         pass
     return rows
@@ -61,7 +61,7 @@ def summarize(rows):
         no_route=sum(1 for r in rows if r.get("status") == "NO_ROUTE"),
         rate_limited=sum(1 for r in rows if r.get("status") == "RATE_LIMITED"),
         median_gap_pct=statistics.median(gaps) if gaps else None,
-        # p90 po "gorszej" stronie: 10. percentyl luki (najbardziej ujemne wartości)
+        # p90 on the "worse" side: the 10th percentile of the gap (the most negative values)
         p90_gap_pct=gaps[int(0.1 * (len(gaps) - 1))] if gaps else None,
         share_quote_worse=(worse / len(gaps)) if gaps else None)
 
@@ -70,7 +70,7 @@ SOL_MINT = "So11111111111111111111111111111111111111112"
 
 
 def record_entry_quote(adapter, position_id, mint, arm, sol_amount, paper_slip_pct, path=None):
-    """Pyta adapter o wycenę SOL -> token i zapisuje wiersz. Nigdy nie rzuca wyjątku."""
+    """Asks the adapter for a SOL quote -> token and writes a row. Never raises an exception."""
     try:
         try:
             res = adapter.quote(SOL_MINT, mint, int(sol_amount * 1e9))

@@ -23,7 +23,7 @@ def test_toggle_export_import_clear(mem):
     _fill(mem)
     assert mem.check("momentum_fast", 5000, 10, 20)[0] is False
     mem.set_enabled(False)
-    assert mem.check("momentum_fast", 5000, 10, 20)[0] is True      # wyłączona nie blokuje
+    assert mem.check("momentum_fast", 5000, 10, 20)[0] is True      # disabled does not block
     mem.set_enabled(True)
     data = mem.export_data()
     assert data["lessons"] and len(data["events"]) == 10

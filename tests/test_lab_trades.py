@@ -32,7 +32,7 @@ class Journal(unittest.TestCase):
     def test_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = self.build(Path(tmp), [(100.5, -15, 'stop', .1, 'PAPER', True), (200, 30, 'target', 5, 'PAPER', True),
-                                       (210, -10, 'nowy', None, 'PAPER', False), (220, 99, 'target', 5, 'LIVE', True)])
+                                       (210, -10, 'new', None, 'PAPER', False), (220, 99, 'target', 5, 'LIVE', True)])
         json.dumps(r, allow_nan=False)
         before, live = r['before'], r['live']
         self.assertEqual((before['total']['n'], live['total']['n']), (1, 2))
@@ -42,10 +42,10 @@ class Journal(unittest.TestCase):
         self.assertIsNone(before['need'])
         labels = {s['title']: [x['label'] for x in s['rows']] for s in before['sections']}
         self.assertEqual(list(labels.values()),
-                         [['Stop'], ['Do 15 s'], ['Niższa o ponad 5%'], ['≥ 20 tys. USD'], ['< 1%']])
+                         [['Stop'], ['Do 15 s'], ['Lower by more than 5%'], ['≥ 20 tys. USD'], ['< 1%']])
         labels = {s['title']: [x['label'] for x in s['rows']] for s in live['sections']}
-        self.assertEqual(labels['Powód wyjścia'], ['Cel zysku', 'Inny'])
-        self.assertEqual(labels['Pierwsza cena po wejściu'], ['Brak danych'])
+        self.assertEqual(labels['Exit reason'], ['Profit target', 'Other'])
+        self.assertEqual(labels['First price after entry'], ['No data'])
 
     def test_empty_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,8 +56,8 @@ class Journal(unittest.TestCase):
         def row(liq, size):
             return dict(liq=liq, size=size, slip=2, accel=None, growth=None, pressure=None, ret=-10, usd=-1)
         found = {v['name']: v['n'] for v in lab.variants([row(20000, 200), row(19999, 100), row(30000, 100)])}
-        self.assertEqual(found['Płynność ≥ 20 tys. USD'], 2)
-        self.assertEqual(found['Pozycja < 1% płynności'], 2)
+        self.assertEqual(found['Liquidity ≥ 20k USD'], 2)
+        self.assertEqual(found['Position < 1% of liquidity'], 2)
 
 
 if __name__ == '__main__':

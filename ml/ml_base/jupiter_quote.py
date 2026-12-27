@@ -1,26 +1,26 @@
-"""Quote-only adapter dla Jupiter Swap API V2 (Copy Trading).
+"""Quote-only adapter for the Jupiter Swap API V2 (Copy Trading).
 
-Adapter jest przeznaczony wyłącznie do wycen PAPER i valuation pozycji:
-  * wywołuje GET /swap/v2/order BEZ parametru ``taker``,
-  * nigdy nie buduje, nie podpisuje ani nie wysyła transakcji,
-  * nie wywołuje /execute, nie czyta klucza API i nie importuje signera,
-  * nie posiada dostępu do portfela ani do seed/private key.
+The adapter is intended solely for PAPER quotes and position valuation:
+  * calls GET /swap/v2/order WITHOUT the parameter ``taker``,
+  * never builds, signs or sends transactions,
+  * does not call /execute, does not read the API key and does not import the signer,
+  * has no access to the wallet or to the seed/private key.
 
-Dokumentacja (zweryfikowana 2026-11-26):
+Documentation (verified 2026-11-26):
   * https://developers.jup.ag/docs/api-reference/swap/order
   * https://developers.jup.ag/docs/portal/rate-limits
 
-Limit keyless: 0.5 RPS / 30 requestow w 60-sekundowym oknie sliding,
-wg organizacji. Nie omijamy limitu rotacja kluczy ani IP.
+Keyless limit: 0.5 RPS / 30 requests in a 60-second sliding window,
+per organisation. We do not bypass the limit by rotating keys or IPs.
 """
 
 
-# Spis treści (sekcje):
+# Table of contents (sections):
 # 1. Konfiguracja i stale
 # 2. Model QuoteResult i rate limiter
-# 3.Parser odpowiedzi /order
+# 3. The /order response parser
 # 4. JupiterQuoteAdapter (quote, exit_quote, health)
-# 5. Persystencja quote snapshots
+# 5. Persistence of quote snapshots
 
 
 import hashlib
@@ -47,8 +47,8 @@ DEFAULT_BASE_URL = os.getenv(
 DEFAULT_RPS = float(os.getenv("COPY_JUPITER_RPS", "0.5"))
 DEFAULT_WINDOW_SEC = 60.0
 DEFAULT_MAX_PER_WINDOW = int(os.getenv("COPY_JUPITER_MAX_PER_WINDOW", "30"))
-# Maks. czas oczekiwania na slot limitera (s). Dłuższe czekanie = odrzucenie
-# wyceny (rate_limited), żeby copy_tick mieścił się w budżecie czasu.
+# Max wait time for a limiter slot (s). A longer wait = rejection
+# quotes (rate_limited), so that the copy tick fits within the time budget.
 DEFAULT_MAX_WAIT_SEC = float(os.getenv("COPY_JUPITER_MAX_WAIT_SEC", "5"))
 DEFAULT_CACHE_TTL_SEC = float(os.getenv("COPY_JUPITER_CACHE_TTL_SEC", "5"))
 DEFAULT_ENTRY_MAX_AGE_SEC = float(os.getenv("COPY_QUOTE_MAX_AGE_ENTRY_SEC", "10"))
@@ -126,7 +126,7 @@ def _to_int(value: Any) -> Optional[int]:
 
 
 def _clean(value: Any) -> Any:
-    """Usuwa potencjalnie wrażliwe pola z surowej odpowiedzi do audytu."""
+    """Removes potentially sensitive fields from the raw response for the audit."""
     if isinstance(value, dict):
         return {
             str(k): ("[REDACTED]" if any(s in str(k).lower() for s in _SENSITIVE_KEYS)
@@ -157,7 +157,7 @@ def _hash(payload: Any) -> str:
 
 
 class QuoteResult(dict):
-    """Wynik wyceny. Nigdy nie jest autoryzacją handlu ani filllem."""
+    """The quote result. It is never trade authorisation nor a fill."""
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(kwargs)
@@ -177,9 +177,9 @@ class QuoteResult(dict):
 
 
 class _RateLimiter:
-    """Centralny, deterministyczny limiter 0.5 RPS / 30 req / 60 s.
+    """A central, deterministic limiter 0.5 RPS / 30 req / 60 s.
 
-    ``sleep`` i ``now`` są wstrzykiwane, żeby testy były offline i szybkie.
+    ``sleep`` i ``now`` are injected so that tests are offline and fast.
     """
 
     def __init__(self, rps: float, window_sec: float, max_per_window: int,
@@ -198,7 +198,7 @@ class _RateLimiter:
         self._lock = threading.Lock()
 
     def acquire(self) -> tuple:
-        """Zarezerwuj slot. Zwraca (ok, wait_sec, reason_code)."""
+        """Reserve a slot. Returns (ok, wait_sec, reason_code)."""
         with self._lock:
             if self._blocked:
                 return False, 0.0, R_RATE_LIMITED_CONFIG
@@ -218,10 +218,10 @@ class _RateLimiter:
                     self._calls.append(now)
                     return True, 0.0, None
                 if wait > self.max_wait_sec:
-                    # Nie śpimy (i nie trzymamy locka) dłużej niż budżet - odrzucamy.
+                    # We do not sleep (and do not hold the lock) longer than the budget - we reject.
                     return False, wait, R_RATE_LIMITED_LOCAL
                 self._sleep(wait)
-                #_testowy sleep może nie przesuwać zegara - nie loopujemy w nieskończoność
+                #_a test sleep may not advance the clock - we do not loop forever
                 if float(self._now()) <= now:
                     return False, wait, R_RATE_LIMITED_LOCAL
 
@@ -251,11 +251,11 @@ class _Flight:
 
 
 def _default_http_get(url: str, params: dict, headers: dict, timeout: float):
-    import requests  # opcjonalny, ładowany tylko przy prawdziwym wywołaniu
+    import requests  # optional, loaded only on a real call
     return requests.get(url, params=params, headers=headers, timeout=timeout)
 
 
-# --- 3. Parser odpowiedzi /order --------------------------------------------
+# --- 3. The /order response parser --------------------------------------------
 
 
 def _parse_order(payload: Any, input_mint: str, output_mint: str,
@@ -400,7 +400,7 @@ def _parse_order(payload: Any, input_mint: str, output_mint: str,
 
 
 class JupiterQuoteAdapter:
-    """Tylko wyceny: bez taker, bez transaction, bez /execute, bez kluczy."""
+    """Quotes only: no taker, no transaction, no /execute, no keys."""
 
     def __init__(self, base_url: str = DEFAULT_BASE_URL, rps: float = DEFAULT_RPS,
                  window_sec: float = DEFAULT_WINDOW_SEC,
@@ -427,7 +427,7 @@ class JupiterQuoteAdapter:
         self._last_status: Optional[str] = None
         self._last_success_at: Optional[float] = None
 
-    # --- pomocnicze
+    # --- helpers
 
     def _base_result(self, input_mint: str, output_mint: str, amount_raw: int,
                      slippage_bps: Optional[int], now: float, status: str,
@@ -518,7 +518,7 @@ class JupiterQuoteAdapter:
               allowed_mints: Optional[set] = None,
               context: Optional[str] = None,
               persist_db=None, fresh=False) -> QuoteResult:
-        """Zwraca quote-only wycenę. Nigdy nie podpisuje ani nie wysyła tx."""
+        """Returns a quote-only quote. It never signs or sends a tx."""
         now = float(self._now())
         max_age = float(max_age_sec) if max_age_sec is not None else DEFAULT_ENTRY_MAX_AGE_SEC
         reasons: list = []
@@ -590,9 +590,9 @@ class JupiterQuoteAdapter:
             }
             if slippage_bps is not None:
                 params["slippageBps"] = str(slippage_bps)
-            # Twarda gwarancja: żadna ścieżka quote-only nie wysyła taker/payer.
+            # A hard guarantee: no quote-only path sends taker/payer.
             if "taker" in params or "payer" in params:
-                raise RuntimeError("quote-only nie może zawierać taker/payer")
+                raise RuntimeError("quote-only must not contain taker/payer")
 
             ok, _wait, reason = self.limiter.acquire()
             if not ok:
@@ -616,7 +616,7 @@ class JupiterQuoteAdapter:
                     self._inflight.pop(key, None)
                 self._sem.release()
 
-        if result is None:  # defensywnie - _do_get zawsze zwraca wynik
+        if result is None:  # defensively - _do_get always returns a result
             result = self._base_result(
                 input_mint, output_mint, amount, slippage_bps,
                 float(self._now()), STATUS_PROVIDER_ERROR, [R_TRANSPORT]
@@ -627,7 +627,7 @@ class JupiterQuoteAdapter:
             try:
                 record_quote_snapshot(result, db_path=persist_db, context=context)
             except Exception:
-                # Audyt nie może zmienić decyzji - brak zapisu to WAIT/REJECT w Stage 3.
+                # The audit must not change the decision - a missing record is WAIT/REJECT in Stage 3.
                 result = QuoteResult(**dict(result, quote_persisted=False))
             else:
                 result = QuoteResult(**dict(result, quote_persisted=True))
@@ -635,7 +635,7 @@ class JupiterQuoteAdapter:
 
     def exit_quote(self, output_mint: str, token_mint: str, token_amount_raw: int,
                    **kwargs) -> QuoteResult:
-        """Wycena wyjścia token -> asset. Dłuższy, osobny limit wieku quote."""
+        """Exit quote token -> asset. A longer, separate quote age limit."""
         kwargs.setdefault("max_age_sec", DEFAULT_EXIT_MAX_AGE_SEC)
         return self.quote(token_mint, output_mint, token_amount_raw, **kwargs)
 
@@ -759,10 +759,10 @@ def _ensure_quote_table(con) -> None:
 
 def record_quote_snapshot(result: QuoteResult, db_path=DEFAULT_DB,
                           context: Optional[str] = None) -> str:
-    """Zapisz wycenę do istniejącej bazy. Idempotentne wg quote_id."""
+    """Save the quote to the existing database. Idempotent by quote_id."""
     qid = str(result.get("quote_id") or "")
     if not qid:
-        raise ValueError("quote_id jest wymagany")
+        raise ValueError("quote_id is required")
     with connect(db_path) as con:
         _ensure_quote_table(con)
         values = (

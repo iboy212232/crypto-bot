@@ -25,7 +25,7 @@ class ExecutionQualityTests(unittest.TestCase):
             self.assertEqual([row["side"] for row in rows], ["buy", "sell"])
             self.assertEqual(rows[0]["execution_ms"], 123.4)
 
-    # Test metadanych swapa: bramka L0 otwarta tylko tutaj, bez sieci.
+    # Swap metadata test: the L0 gate is open only here, no network.
     @patch.object(live_gate, "LIVE_ENTRIES_APPROVED", True)
     def test_jupiter_execute_result_compares_actual_output_to_quote(self):
         kp = Keypair()

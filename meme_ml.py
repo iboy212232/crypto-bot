@@ -10,9 +10,9 @@ from rejection_ml import features, number
 from meme_wallets import WalletIndex, coverage
 
 TARGETS = {
-    'fast': ['+25%', '+50%', 'Spadek ≥30%'],
-    'path': ['+25% przed stopem', '+50% przed stopem', '×2 przed stopem', 'Stop jako pierwszy'],
-    'late': ['×2', '×5', '×10', 'Spadek ≥70%'],
+    'fast': ['+25%', '+50%', 'Drop ≥30%'],
+    'path': ['+25% before the stop', '+50% before the stop', '×2 before the stop', 'Stop first'],
+    'late': ['×2', '×5', '×10', 'Drop ≥70%'],
 }
 SIGNAL = .25
 

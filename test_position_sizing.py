@@ -11,16 +11,16 @@ They do NOT execute real trades or modify any production state.
 import sys
 
 # ============================================================
-# PODSTAWOWE WZORY PRODUKCYJNE (kopiujemy z dex_bot.py)
+# BASIC PRODUCTION FORMULAS (copied from dex_bot.py)
 # ============================================================
 
-BASE_SLIP = 0.01          # 1% — bazowy poślizg z dex_bot.py:107
+BASE_SLIP = 0.01          # 1% — base slippage from dex_bot.py:107
 MAX_ENTRY_SLIPPAGE_PCT = 10  # 10% — limit z dex_bot.py:108
-MAX_RISK_MULT = 2.0       # max mnożnik ryzyka z dex_bot.py:95
+MAX_RISK_MULT = 2.0       # max risk multiplier from dex_bot.py:95
 
 
 # ============================================================
-# Pomocnicze funkcje – identyczne jak w _entries()
+# Helper functions – identical to those in _entries()
 # ============================================================
 
 def _calc_usd_before_limit(trade_usd, risk_mult, alloc_mult):
@@ -29,7 +29,7 @@ def _calc_usd_before_limit(trade_usd, risk_mult, alloc_mult):
 
 
 def _calc_max_pos(trade_usd, max_risk_mult):
-    """Px: MAX_POS = TRADE_USD * MAX_RISK_MULT (gdy MAX_POSITION_USD=0)"""
+    """Px: MAX_POS = TRADE_USD * MAX_RISK_MULT (when MAX_POSITION_USD=0)"""
     return trade_usd * max_risk_mult
 
 
@@ -55,7 +55,7 @@ def _calc_max_acceptable_usd(max_slip_pct, liq):
 
 
 def _decision(slip_pct, max_slip_pct, reduced):
-    """Px: decyzja ACCEPT/REJECT z dex_bot.py:1172-1183"""
+    """Px: the ACCEPT/REJECT decision from dex_bot.py:1172-1183"""
     if slip_pct <= max_slip_pct:
         return "ACCEPT"
     elif reduced:
@@ -64,7 +64,7 @@ def _decision(slip_pct, max_slip_pct, reduced):
         return "REJECT"
 
 
-# Helper: assertions_close z tolerancją 1% dla floating-point
+# Helper: assertions_close with a 1% tolerance for floating point
 def assert_close(a, b, desc=""):
     """Assert that a and b are close within 1% tolerance."""
     diff = abs(a - b)
@@ -73,12 +73,12 @@ def assert_close(a, b, desc=""):
 
 
 # ============================================================
-# Testy T1–T8 – weryfikacja rzeczywistego zachowania kodu
+# Tests T1–T8 – verification of the actual behaviour of the code
 # ============================================================
 
 
 def test_slippage_formula_t1_reduce_scenario():
-    """T1: Dla usd=1750, liq=6123 oczekiwany jest REDUCE, potem ACCEPT."""
+    """T1: For usd=1750, liq=6123 REDUCE is expected, then ACCEPT."""
     usd_before = 1750
     liq = 6123
     max_slip_pct = 10
@@ -107,7 +107,7 @@ def test_slippage_formula_t1_reduce_scenario():
 
 
 def test_slippage_formula_t2_accept_scenario():
-    """T2: Dla usd=275, liq=6123 oczekiwany jest ACCEPT bez redukcji."""
+    """T2: For usd=275, liq=6123 ACCEPT without a reduction is expected."""
 
     usd = 275
     liq = 6123
@@ -125,7 +125,7 @@ def test_slippage_formula_t2_accept_scenario():
 
 
 def test_slippage_formula_t3_overlimit_scenario():
-    """T3: Dla usd=17500, liq=6123 – REDUCE do 275, potem ACCEPT (slippage 9.98% <= 10%)."""
+    """T3: For usd=17500, liq=6123 – REDUCE to 275, then ACCEPT (slippage 9.98% <= 10%)."""
 
     usd_before = 17500
     liq = 6123
@@ -139,7 +139,7 @@ def test_slippage_formula_t3_overlimit_scenario():
         reduced = True
         usd_after = max_acceptable
 
-    slip_pct = _calc_slip_pct(usd_after, liq)  # ≈ 9.98 (po redukcji!)
+    slip_pct = _calc_slip_pct(usd_after, liq)  # ≈ 9.98 (after the reduction!)
 
     decision = _decision(slip_pct, max_slip_pct, reduced)  # = ACCEPT (9.98% <= 10%)
 
@@ -152,7 +152,7 @@ def test_slippage_formula_t3_overlimit_scenario():
 
 
 def test_slippage_formula_t4_small_position():
-    """T4: Dla usd=100, liq=100000 oczekiwany jest ACCEPT."""
+    """T4: For usd=100, liq=100000 ACCEPT is expected."""
 
     usd = 100
     liq = 100000
@@ -170,7 +170,7 @@ def test_slippage_formula_t4_small_position():
 
 
 def test_slippage_formula_t5_very_small_liquidity():
-    """T5: Dla usd=1000, liq=1000 oczekiwany jest REDUCE, potem ACCEPT (slippage na granicy 10%)."""
+    """T5: For usd=1000, liq=1000 REDUCE is expected, then ACCEPT (slippage at the 10% limit)."""
 
     usd_before = 1000
     liq = 1000
@@ -198,14 +198,14 @@ def test_slippage_formula_t5_very_small_liquidity():
 
 
 def test_slippage_formula_t6_zero_usd():
-    """T6: Dla usd=0, liq=6123 oczekiwany jest REJECT (zero pozycji nie zapisuje do self.pos)."""
+    """T6: For usd=0, liq=6123 REJECT is expected (a zero position is not written to self.pos)."""
 
     usd = 0
     liq = 6123
     max_slip_pct = 10
 
-    # Symulacja nowej logiki: usd <= 0 jest odrzucane przed walidacją slippage
-    # Zastąpiono wcześniejszą logikę ACCEPT przez REJECT
+    # Simulation of the new logic: usd <= 0 is rejected before slippage validation
+    # Replaced the earlier ACCEPT logic with REJECT
     decision = "REJECT"  # Zero usd is rejected before slippage check
 
     # Asercje
@@ -215,13 +215,13 @@ def test_slippage_formula_t6_zero_usd():
 
 
 def test_slippage_formula_t6_negative_usd():
-    """T6b: Dla usd=-1, liq=6123 oczekiwany jest REJECT (ujemna kwota)."""
+    """T6b: For usd=-1, liq=6123 REJECT is expected (a negative amount)."""
 
     usd = -1
     liq = 6123
     max_slip_pct = 10
 
-    # Ujemna kwota również jest odrzucana przed walidacją slippage
+    # A negative amount is also rejected before slippage validation
     decision = "REJECT"  # Negative usd is rejected
 
     # Asercje
@@ -231,7 +231,7 @@ def test_slippage_formula_t6_negative_usd():
 
 
 def test_slippage_formula_t7_invalid_liquidity():
-    """T7: Obsluga granicznego przypadku dzielenia przez zero."""
+    """T7: Handling the edge case of division by zero."""
 
     usd = 100
     liq = 0
@@ -247,7 +247,7 @@ def test_slippage_formula_t7_invalid_liquidity():
 
 
 def test_slippage_formula_t8_no_double_multiplier():
-    """T8: Weryfikacja, ze mnożniki nie są stosowane ponownie po redukcji."""
+    """T8: Verification that the multipliers are not applied again after a reduction."""
 
     trade_usd = 1000
     risk_mult = 1.75
@@ -257,32 +257,32 @@ def test_slippage_formula_t8_no_double_multiplier():
     usd_before = _calc_usd_before_limit(trade_usd, risk_mult, alloc_mult)  # = 1750
     usd_initial = _calc_usd(trade_usd, risk_mult, alloc_mult, max_pos)  # = min(1750, 2000) = 1750
 
-    usd_reduced = 275  # max_acceptable_usd dla liq=6123
+    usd_reduced = 275  # max_acceptable_usd for liq=6123
 
-    # Weryfikacja: mnożniki nigdy nie są ponownie stosowane przy redukcji
+    # Verification: the multipliers are never applied again on a reduction
     expected_product = trade_usd * risk_mult * alloc_mult
     assert usd_reduced != expected_product, (
-        "FAIL: Mnożniki wydają się być stosowane ponownie"
+        "FAIL: The multipliers seem to be applied again"
     )
 
-    # Weryfikacja: usd_initial jest inne niż usd_reduced (po redukcji)
+    # Verification: usd_initial differs from usd_reduced (after the reduction)
     assert usd_initial != usd_reduced, (
         "FAIL: Initial and reduced usd should be different when reduction occurs"
     )
 
-    # Weryfikacja: usd_initial = min(1750, 2000) = 1750
+    # Verification: usd_initial = min(1750, 2000) = 1750
     assert usd_initial == 1750, "Expected usd_initial=1750"
 
     print("  [PASS] T8")
 
 
 # ============================================================
-# Uruchamianie wszystkich testów T1–T8
+# Running all tests T1–T8
 # ============================================================
 
 
 def run_all_tests():
-    """Uruchom wszystkie testy T1–T8 i zwróć wyniki."""
+    """Run all tests T1–T8 and return the results."""
     test_functions = [
         ("T1: Reduce scenario", test_slippage_formula_t1_reduce_scenario),
         ("T2: Accept scenario", test_slippage_formula_t2_accept_scenario),
@@ -298,7 +298,7 @@ def run_all_tests():
     results = []
     for name, func in test_functions:
         try:
-            func()  # uruchom test – jeśli rzuci AssertionError, oznacza to FAIL
+            func()  # run the test – if it raises AssertionError, that means FAIL
             results.append((name, True, "Passed all assertions"))
         except AssertionError as e:
             results.append((name, False, str(e)))
@@ -312,14 +312,14 @@ if __name__ == "__main__":
     print("=" * 60)
     print("CRYPOTBOT - Position Sizing Tests (Production-Logic Verification)")
     print("=" * 60)
-    print("Te testy weryfikują wzory i decyzje identyczne jak w dex_bot.py _entries()")
-    print("Nie wykonują prawdziwych transakcji ani nie modyfikują żadnego stanu.")
+    print("These tests verify formulas and decisions identical to those in dex_bot.py _entries()")
+    print("They execute no real transactions and modify no state.")
     print()
 
     results = run_all_tests()
 
     print("\n" + "=" * 60)
-    print("PODSUMOWANIE TESTÓW")
+    print("TEST SUMMARY")
     print("=" * 60)
 
     passed = 0
@@ -333,12 +333,12 @@ if __name__ == "__main__":
         print(f"  [{status}] {name}")
 
     print("\n" + "=" * 60)
-    print(f"RAZEM: {passed} passed, {failed} failed z {len(results)} testów")
+    print(f"TOTAL: {passed} passed, {failed} failed z {len(results)} tests")
     print("=" * 60)
 
     if failed == 0:
-        print("\n✓ Wszystkie 8 testów przechodzi!")
+        print("\n✓ All 8 tests pass!")
         sys.exit(0)
     else:
-        print(f"\n✗ {failed} testów nie przeszło – konieczna analiza")
+        print(f"\n✗ {failed} tests did not pass – an analysis is needed")
         sys.exit(1)

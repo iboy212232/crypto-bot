@@ -6,7 +6,7 @@ import dex_bot
 
 class EntrySlippageTests(unittest.TestCase):
     def setUp(self):
-        # Lokalny profil adaptacyjny (baza) zawęża ramiona; test ma być niezależny od niego.
+        # The local adaptive profile (database) narrows the arms; the test should be independent of it.
         p = patch("dex_bot.PAPER_ADAPTIVE_MODE", False)
         p.start()
         self.addCleanup(p.stop)
@@ -53,7 +53,7 @@ class EntrySlippageTests(unittest.TestCase):
         ):
             engine._entries("pool", pool)
 
-        # 100 USD w puli za 1000 USD dałoby 21% poślizgu; pozycja maleje do 45 USD (10%).
+        # 100 USD in a pool for 1000 USD would give 21% slippage; the position shrinks to 45 USD (10%).
         self.assertTrue(engine.pos)
         for pos in engine.pos.values():
             self.assertAlmostEqual(pos["usd"], 45.0)
@@ -185,7 +185,7 @@ class EntrySlippageTests(unittest.TestCase):
             engine._entries("pool", pool)
 
         live_buy.assert_not_called()
-        # Zablokowane wejście LIVE nie tworzy pozycji PAPER.
+        # A blocked LIVE entry does not create a PAPER position.
         self.assertEqual(engine.pos, {})
         self.assertTrue(audit.call_args_list)
         self.assertTrue(all(c.args[3].startswith("pool_exposure")

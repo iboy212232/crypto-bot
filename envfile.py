@@ -1,5 +1,5 @@
-"""Gdzie leży .env. W kontenerze /app jest tymczasowe (znika przy odtworzeniu), więc .env
-trzymamy obok DEX_STATE_FILE, czyli na wolumenie danych. Lokalnie (bez DEX_STATE_FILE) bez zmian: katalog repo."""
+"""Where .env lives. In the container /app is temporary (it disappears on recreation), so .env
+we keep it next to DEX_STATE_FILE, i.e. on the data volume. Locally (without DEX_STATE_FILE) unchanged: the repo directory."""
 import os
 import shutil
 
@@ -15,7 +15,7 @@ def env_path():
 
 
 def load():
-    """Ładuje .env; jednorazowo przenosi stary plik z katalogu repo, gdy nowego jeszcze nie ma."""
+    """Loads .env; moves the old file once from the repo directory when the new one does not exist yet."""
     path, old = env_path(), os.path.join(ROOT, ".env")
     if not os.path.exists(path) and path != old and os.path.exists(old):
         try:

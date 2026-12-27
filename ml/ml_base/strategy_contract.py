@@ -1,4 +1,4 @@
-"""Strategy Contract — common manifest + signal format (Stage: Etap 1).
+"""Strategy Contract — common manifest + signal format (Stage 1).
 
 This module defines the unified, versioned contract that every strategy
 (arm) must expose so that Strategy Intelligence can compare, rank, select
@@ -11,7 +11,7 @@ Strategy Signal    — the output of a strategy for one asset/market at one
 moment (direction, confidence, reasons, levels, recommended risk, snapshot id).
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - StrategyStatus
 # - SignalDirection
 # - ParamSpec

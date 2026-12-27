@@ -5,7 +5,7 @@ Returns a recommendation (weights + rationale) that Risk Engine may accept
 or reject.  When data is insufficient returns an empty allocation (WAIT).
 """
 
-# Spis treści:
+# Table of contents:
 # - allocate
 # - _normalize_weights
 # - _uncertainty_penalty

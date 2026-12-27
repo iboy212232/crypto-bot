@@ -21,7 +21,7 @@ assert.equal($('fw_delay_ms').value,1500);
 assert.equal($('fw_close_fee').value,0.000005);
 assert.equal($('fw_max_cost_bps').value,500);
 assert.equal($('forward_shadow').disabled,true);
-assert.match($('forward_cards').innerHTML,/Wykres/);
+assert.match($('forward_cards').innerHTML,/The chart will appear/);
 data.wallets[0].position={name:'<test>',mark:4500000,cost:5000000,failed:1};
 data.wallets[0].curve.push(99500000);
 data.history.push({name:'<test>',cost:5000000,proceeds:4000000,balance:99000000});

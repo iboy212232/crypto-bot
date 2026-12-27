@@ -8,14 +8,14 @@ from statistics import mean
 from lab_tournament import margin
 from rejection_ml import number
 
-REASONS = {'target': 'Cel zysku', 'stop': 'Stop', 'trailing': 'Stop kroczący', 'czas': 'Limit czasu',
-           'liq-collapse': 'Załamanie płynności', 'brak-danych': 'Brak ceny'}
+REASONS = {'target': 'Profit target', 'stop': 'Stop', 'trailing': 'Trailing stop', 'time': 'Time limit',
+           'liq-collapse': 'Liquidity collapse', 'no-data': 'No price'}
 SECTIONS = (
-    ('Czas trzymania', 'hold', (.25, 1, 3, 10), ('Do 15 s', '15–60 s', '1–3 min', '3–10 min', 'Od 10 min')),
-    ('Pierwsza cena po wejściu', 'first', (-5, 5), ('Niższa o ponad 5%', 'W granicach 5%', 'Wyższa o 5% lub więcej')),
-    ('Płynność przy wejściu', 'liq', (5000, 10000, 20000),
+    ('Holding time', 'hold', (.25, 1, 3, 10), ('Do 15 s', '15–60 s', '1–3 min', '3–10 min', 'Od 10 min')),
+    ('First price after entry', 'first', (-5, 5), ('Lower by more than 5%', 'Within 5%', 'Higher by 5% or more')),
+    ('Liquidity at entry', 'liq', (5000, 10000, 20000),
      ('< 5 tys. USD', '5–10 tys. USD', '10–20 tys. USD', '≥ 20 tys. USD')),
-    ('Pozycja względem płynności', 'share', (1, 2), ('< 1%', '1–2%', '≥ 2%')),
+    ('Position relative to liquidity', 'share', (1, 2), ('< 1%', '1–2%', '≥ 2%')),
 )
 
 
@@ -76,19 +76,19 @@ def summary(label, rows):
 
 
 def breakdown(rows):
-    groups = [('Powód wyjścia', [summary(name, [r for r in rows if r['reason'] == key])
+    groups = [('Exit reason', [summary(name, [r for r in rows if r['reason'] == key])
                                  for key, name in REASONS.items()] +
-               [summary('Inny', [r for r in rows if r['reason'] not in REASONS])])]
+               [summary('Other', [r for r in rows if r['reason'] not in REASONS])])]
     for title, field, cuts, labels in SECTIONS:
         by = defaultdict(list)
         for r in rows:
             by[-1 if r[field] is None else sum(r[field] >= c for c in cuts)].append(r)
         groups.append((title, [summary(name, by[i]) for i, name in enumerate(labels)] +
-                       [summary('Brak danych', by[-1])]))
+                       [summary('No data', by[-1])]))
     wins = [r['pct'] for r in rows if r['pct'] > 0]
     losses = [r['pct'] for r in rows if r['pct'] <= 0]
     gain, loss = mean(wins) if wins else None, mean(losses) if losses else None
-    return dict(total=summary('Razem', rows), gain=gain, loss=loss,
+    return dict(total=summary('Total', rows), gain=gain, loss=loss,
                 # Share of wins at which average gains cover average losses.
                 need=-loss/(gain-loss) if wins and losses else None,
                 sections=[dict(title=t, rows=[x for x in xs if x]) for t, xs in groups])

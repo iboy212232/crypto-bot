@@ -27,11 +27,11 @@ def validated(data, changes):
     updates = {}
     if "adaptive" in changes:
         if type(data["adaptive"]) is not bool:
-            raise ValueError("Nieprawidłowy tryb adaptacyjny")
+            raise ValueError("Invalid adaptive mode")
         updates["PAPER_ADAPTIVE_MODE"] = str(data["adaptive"]).lower()
     if any("block_" + key in changes for key in RUG_FLAGS):
         if not all(type(data.get("block_" + key)) is bool for key in RUG_FLAGS):
-            raise ValueError("Nieprawidłowy filtr RugCheck")
+            raise ValueError("Invalid RugCheck filter")
         updates["RUGCHECK_IGNORE"] = ",".join(key for key in RUG_FLAGS if not data["block_" + key])
     for key, (env, default, maximum) in LIMITS.items():
         if key not in changes:
@@ -43,10 +43,10 @@ def validated(data, changes):
         updates[env] = str(int(text))
     if {"hour_from","hour_until"}.intersection(changes):
         if int(data["hour_from"]) == int(data["hour_until"]):
-            raise ValueError("Godziny rozpoczęcia i zakończenia muszą się różnić")
+            raise ValueError("The start and end hours must differ")
     if any("use_" + arm in changes for arm in ARMS):
         if not all(type(data["use_" + arm]) is bool for arm in ARMS):
-            raise ValueError("Nieprawidłowy stan strategii")
+            raise ValueError("Invalid strategy state")
         updates["PAPER_DISABLED_ARMS"] = ",".join(arm for arm in ARMS if not data["use_" + arm])
     return updates
 

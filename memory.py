@@ -6,14 +6,14 @@ SHARED_DATABASE_URL) is set, so several bot instances can share memory.
 """
 
 
-# Spis treści (sekcje):
-# 1. Konfiguracja i progi (env, TTL, progi uczenia)
-# 2. Baza danych (connect, db_available, last_db_error)
-# 3. Klasyfikacja (bucket, _band_*, _tokens, _similar)
-# 4. Rejestracja zdarzeń (record, _log_event, _queue_outbox)
-# 5. Lekcje i statystyki (_fetch_lessons, _row_to_lesson, summary)
+# Table of contents (sections):
+# 1. Configuration and thresholds (env, TTL, learning thresholds)
+# 2. Database (connect, db_available, last_db_error)
+# 3. Classification (bucket, _band_*, _tokens, _similar)
+# 4. Event recording (record, _log_event, _queue_outbox)
+# 5. Lessons and statistics (_fetch_lessons, _row_to_lesson, summary)
 # 6. Cooldown / check / pattern (cooldown, check, pattern)
-# 7. Utrzymanie (trim, snapshot, sync_outbox)
+# 7. Maintenance (trim, snapshot, sync_outbox)
 import json
 import os
 import socket
@@ -47,7 +47,7 @@ RECOVER_WIN = float(os.getenv("MEMORY_RECOVER_WIN", "0.50"))
 EMA_ALPHA = float(os.getenv("MEMORY_EMA_ALPHA", "0.35"))
 SHOCK_PCT = float(os.getenv("MEMORY_SHOCK_PCT", "-50"))
 SHOCK_TTL = float(os.getenv("MEMORY_SHOCK_TTL_D", "0.25")) * 86400
-SHOCK_REASONS = {"rug", "liq-collapse", "brak-tokenów"}
+SHOCK_REASONS = {"rug", "liq-collapse", "no-tokens"}
 SIM = float(os.getenv("MEMORY_SIM", "0.70"))
 MAX_LESSONS = int(os.getenv("MEMORY_MAX_LESSONS", "500"))
 
@@ -88,7 +88,7 @@ def _connect():
             _LAST_DB_ERROR = str(e)
             raise
     import sqlite3
-    path = Path(STATE_FILE).with_name("dex_memory.sqlite3")      # na wolumenie danych
+    path = Path(STATE_FILE).with_name("dex_memory.sqlite3")      # on the data volume
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path))
     con.row_factory = sqlite3.Row
@@ -198,7 +198,7 @@ def _load():
     try:
         con = _connect()
     except Exception as e:
-        log.warning(f"pamięć: baza niedostępna: {e}")
+        log.warning(f"memory: database unavailable: {e}")
         return {"lessons": {}}
     try:
         lessons = _fetch_lessons(con)
@@ -292,7 +292,7 @@ def _apply(con, arm, key, pnl_pct, reason, now):
         if n >= MIN_SAMPLES and mean < 0 and (win < WARN_WIN or mean < WARN_MEAN):
             ttl = max(ttl, now + WARN_TTL)
         kind, shock_flag = "warn", True
-        log.warning(f"pamięć: szok {key} ({pnl_pct:+.0f}%, {reason}) - blokuję na {SHOCK_TTL/3600:.0f} h")
+        log.warning(f"memory: shock {key} ({pnl_pct:+.0f}%, {reason}) - blocking for {SHOCK_TTL/3600:.0f} h")
     elif n >= FAST_SAMPLES and ew is not None and ew < WARN_WIN and ep < 0:
         kind, ttl, shock_flag = "warn", now + WARN_TTL, False
     elif n >= MIN_SAMPLES and mean < 0 and (win < WARN_WIN or mean < WARN_MEAN):
@@ -306,7 +306,7 @@ def _apply(con, arm, key, pnl_pct, reason, now):
         kind, ttl, shock_flag = None, 0, False
     elif kind == "warn" and n >= FAST_SAMPLES and ew is not None and ew >= RECOVER_WIN and ep > 0:
         kind, ttl, shock_flag = None, 0, False
-        log.info(f"pamięć: {key} odzyskał skuteczność {ew:.0%} - zdejmuję WARN")
+        log.info(f"memory: {key} regained its hit rate {ew:.0%} - lifting WARN")
     else:
         shock_flag = item.get("shock", False)
 
@@ -335,7 +335,7 @@ def record(arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min, name=None, mint=
         _store_event(event_id, now, **args)
     except Exception as exc:
         _queue_outbox({"action": "record", "event_id": event_id, "ts": now, "args": args})
-        log.warning(f"pamięć: odłożony zapis wyniku {name}: {exc}")
+        log.warning(f"memory: deferred result write {name}: {exc}")
 
 
 def _store_event(event_id, now, arm, liq, age_min, pc_m5, pnl_pct, reason, hold_min,
@@ -369,7 +369,7 @@ def cooldown(arm, liq, age_min, pc_m5, minutes=30):
         _store_cooldown(now, **args)
     except Exception as exc:
         _queue_outbox({"action": "cooldown", "ts": now, "args": args})
-        log.warning(f"pamięć: odłożony cooldown: {exc}")
+        log.warning(f"memory: deferred cooldown: {exc}")
 
 
 def _store_cooldown(now, arm, liq, age_min, pc_m5, minutes=30):
@@ -401,7 +401,7 @@ def _store_cooldown(now, arm, liq, age_min, pc_m5, minutes=30):
                 ("warn", ttl, now, key),
             )
         con.commit()
-        log.info(f"pamięć: cooldown {key} na {minutes} min")
+        log.info(f"memory: cooldown {key} for {minutes} min")
     except Exception:
         con.rollback()
         raise
@@ -418,7 +418,7 @@ def check(arm, liq, age_min, pc_m5):
     try:
         con = _connect()
     except Exception as e:
-        log.warning(f"pamięć: baza niedostępna, pomijam blokadę: {e}")
+        log.warning(f"memory: database unavailable, skipping the block: {e}")
         return True, ""
     now = _now()
     key = bucket(arm, liq, age_min, pc_m5)
@@ -437,8 +437,8 @@ def check(arm, liq, age_min, pc_m5):
         n = item["n"]
         win = item["wins"] / max(n, 1)
         mean = item["pnl_sum"] / max(n, 1)
-        tag = "szok" if item.get("shock") else "stat"
-        return False, f"pamięć[{tag}]: {k} wygrywa {win:.0%} z {n} (śr {mean:+.1f}%)"
+        tag = "shock" if item.get("shock") else "stat"
+        return False, f"memory[{tag}]: {k} wins {win:.0%} z {n} (avg {mean:+.1f}%)"
     return True, ""
 
 
@@ -448,7 +448,7 @@ def pattern(arm, liq, age_min, pc_m5):
     try:
         con = _connect()
     except Exception as e:
-        log.warning(f"pamięć: baza niedostępna, brak PATTERN: {e}")
+        log.warning(f"memory: database unavailable, no PATTERN: {e}")
         return False
     now = _now()
     key = bucket(arm, liq, age_min, pc_m5)
@@ -500,13 +500,13 @@ def trim():
     try:
         con = _connect()
     except Exception as e:
-        log.warning(f"pamięć: trim pominięty (baza niedostępna): {e}")
+        log.warning(f"memory: trim skipped (database unavailable): {e}")
         return
     try:
         _trim_in_transaction(con)
         con.commit()
     except Exception as e:
-        log.warning(f"pamięć: trim failed: {e}")
+        log.warning(f"memory: trim failed: {e}")
         try:
             con.rollback()
         except Exception:
@@ -526,8 +526,8 @@ _EVENT_COLS = ("event_id", "ts", "arm", "bucket_key", "pnl_pct", "reason", "hold
 
 
 def enabled():
-    """Czy pamięć blokuje wejścia. Wyłączona nadal zapisuje wyniki (uczy się), tylko nie blokuje.
-    MEMORY_ENABLED=false w env albo przełącznik w panelu (adaptive_state, odświeżany co 5 s)."""
+    """Whether memory blocks entries. When disabled it still records results (it learns), it just does not block.
+    MEMORY_ENABLED=false in env or a toggle in the dashboard (adaptive_state, refreshed every 5 s)."""
     global _EN_CACHE
     if os.getenv("MEMORY_ENABLED", "true").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -542,7 +542,7 @@ def enabled():
             con.close()
         val = not (row and str(row[0]) == "1")
     except Exception:
-        val = True      # shortcut: brak bazy = pamięć jak dotąd (check() i tak jej wtedy nie zablokuje)
+        val = True      # shortcut: no database = memory as before (check() will not block it then anyway)
     _EN_CACHE = (_now(), val)
     return val
 
@@ -563,11 +563,11 @@ def set_enabled(on):
 
 
 def _wait_for_writer(con):
-    # Bot pisze do tej samej bazy; domyślne 5 s czekania na blokadę bywa za mało dla DELETE/importu.
+    # The bot writes to the same database; the default 5 s wait for the lock is sometimes too little for DELETE/import.
     try:
         con.execute("PRAGMA busy_timeout=60000")
     except Exception:
-        pass    # Postgres: bez tego pragma
+        pass    # Postgres: without this pragma
 
 
 def export_data():
@@ -584,22 +584,22 @@ def export_data():
 
 
 def import_data(data, replace=False):
-    """Wczytaj eksport. replace=True czyści pamięć przed importem; inaczej scala (lekcje nadpisują ten sam klucz)."""
+    """Load the export. replace=True clears the memory before import; otherwise merges (lessons overwrite the same key)."""
     if not isinstance(data, dict) or data.get("format") != "cryptobot-memory":
-        raise ValueError("to nie jest eksport pamięci CryptoBot")
+        raise ValueError("this is not a CryptoBot memory export")
     lessons, events = data.get("lessons"), data.get("events")
     if not isinstance(lessons, list) or not isinstance(events, list):
-        raise ValueError("brak list lessons/events")
+        raise ValueError("no lessons/events lists")
     lrows = []
     for l in lessons:
         if not isinstance(l, dict) or not l.get("lesson_key") or not l.get("arm"):
-            raise ValueError("lekcja bez lesson_key/arm")
+            raise ValueError("lesson without lesson_key/arm")
         lrows.append([l.get(c) for c in _LESSON_COLS])
     erows = []
     for e in events:
         if (not isinstance(e, dict) or not e.get("event_id") or not e.get("arm")
                 or not e.get("bucket_key") or e.get("pnl_pct") is None or e.get("ts") is None):
-            raise ValueError("zdarzenie bez wymaganych pól")
+            raise ValueError("an event without the required fields")
         erows.append([e.get(c) for c in _EVENT_COLS])
     con = _connect()
     _wait_for_writer(con)
@@ -628,7 +628,7 @@ def import_data(data, replace=False):
 
 
 def clear():
-    """Usuń lekcje i zdarzenia pamięci (bez zdarzeń rebuild() odtworzyłby lekcje)."""
+    """Delete the memory lessons and events (without events rebuild() would recreate the lessons)."""
     con = _connect()
     _wait_for_writer(con)
     try:
@@ -666,8 +666,8 @@ def summary(limit=8):
         win = v["wins"] / max(n, 1)
         ew = v.get("ema_win")
         ews = f"{ew:.0%}" if ew is not None else "-"
-        tag = "szok" if v.get("shock") else "stat"
-        out.append(f"{v['kind'].upper()}[{tag}] {k} n={n} win={win:.0%} ema={ews} śr={v['pnl_sum'] / max(n, 1):+.1f}%")
+        tag = "shock" if v.get("shock") else "stat"
+        out.append(f"{v['kind'].upper()}[{tag}] {k} n={n} win={win:.0%} ema={ews} avg={v['pnl_sum'] / max(n, 1):+.1f}%")
     out.sort(key=lambda x: (not x.startswith("WARN"), x))
     return out[:limit]
 
@@ -724,7 +724,7 @@ def sync_outbox():
             done += 1
         except Exception as exc:
             con.rollback()
-            log.warning(f"pamięć: ponowienie zapisu nieudane: {exc}")
+            log.warning(f"memory: retrying the write failed: {exc}")
             break
     con.close()
     return done

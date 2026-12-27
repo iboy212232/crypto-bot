@@ -1,13 +1,13 @@
-"""Które portfele powodują przyrost ``wallet_snapshots``. Tylko odczyt.
+"""Which wallets cause the growth ``wallet_snapshots``. Read-only.
 
-Samodzielny (sama biblioteka standardowa), więc można go podać na stdin
-działającego kontenera bez kopiowania plików:
+Standalone (standard library only), so it can be piped to stdin
+of a running container without copying files:
 
     python wallet_growth_report.py --db ml_events.sqlite3 [--hours 1] [--json]
 
-Czyta listy tokenów tylko z zadanego okna (na serwerze ok. 250 MB na godzinę).
-"Duplikat" to migawka o tej samej zawartości (mint, amount, decimals) co
-poprzednia tego samego portfela - dokładnie to, czego deduplikacja nie zapisze.
+Reads token lists only from the given window (on the server about 250 MB per hour).
+"Duplikat" is a snapshot with the same contents (mint, amount, decimals) as
+the previous one of the same wallet - exactly what deduplication will not save.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def build_report(con, hours=1.0, now=None):
         key = _content_key(raw)
         w["rows"] += 1
         w["bytes"] += size
-        if key != w["last_key"]:        # pierwsza w oknie liczy się jako zmiana
+        if key != w["last_key"]:        # the first in the window counts as a change
             w["kept_rows"] += 1
             w["kept_bytes"] += size
         w["last_key"], w["holdings"], w["last_ts"] = key, holding_count, ts
@@ -100,12 +100,12 @@ def build_report(con, hours=1.0, now=None):
 
 
 def render(report):
-    lines = [f"okno {report['window_hours']} h, migawek {report['snapshots']}, "
-             f"~{report['gb_per_day']} GB/dobę",
-             "adres | etykieta | wł. | pozycji | mig./h | GB/d | % danych | duplikaty % | "
-             "GB/d po dedupe | sygnały 24h | decyzje 24h | otwarte poz. papier"]
+    lines = [f"window {report['window_hours']} h, snapshots {report['snapshots']}, "
+             f"~{report['gb_per_day']} GB/day",
+             "address | label | on | positions | mig./h | GB/d | % of data | duplicates % | "
+             "GB/d after dedupe | 24h signals | 24h decisions | open paper pos."]
     for w in report["wallets"]:
-        enabled = "-" if w["enabled"] is None else ("tak" if w["enabled"] else "nie")
+        enabled = "-" if w["enabled"] is None else ("yes" if w["enabled"] else "no")
         lines.append(" | ".join(str(x) for x in (
             w["address"], w["label"] or "-", enabled, w["holdings"], w["snapshots_per_hour"],
             w["gb_per_day"], w["share_of_bytes_pct"], w["duplicate_pct"],
@@ -115,16 +115,16 @@ def render(report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Raport przyrostu wallet_snapshots (read-only).")
+    parser = argparse.ArgumentParser(description="wallet_snapshots growth report (read-only).")
     parser.add_argument("--db", required=True)
     parser.add_argument("--hours", type=float, default=1.0)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if not 0 < args.hours <= 48:
-        parser.error("--hours musi być z zakresu (0, 48]")
+        parser.error("--hours must be in the range (0, 48]")
     path = Path(args.db)
     if not path.is_file():
-        parser.error(f"brak pliku: {path}")
+        parser.error(f"no file: {path}")
     con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
     try:
         con.execute("PRAGMA query_only=ON")

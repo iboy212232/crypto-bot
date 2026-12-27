@@ -1,7 +1,7 @@
-"""Eksport i import danych bota w jednym pliku zip. Bez .env, kluczy, adresu RPC i ustawień.
+"""Export and import of bot data in a single zip file. Without .env, keys, the RPC address and settings.
 
-Importowany plik jest niezaufany: tylko znane nazwy, limit rozmiaru, sumy z manifestu,
-żadnego pickle. Import wyłącznie dodaje.
+The imported file is untrusted: known names only, a size limit, sums from the manifest,
+no pickle. The import only adds.
 """
 import csv
 import hashlib
@@ -32,7 +32,7 @@ MAX_CELLS = 5000
 _CELL = re.compile(r"[\w.+-]{1,40}(\|(liq|age|m5):[\w.+<>=-]{1,20}){3}", re.ASCII)
 
 
-# --- tabele -------------------------------------------------------------------
+# --- tables -------------------------------------------------------------------
 
 def _columns(con, table):
     return [row[1] for row in con.execute(f"PRAGMA table_info({table})")]
@@ -71,7 +71,7 @@ def _rows(table):
 
 
 def _new_rows(table, rows):
-    """Wiersze, których klucza jeszcze nie ma."""
+    """Rows whose key does not exist yet."""
     con = TABLES[table]()
     try:
         have = {r[0] for r in con.execute(f"SELECT {KEY[table]} FROM {table}")}
@@ -81,20 +81,20 @@ def _new_rows(table, rows):
     for row in rows:
         key = row.get(KEY[table])
         if not isinstance(key, str) or not key:
-            raise ValueError(f"brak identyfikatora w {table}")
+            raise ValueError(f"no identifier in {table}")
         if key not in have:
             out.setdefault(key, row)
     return list(out.values())
 
 
 def _insert(con, table, rows):
-    """Tabele i kolumny pochodzą z lokalnego schematu. Pomijamy tylko duplikaty."""
+    """Tables and columns come from the local schema. We skip only duplicates."""
     columns = _columns(con, table)
     done = []
     for row in rows:
         key = row.get(KEY[table])
         if not isinstance(key, str) or not key:
-            raise ValueError(f"brak identyfikatora w {table}")
+            raise ValueError(f"no identifier in {table}")
         if con.execute(f"SELECT 1 FROM {table} WHERE {KEY[table]}=?", (key,)).fetchone():
             continue
         cols = [c for c in columns if c in row]
@@ -104,7 +104,7 @@ def _insert(con, table, rows):
     return done
 
 
-# --- eksport --------------------------------------------------------------------
+# --- export --------------------------------------------------------------------
 
 def _history():
     path = default_ledger_path()
@@ -127,7 +127,7 @@ def _jsonl(rows):
 
 
 def _build(category):
-    """[(nazwa pliku, treść, liczba wierszy)]"""
+    """[(file name, content, row count)]"""
     if category == "trades":
         rows = _history()
         return [("trades.csv", _csv(paper_trades.PAPER_TRADE_FIELDS, rows), len(rows))]
@@ -159,7 +159,7 @@ def _build(category):
 
 
 def export(dest, categories, source="android"):
-    """Zapisuje zip i zwraca manifest."""
+    """Writes a zip and returns the manifest."""
     files = [f for c in categories if c in CATEGORIES for f in _build(c)]
     manifest = {"format": FORMAT, "version": VERSION, "date": time.time(), "source": source,
                 "files": {name: {"rows": n, "sha256": hashlib.sha256(text.encode()).hexdigest()}
@@ -174,22 +174,22 @@ def export(dest, categories, source="android"):
 # --- import -------------------------------------------------------------------
 
 def _model(text):
-    """Mnożniki z pliku albo ValueError; cokolwiek poza formatem odrzuca całość."""
+    """Multipliers from a file or ValueError; anything outside the format rejects the whole."""
     data = json.loads(text)
     mults = data.get("mults") if isinstance(data, dict) else None
     if (not isinstance(mults, dict) or data.get("kind") != "learner-mults" or data.get("version") != 1
             or data.get("cells") != list(learner.CAT_FEATURES) or len(mults) > MAX_CELLS):
-        raise ValueError("zły format modelu")
+        raise ValueError("bad model format")
     for cell, mult in mults.items():
         if (not _CELL.fullmatch(cell) or isinstance(mult, bool) or not isinstance(mult, (int, float))
                 or not learner.MULT_MIN <= mult <= learner.MULT_MAX):
-            raise ValueError("model ma mnożnik spoza 0,25-1,25 albo złą komórkę")
+            raise ValueError("the model has a multiplier outside 0.25-1.25 or a bad cell")
     gate = data.get("gate") if isinstance(data.get("gate"), dict) else {}
     clean = {k: gate[k] for k in ("delta_usd", "delta_p05", "positive_folds", "passed")
              if isinstance(gate.get(k), (int, float))}
     n_train = data.get("n_train")
     if isinstance(n_train, int) and not 0 <= n_train < 2**63:
-        raise ValueError("nieprawidłowa liczba przykładów")
+        raise ValueError("invalid number of examples")
     return {"mults": mults, "gate": dict(clean, imported=True),
             "n_train": n_train if isinstance(n_train, int) else 0}
 
@@ -198,42 +198,42 @@ def _dicts(rows):
     rows = list(rows)
     for row in rows:
         if not isinstance(row, dict) or any(isinstance(v, (dict, list)) for v in row.values()):
-            raise ValueError("zły wiersz danych")
+            raise ValueError("bad data row")
         for value in row.values():
             if isinstance(value, int) and not -(2**63) <= value < 2**63:
-                raise ValueError("liczba poza zakresem SQLite")
+                raise ValueError("number outside the SQLite range")
             if isinstance(value, float) and not math.isfinite(value):
-                raise ValueError("nieprawidłowa liczba")
+                raise ValueError("invalid number")
     return rows
 
 
 def _read(path):
-    """Sprawdza plik i zwraca (manifest, {nazwa: tekst})."""
+    """Checks the file and returns (manifest, {name: text})."""
     try:
         with zipfile.ZipFile(path) as z:
             infos = {i.filename: i for i in z.infolist()}
             if len(infos) != len(z.infolist()) or set(infos) - ALLOWED - {"manifest.json"}:
-                raise ValueError("w pliku są nieznane pozycje")
+                raise ValueError("the file contains unknown positions")
             if sum(i.file_size for i in infos.values()) > MAX_BYTES:
-                raise ValueError("plik po rozpakowaniu jest za duży")
+                raise ValueError("the file is too large after unpacking")
             manifest = json.loads(z.read("manifest.json"))
             if manifest.get("format") != FORMAT or manifest.get("version") != VERSION:
-                raise ValueError("to nie jest eksport CryptoBota w wersji 1")
+                raise ValueError("this is not a CryptoBot export in version 1")
             files = {}
             for name in set(infos) - {"manifest.json"}:
                 raw = z.read(name)
                 if hashlib.sha256(raw).hexdigest() != manifest["files"][name]["sha256"]:
-                    raise ValueError(f"suma się nie zgadza: {name}")
+                    raise ValueError(f"the sum does not match: {name}")
                 files[name] = raw.decode("utf-8")
             if set(files) != set(manifest["files"]):
-                raise ValueError("brakuje plików z manifestu")
+                raise ValueError("files from the manifest are missing")
     except (zipfile.BadZipFile, KeyError, TypeError, AttributeError, UnicodeError) as e:
-        raise ValueError(f"uszkodzony plik ({type(e).__name__})") from e
+        raise ValueError(f"corrupted file ({type(e).__name__})") from e
     return manifest, files
 
 
 def _parse(files):
-    """{kategoria: dane}; wszystko sprawdzone przed pierwszym zapisem."""
+    """{category: data}; everything checked before the first write."""
     out = {}
     try:
         if "trades.csv" in files:
@@ -241,14 +241,14 @@ def _parse(files):
             for row in out["trades"]:
                 if (None in row or not all(row.get(k) for k in ("trade_id", "arm", "mint", "reason"))
                         or not 0 < float(row["ts"]) < 253402300800):
-                    raise ValueError("nieprawidłowa transakcja")
+                    raise ValueError("invalid trade")
         if "memory.jsonl" in files:
             out["memory"] = _dicts(json.loads(l) for l in files["memory.jsonl"].splitlines() if l)
-            for row in out["memory"]:     # te wiersze wpływają na wejścia bota
+            for row in out["memory"]:     # these rows affect the bot entries
                 key, ts, pnl = str(row.get("bucket_key")), float(row["ts"]), float(row["pnl_pct"])
                 if (not _CELL.fullmatch(key) or row.get("arm") != key.split("|")[0]
                         or not (0 < ts < 253402300800 and math.isfinite(pnl))):
-                    raise ValueError("zły wiersz pamięci")
+                    raise ValueError("bad memory row")
         if "intel.jsonl" in files:
             out["intel"] = _dicts(json.loads(l) for l in files["intel.jsonl"].splitlines() if l)
         if "strategy.json" in files:
@@ -257,7 +257,7 @@ def _parse(files):
         if "ml/learner.json" in files:
             out["model"] = _model(files["ml/learner.json"])
     except (KeyError, TypeError, AttributeError, csv.Error, OverflowError) as e:
-        raise ValueError(f"uszkodzone dane ({type(e).__name__})") from e
+        raise ValueError(f"corrupted data ({type(e).__name__})") from e
     return out
 
 
@@ -275,7 +275,7 @@ def _same_model(model):
 
 
 def preview(path):
-    """Co jest w pliku i ile z tego jest nowe. Niczego nie zapisuje."""
+    """What is in the file and how much of it is new. Writes nothing."""
     manifest, files = _read(path)
     data = _parse(files)
     out = {}
@@ -298,7 +298,7 @@ def preview(path):
 
 
 def _prepare_tables(data):
-    # Tworzenie schematów może wykonać COMMIT, więc musi poprzedzać import.
+    # Creating schemas may perform a COMMIT, so it must precede the import.
     for category, connect in (("memory", _memory_db), ("intel", _intel_db), ("strategy", _strategy_db)):
         if category in data:
             connect().close()
@@ -332,7 +332,7 @@ def _add_ml(con, data, added):
 
 
 def apply(path, categories):
-    """Wspólna transakcja SQLite dla wszystkich wybranych kategorii."""
+    """A shared SQLite transaction for all selected categories."""
     _, files = _read(path)
     data = {k: v for k, v in _parse(files).items() if k in categories}
     trades = data.pop("trades", None)
@@ -359,9 +359,9 @@ def apply(path, categories):
                 con.execute("BEGIN IMMEDIATE")
                 events = _add_ml(con, data, added)
     except (sqlite3.Error, LedgerError, OverflowError) as exc:
-        raise ValueError("Import nieudany. Sprawdź dane i zatrzymaj bota przed importem.") from exc
+        raise ValueError("Import failed. Check the data and stop the bot before importing.") from exc
 
-    # Log treningowy uzupełniamy dopiero po zatwierdzeniu wszystkich tabel.
+    # The training log is completed only after all tables are committed.
     for r in events:
         memory._log_event({"ts": int(float(r["ts"])), "arm": r["arm"], "key": r["bucket_key"],
                            "pnl_pct": r["pnl_pct"], "reason": r.get("reason"), "mint": r.get("mint"),

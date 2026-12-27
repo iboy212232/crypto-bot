@@ -138,14 +138,14 @@ class MultiTests(unittest.TestCase):
 class WatchdogWordingTests(unittest.TestCase):
     def test_copy_stall_is_not_reported_as_main_loop_stall(self):
         t = [0.0]
-        hb = dex_bot.Heartbeat(clock=lambda: t[0], idle="czeka", what="wątku copy")
+        hb = dex_bot.Heartbeat(clock=lambda: t[0], idle="waiting", what="of the copy thread")
         with patch.object(dex_bot, "_notify") as sent, self.assertLogs("dexbot", "WARNING") as logs:
             with hb.timed("copy"):
                 t[0] += 181
                 hb.check()
-        self.assertIn("Brak postępu wątku copy", logs.output[0])
-        self.assertNotIn("pętli", logs.output[0])
-        self.assertIn("wątku copy", sent.call_args[0][2])
+        self.assertIn("No progress of the copy thread", logs.output[0])
+        self.assertNotIn("main loop", logs.output[0])
+        self.assertIn("of the copy thread", sent.call_args[0][2])
 
 
 if __name__ == "__main__":

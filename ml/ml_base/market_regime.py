@@ -8,7 +8,7 @@ freshness-tagged market-regime snapshot from data available at decision time
 Regimes: BULLISH, BEARISH, SIDEWAYS, HIGH_VOLATILITY, LOW_LIQUIDITY, UNKNOWN.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _FlexVersion
 # - _to_float
 # - _get

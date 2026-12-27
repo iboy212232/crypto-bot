@@ -1,6 +1,6 @@
 """Train and evaluate an offline research candidate; never deploy it."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - load_frame
 # - chronological_split
 # - train
@@ -89,7 +89,7 @@ def grouped_time_folds(frame, folds=5):
 
 
 def _fit_candidate(train_frame, feature_columns):
-    """Model dopasowany do metryki (MAE), bez cech pustych w danych treningowych."""
+    """A model fitted to the metric (MAE), without features empty in the training data."""
     from sklearn.compose import ColumnTransformer
     from sklearn.ensemble import HistGradientBoostingRegressor
     from sklearn.impute import SimpleImputer
@@ -102,7 +102,7 @@ def _fit_candidate(train_frame, feature_columns):
         ("categorical", Pipeline([
             ("imputer", SimpleImputer(strategy="most_frequent")),
             ("onehot", OneHotEncoder(handle_unknown="ignore"))]), CATEGORICAL_COLUMNS),
-    ], sparse_threshold=0.0)  # HistGradientBoosting wymaga gęstej macierzy również przy wielu strategiach.
+    ], sparse_threshold=0.0)  # HistGradientBoosting requires a dense matrix also with many strategies.
     model = Pipeline([("features", prep), ("model", HistGradientBoostingRegressor(
         loss="absolute_error", max_iter=200, learning_rate=0.05, min_samples_leaf=20,
         random_state=42))])
@@ -112,7 +112,7 @@ def _fit_candidate(train_frame, feature_columns):
 
 
 def _usable_features(frame):
-    """Cechy, które mają choć jedną wartość w danych; pusta kolumna nie jest sygnałem."""
+    """Features that have at least one value in the data; an empty column is not a signal."""
     return [c for c in FEATURE_COLUMNS if frame[c].notna().any()]
 
 
@@ -174,7 +174,7 @@ def train(db_path=DEFAULT_DB, output_dir=None, *, since_ts=None):
         test_frame["target"].astype(float),
         np.repeat(train_frame["target"].median(), len(test_frame))))
 
-    # Druga, stabilniejsza miara: walidacja po mincie w czasie (nie tylko jeden holdout).
+    # A second, more stable measure: validation by mint over time (not just one holdout).
     gains = []
     for fold_train, fold_test in grouped_time_folds(frame):
         if len(fold_test) == 0 or len(fold_train) < MIN_ROWS:

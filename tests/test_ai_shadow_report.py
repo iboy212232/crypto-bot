@@ -22,7 +22,7 @@ class ReportTest(unittest.TestCase):
 
     def test_small_sample_is_not_a_verdict(self):
         s = r.build([v("A", "allow")], [t("A", 5)])
-        self.assertIn("ZA MAŁO", r.verdict_text(s))
+        self.assertIn("TOO LITTLE DATA", r.verdict_text(s))
 
     def test_empty(self):
         s = r.build([], [])

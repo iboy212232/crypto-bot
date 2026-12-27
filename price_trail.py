@@ -1,7 +1,7 @@
-"""Ślad cen zamkniętej pozycji papierowej: wykres transakcji bez GeckoTerminal.
+"""The price trail of a closed paper position: the trade chart without GeckoTerminal.
 
-Bot dopisuje jedną linię JSON na zamkniętą pozycję (klucz: position_id); panel
-czyta ją, gdy GeckoTerminal zwraca 429 albo nie ma świec.
+The bot appends one JSON line per closed position (key: position_id); panel
+reads it when GeckoTerminal returns 429 or has no candles.
 """
 import json
 import os
@@ -23,8 +23,8 @@ def save_trail(path, position_id, trail):
 
 
 def load_trail(path, position_id):
-    # shortcut: plik czytany w całości przy każdym otwarciu wykresu i nigdy nie
-    # przycinany; przy dziesiątkach tysięcy transakcji dodać indeks lub retencję.
+    # shortcut: the file is read whole on every chart open and never
+    # trimmed; with tens of thousands of trades add an index or retention.
     if not position_id:
         return []
     found = []

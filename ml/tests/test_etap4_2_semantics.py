@@ -1,4 +1,4 @@
-"""ETAP 4.2 semantic regression tests (offline, deterministic)."""
+"""STAGE 4.2 semantic regression tests (offline, deterministic)."""
 
 import io
 import json

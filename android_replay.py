@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 def simulate(rows, balance, reserve, amount, cost_bps):
     if (any(type(x) is not int or not 0 <= x <= 10**14 for x in (balance,reserve,amount,cost_bps))
             or not amount or cost_bps > 10000):
-        raise ValueError("Sprawdź kwoty SOL i koszt od 0 do 10 000 pb.")
+        raise ValueError("Check the SOL amounts and a cost from 0 to 10000 bp.")
     zone = ZoneInfo("Europe/Warsaw")
     def day(ts):
         return datetime.fromtimestamp(ts, zone).date()
@@ -25,13 +25,13 @@ def simulate(rows, balance, reserve, amount, cost_bps):
         event = dict(name=row["name"] or "?", closed=exit_, balance=None, pnl=None)
         history.append(event)
         if not entry or not exit_ or not 0 < entry <= exit_ < 253402214400 or pct is None or not math.isfinite(pct):
-            event["skip"] = "Brak danych"
+            event["skip"] = "No data"
         elif entry < busy:
-            event["skip"] = "Pozycja otwarta"
+            event["skip"] = "Position open"
         elif stop:
             event["skip"] = stop
         elif last_day == day(entry) and daily >= 5_000_000:
-            event["skip"] = "Limit dzienny"
+            event["skip"] = "Daily limit"
         elif balance < reserve + amount:
             event["skip"] = "Rezerwa SOL"
         else:
@@ -47,19 +47,19 @@ def simulate(rows, balance, reserve, amount, cost_bps):
             drawdown = max(drawdown,peak-balance)
             event.update(balance=balance,pnl=pnl)
             if start - balance >= 10_000_000:
-                stop = "Limit łączny"
+                stop = "Total limit"
             elif drawdown >= 5_000_000:
-                stop = "Spadek od szczytu"
+                stop = "Drop from the peak"
     return dict(balance=balance, net=balance-start, drawdown=drawdown, executed=executed,
                 wins=wins, total=len(history), history=history, stop=stop)
 
 
 def run(data_dir, options):
     if not isinstance(options, dict) or not options.get("arm"):
-        raise ValueError("Wybierz strategię")
+        raise ValueError("Choose a strategy")
     days = options.get("days",0)
     if type(days) is not int or days not in (0, 1, 7, 30):
-        raise ValueError("Nieznany okres")
+        raise ValueError("Unknown period")
     after = time.time()-days*86400 if days else 0
     path = Path(data_dir) / "trades.sqlite3"
     rows = []

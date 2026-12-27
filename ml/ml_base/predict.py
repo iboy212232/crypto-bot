@@ -1,6 +1,6 @@
 """Offline prediction helper. Results are advisory research output only."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - latest_candidate
 # - predict_candidate
 
@@ -18,7 +18,7 @@ from .schema import (
 from .train import DEFAULT_MODEL_DIR
 
 
-_LATEST = {}      # katalog -> (odcisk plików, wynik); wczytanie wszystkich modeli trwa
+_LATEST = {}      # directory -> (file fingerprint, result); loading all the models takes
 
 
 def latest_candidate(model_dir=None):

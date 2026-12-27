@@ -11,7 +11,7 @@ from tests.ledger_helpers import ROOT, closed, position
 
 
 def call(data_dir, expr="android_api.state(d)"):
-    """Osobny proces, jak w apce: gui.app zapamiętuje ścieżki przy imporcie. Bez sieci."""
+    """A separate process, as in the app: gui.app remembers paths at import. No network."""
     code = ("import sys, android_api; d = sys.argv[1]; app = android_api._app(d); "
             "app.fetch_ohlcv = lambda **kw: {'candles': [], 'error': 'offline'}; "
             f"print({expr})")
@@ -29,14 +29,14 @@ class BotLogTest(unittest.TestCase):
     def test_log_reaches_file_when_screen_imported_the_bot_first(self):
         code = (
             "import sys, logging, android_entry, dex_bot\n"
-            "dex_bot.main = lambda: dex_bot.log.info('tick bota')\n"
+            "dex_bot.main = lambda: dex_bot.log.info('bot tick')\n"
             "android_entry.run_bot(sys.argv[1])\n"
         )
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             subprocess.run([sys.executable, "-c", code, d], cwd=ROOT, check=True, timeout=60,
                            env=dict(os.environ), capture_output=True)
             with open(os.path.join(d, "bot.log"), encoding="utf-8") as fh:
-                self.assertIn("tick bota", fh.read())
+                self.assertIn("bot tick", fh.read())
 
 
 class AndroidApiTest(unittest.TestCase):
@@ -44,7 +44,7 @@ class AndroidApiTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
-        # pusty .env: panel nie skopiuje tu pliku z repo (w APK go nie ma)
+        # empty .env: the dashboard will not copy the file from the repo here (it is not in the APK)
         open(os.path.join(self.dir, ".env"), "w").close()
 
     def test_start_uses_settings_saved_after_position_screen(self):
@@ -74,7 +74,7 @@ assert bot.LIVE_MODE == 'quote'
         r = call(self.dir, "android_api.deposit(d, '12,5', 'test')")
         self.assertTrue(r["ok"], r)
         self.assertFalse(call(self.dir, "android_api.deposit(d, '-1', '')")["ok"])
-        self.assertFalse(call(self.dir, "android_api.watch_add(d, 'x' * 88, 'klucz')")["ok"])
+        self.assertFalse(call(self.dir, "android_api.watch_add(d, 'x' * 88, 'key')")["ok"])
         self.assertEqual(call(self.dir, "android_api.watch_list(d)")["wallets"], [])
 
     def test_native_switches_and_copy(self):
@@ -108,11 +108,11 @@ assert bot.LIVE_MODE == 'quote'
 
     def test_setup_saves_and_never_returns_secrets(self):
         self.assertFalse(call(self.dir, "android_api.config(d)")["configured"])
-        r = call(self.dir, save({"trade_usd": "12,5", "jupiter": "tajny-klucz"}))
+        r = call(self.dir, save({"trade_usd": "12,5", "jupiter": "secret-key"}))
         self.assertTrue(r["ok"], r)
         c = call(self.dir, "android_api.config(d)")
         self.assertEqual((c["configured"], c["trade_usd"], c["keys"]["jupiter"], c["own_rpc"]), (True, "12.5", True, False))
-        self.assertNotIn("tajny-klucz", json.dumps(c))
+        self.assertNotIn("secret-key", json.dumps(c))
         with open(os.path.join(self.dir, ".env"), encoding="utf-8") as fh:
             self.assertIn("LIVE_MODE=quote", fh.read())
         bad = call(self.dir, save({"min_liq": "abc"}))

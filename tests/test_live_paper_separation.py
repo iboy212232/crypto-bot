@@ -1,4 +1,4 @@
-"""Etap 1: decyzje i porażki LIVE nigdy nie tworzą pozycji PAPER; tryb się nie zmienia."""
+"""Stage 1: LIVE decisions and failures never create PAPER positions; the mode does not change."""
 
 import unittest
 from unittest.mock import MagicMock, patch
@@ -192,7 +192,7 @@ class ExecutionOutcomeTests(LiveTestCase):
         self.assertIsNone(self.engine.live_review[KEY]["token_balance_delta"])
 
     def test_malformed_success_response_is_ambiguous(self):
-        self.executor.buy_sol.return_value = {"sig": "s"}     # brak kwot
+        self.executor.buy_sol.return_value = {"sig": "s"}     # no amounts
         self.enter()
         self.assertEqual(self.engine.pos, {})
         self.assertEqual(self.engine.live_review[KEY]["status"], "needs_review")

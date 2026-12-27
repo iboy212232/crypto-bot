@@ -1,6 +1,6 @@
-"""L0: nowe wejścia LIVE zablokowane, istniejące pozycje nadal obsługiwane.
+"""L0: new LIVE entries blocked, existing positions still served.
 
-Żaden test nie używa sieci ani prawdziwego portfela.
+No test uses the network or a real wallet.
 """
 
 import os
@@ -39,7 +39,7 @@ class GateTests(unittest.TestCase):
 
 class NewEntryTests(unittest.TestCase):
     def setUp(self):
-        # Lokalny profil adaptacyjny (baza) zawęża ramiona; test ma być niezależny od niego.
+        # The local adaptive profile (database) narrows the arms; the test should be independent of it.
         p = patch("dex_bot.PAPER_ADAPTIVE_MODE", False)
         p.start()
         self.addCleanup(p.stop)
@@ -97,14 +97,14 @@ class NewEntryTests(unittest.TestCase):
         executor = self.executor_without_network()
         for call in (lambda: executor.swap(jupiter_exec.SOL, "mint", 100),
                      lambda: executor.buy_sol("mint", 0.01)):
-            with self.assertRaisesRegex(jupiter_exec.JupiterError, "zablokowane"):
+            with self.assertRaisesRegex(jupiter_exec.JupiterError, "locked"):
                 call()
         executor.order.assert_not_called()
         executor._request.assert_not_called()
 
     def test_sell_direction_passes_the_gate(self):
         executor = self.executor_without_network()
-        # Dociera do /order (atrapa rzuca), a błąd przed wysłaniem to "not_sent".
+        # It reaches /order (the fake raises), and an error before sending is "not_sent".
         with self.assertRaisesRegex(jupiter_exec.JupiterNotSent, "network used"):
             executor.swap("mint", jupiter_exec.SOL, 100)
         executor.order.assert_called_once()
@@ -123,7 +123,7 @@ class ExistingPositionTests(unittest.TestCase):
         self.executor = MagicMock()
         self.executor.token_balance.return_value = 1000
         self.executor.sol_balance.return_value = 10**9
-        self.executor.quote.return_value = {"out_amount": 1_000_000}  # wartość pod stopem
+        self.executor.quote.return_value = {"out_amount": 1_000_000}  # value under the stop
         self.engine = dex_bot.Engine(persist=False, executor=self.executor)
         self.key = "pool|momentum_fast"
         self.engine.pos[self.key] = live_position()

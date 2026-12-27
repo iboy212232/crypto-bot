@@ -44,7 +44,7 @@ class TestModelRegistry(unittest.TestCase):
         self.assertEqual(restored, mid1)
         self.assertEqual(get_champion(db_path=self.db, family="fam")["model_id"], mid1)
 
-    def test_awaria_nie_promuje(self):
+    def test_failure_does_not_promote(self):
         # candidate with enough rows but worse mae than champion
         mid1 = register_model(version="1", family="fam",
                              metrics={"rows": 200, "mints": 60, "mae": 1.0, "stable": True},

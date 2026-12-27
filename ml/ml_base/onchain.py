@@ -9,7 +9,7 @@ Resilience: every provider call goes through timeout + retry + cache +
 rate-limit + circuit-breaker.  All testable offline with fixtures.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - CircuitBreaker
 # - RateLimiter
 # - TTLCache

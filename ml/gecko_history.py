@@ -314,7 +314,7 @@ def main():
             ).fetchone():
                 time.sleep(60)
                 continue
-            print("KONIEC", flush=True)
+            print("END", flush=True)
             while True:
                 time.sleep(3600)
         mint, start, stop, attempts = job

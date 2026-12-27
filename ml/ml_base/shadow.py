@@ -1,6 +1,6 @@
 """Best-effort shadow prediction and gated research-candidate training."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - readiness
 # - on_paper_decision
 # - _train_candidate

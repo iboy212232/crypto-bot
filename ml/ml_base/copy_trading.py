@@ -9,7 +9,7 @@ Persistence (additive): copy_watchlist + copy_signals tables in the ML SQLite.
 All logic testable offline with fixtures.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - CopySignal
 # - _ensure_copy_tables
 # - CopyWatchlist
@@ -1283,7 +1283,7 @@ def record_copy_decision(decision: CopyDecision | dict,
             ).fetchone()
             if row is not None:
                 if data.get("decision") in (DECISION_COPY_SELL, DECISION_COPY_PARTIAL_SELL):
-                    # Ponowiona sprzedaż: ten sam wiersz, nowy wynik (patrz missed_exits).
+                    # Retried sale: the same row, a new result (see missed_exits).
                     con.execute(
                         f"""UPDATE {COPY_DECISIONS_TABLE} SET decision=?, amount_raw=?, quote_id=?,
                             quote_age_ms=?, price_impact_pct=?, risk_approved=?, risk_result=?,
@@ -1529,7 +1529,7 @@ class CopyDecisionEngine:
             return None
 
     def _stale(self, sig, ts, ctx):
-        if ctx.get("late_exit"):        # spóźniona sprzedaż jest lepsza niż żadna
+        if ctx.get("late_exit"):        # a late sale is better than none
             return False
         observed = _to_float(sig.get("observed_at") or sig.get("ts") or sig.get("block_time"))
         return observed is not None and ts - observed > self.max_event_age_sec
@@ -1948,7 +1948,7 @@ def set_copy_module_status(status: str, actor: str = "gui", reason: str = None,
     if current == "EMERGENCY" and status != "EMERGENCY" and not (reset_emergency and status == "PAUSED"):
         # Emergency stop is cleared only by the explicit reset, which leads to
         # PAUSED. Pause/resume cannot silently bring copying back.
-        raise ValueError("najpierw zdejmij stop awaryjny")
+        raise ValueError("first lift the emergency stop")
     now = time.time() if now is None else float(now)
     con = connect(db_path)
     try:
@@ -1977,10 +1977,10 @@ def set_copy_module_status(status: str, actor: str = "gui", reason: str = None,
 
 def prune_copy_history(older_than_sec: float, db_path=DEFAULT_DB, batch_size: int = 1000,
                        pause_sec: float = 0.0, now: Optional[float] = None) -> dict:
-    """Usuwa stare zdarzenia, decyzje i audyt kopiowania; krótkie transakcje.
+    """Removes old events, decisions and the copy audit; short trades.
 
-    Sygnały zostają: z całej ich historii uczy się meme_wallets.py.
-    Decyzje tokenów z otwartą pozycją PAPER zostają: potrzebuje ich ponawianie sprzedaży.
+    The signals stay: the meme model learns from their whole history_wallets.py.
+    Decisions of tokens with an open PAPER position stay: sell retrying needs them.
     """
     from .copy_paper import PAPER_POSITIONS_TABLE, _ensure_paper_tables
     cutoff = (time.time() if now is None else float(now)) - float(older_than_sec)

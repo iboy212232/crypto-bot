@@ -1,20 +1,20 @@
-"""Retencja zamkniętych transakcji w plikach CSV (paper i LIVE).
+"""Retention of closed trades in CSV files (paper and LIVE).
 
-Ustawienie ``TRADE_RETENTION_DAYS`` (dni, liczba >= 0; 0 = nie usuwaj nic).
-Bot raz na dobę usuwa wiersze starsze niż N dni z ``DEX_TRADES_FILE`` i
-``DEX_LIVE_TRADES_FILE``, licząc po kolumnie ``ts`` (czas zamknięcia).
+Setting ``TRADE_RETENTION_DAYS`` (days, number >= 0; 0 = do not delete anything).
+The bot once a day deletes rows older than N days from ``DEX_TRADES_FILE`` i
+``DEX_LIVE_TRADES_FILE``, counting by the column ``ts`` (close time).
 
-Zasady bezpieczeństwa:
-- wiersz z nieczytelnym ``ts`` NIE jest usuwany (nie wiemy, ile ma lat);
-- wiersze zachowują oryginalny format (także mieszany stary/nowy) i nagłówek;
-- przed każdym usunięciem powstaje kopia ``<plik>.bak.<znacznik>``;
-- zapis jest atomowy (plik tymczasowy + ``os.replace``).
+Safety rules:
+- a row with an unreadable ``ts`` is NOT deleted (we do not know how old it is);
+- rows keep the original format (also mixed old/new) and the header;
+- a backup is made before every deletion ``<file>.bak.<marker>``;
+- the write is atomic (a temporary file + ``os.replace``).
 
-Nie dotyczy: ledger SQLite (niemutowalny z założenia, audyt), log decyzji LIVE
-(``dex_live_decisions.jsonl``, ślad audytowy) ani ``wallet_snapshots`` (własne
-narzędzie: ``tools/wallet_retention.py``).
+Not covered: the SQLite ledger (immutable by design, audit), the LIVE decision log
+(``dex_live_decisions.jsonl``, audit trail) nor ``wallet_snapshots`` (own
+tool: ``tools/wallet_retention.py``).
 
-Ręcznie (domyślnie podgląd)::
+Manually (preview by default)::
 
     python tools/trade_retention.py --file dex_trades.csv --days 30
     python tools/trade_retention.py --file dex_trades.csv --days 30 --apply
@@ -34,24 +34,24 @@ SECONDS_PER_DAY = 86400.0
 
 
 def parse_retention_days(raw) -> float:
-    """Waliduje wartość z env. Puste = 0 (wyłączone). Ujemne lub nie-liczba = błąd."""
+    """Validates a value from env. Empty = 0 (disabled). A negative or non-number = error."""
     text = ("" if raw is None else str(raw)).strip()
     if not text:
         return 0.0
     try:
         days = float(text)
     except ValueError:
-        raise ValueError(f"TRADE_RETENTION_DAYS={raw!r}: oczekiwano liczby dni (np. 30)")
-    if days != days or days < 0:  # NaN lub ujemne
-        raise ValueError(f"TRADE_RETENTION_DAYS={raw!r}: musi być >= 0")
+        raise ValueError(f"TRADE_RETENTION_DAYS={raw!r}: a number of days was expected (e.g. 30)")
+    if days != days or days < 0:  # NaN or negative
+        raise ValueError(f"TRADE_RETENTION_DAYS={raw!r}: must be >= 0")
     return days
 
 
 def _ts_index(header, raw):
-    """Indeks kolumny ``ts`` dla danego wiersza; None gdy nie da się ustalić."""
+    """Column index ``ts`` for a given row; None when it cannot be determined."""
     if "ts" in header and len(raw) == len(header):
         return header.index("ts")
-    # Stary format paper (8 kolumn) zaczyna się od ``ts``, kanoniczny ma ``trade_id`` na początku.
+    # The old paper format (8 columns) starts with ``ts``, the canonical one has ``trade_id`` at the start.
     if tuple(header) == PAPER_TRADE_FIELDS and len(raw) == len(LEGACY_PAPER_TRADE_FIELDS):
         return LEGACY_PAPER_TRADE_FIELDS.index("ts")
     return None
@@ -67,9 +67,9 @@ def _ts_value(raw, index):
 
 
 def prune_csv_by_ts(path, days, now=None, apply=False):
-    """Usuwa wiersze z ``ts`` starszym niż ``days`` dni. Zwraca raport (dict).
+    """Deletes rows from ``ts`` older than ``days`` days. Returns a report (dict).
 
-    ``days`` <= 0 nic nie robi. Brak pliku = pusty raport. Bez ``apply`` tylko liczy.
+    ``days`` <= 0 does nothing. A missing file = an empty report. Without ``apply`` it only counts.
     """
     now = datetime.now(timezone.utc).timestamp() if now is None else now
     report = dict(path=os.fspath(path), days=days, applied=False, rows_in=0,
@@ -83,7 +83,7 @@ def prune_csv_by_ts(path, days, now=None, apply=False):
         with open(path, newline="", encoding="utf-8-sig") as fh:
             rows = list(csv.reader(fh))
     except (OSError, csv.Error, UnicodeDecodeError) as exc:
-        report["error"] = f"nie można odczytać: {exc}"
+        report["error"] = f"cannot read: {exc}"
         return report
     if not rows:
         return report
@@ -133,7 +133,7 @@ def _atomic_rewrite(path, header_row, rows):
 
 
 def prune_configured(paths, days, log=None):
-    """Wywoływane przez bota: czyści każdy plik i zwraca listę raportów."""
+    """Called by the bot: cleans every file and returns a list of reports."""
     reports = []
     for path in paths:
         report = prune_csv_by_ts(path, days, apply=True)

@@ -1,13 +1,13 @@
-"""Ręczna retencja historii ``wallet_snapshots``. Domyślnie tylko podgląd.
+"""Manual history retention ``wallet_snapshots``. Preview only by default.
 
     python tools/wallet_retention.py --db ml_events.sqlite3 --days 3
     python tools/wallet_retention.py --db ml_events.sqlite3 --days 3 --apply
 
-Chronione są baseline'y, bieżący i pierwszy stan każdego portfela, ostatnie
-migawki oraz (domyślnie) migawki wskazywane przez sygnały kopiowania. Usuwanie
-idzie małymi partiami i można je przerwać. Plik bazy się nie zmniejsza; zwolnione
-strony są używane ponownie. Podgląd czyta całą historię (na dużej bazie: duży
-odczyt z dysku). Przed ``--apply`` zrób kopię.
+Protected are the baseline'y, the current and first state of each wallet, the latest
+snapshots and (by default) the snapshots pointed to by copy signals. Deletion
+goes in small batches and can be interrupted. The database file does not shrink; freed
+pages are reused. The preview reads the whole history (on a large database: a big
+read from disk). Before ``--apply`` make a backup.
 """
 
 from __future__ import annotations
@@ -25,18 +25,18 @@ from ml.ml_base.wallet import prune_wallet_snapshots  # noqa: E402
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Retencja wallet_snapshots.")
-    parser.add_argument("--db", required=True, help="ścieżka bazy ML (bez domyślnej, celowo)")
-    parser.add_argument("--days", type=float, required=True, help="usuwaj starsze niż N dni")
-    parser.add_argument("--apply", action="store_true", help="faktycznie usuń (domyślnie podgląd)")
+    parser.add_argument("--db", required=True, help="ML database path (no default, deliberately)")
+    parser.add_argument("--days", type=float, required=True, help="delete older than N days")
+    parser.add_argument("--apply", action="store_true", help="actually delete (preview by default)")
     parser.add_argument("--keep-per-address", type=int, default=2)
     parser.add_argument("--drop-signal-rows", action="store_true",
-                        help="usuwaj także migawki wskazywane przez sygnały")
+                        help="also delete the snapshots pointed to by signals")
     parser.add_argument("--batch-size", type=int, default=100)
     parser.add_argument("--max-batches", type=int)
     parser.add_argument("--pause-sec", type=float, default=0.2)
     args = parser.parse_args(argv)
     if not Path(args.db).is_file():
-        parser.error(f"brak pliku bazy: {args.db}")
+        parser.error(f"no database file: {args.db}")
     try:
         report = prune_wallet_snapshots(
             args.days * 86400, db_path=args.db, apply=args.apply,

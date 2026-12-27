@@ -1,8 +1,8 @@
-"""Cechy tokenu logowane przy wejściu (Etap C). Tylko zapis do analizy: nic tu nie filtruje wejść.
+"""Token features logged at entry (Stage C). Write-only for analysis: nothing here filters entries.
 
-Źródła: pełny raport RugCheck (już używany przez bota) oraz, opcjonalnie, strumień
-PumpPortal subscribeNewToken (PUMPPORTAL_STREAM=true, domyślnie wyłączony).
-Do PumpPortal nie idzie żaden klucz, portfel ani dane bota: tylko odczyt publicznego strumienia.
+Sources: the full RugCheck report (already used by the bot) and, optionally, the stream
+PumpPortal subscribeNewToken (PUMPPORTAL_STREAM=true, disabled by default).
+No key, wallet or bot data goes to PumpPortal: it only reads the public stream.
 """
 import json
 import os
@@ -14,7 +14,7 @@ from ml.ml_base.db import DEFAULT_DB, connect
 
 PUMPPORTAL_STREAM = os.getenv("PUMPPORTAL_STREAM", "false").lower() == "true"
 PUMPPORTAL_URL = os.getenv("PUMPPORTAL_URL", "wss://pumpportal.fun/api/data")
-# Źródła kandydatów z tego samego strumienia (SCAN_SOURCES w dex_bot / panelu). Tylko darmowe subskrypcje.
+# Candidate sources from the same stream (SCAN_SOURCES in dex_bot / the dashboard). Free subscriptions only.
 _SRC_NEW, _SRC_MIG = "pumpportal_new_token", "pumpportal_migration"
 CAND_TTL_SEC = 3 * 3600
 _cands = {_SRC_NEW: deque(maxlen=500), _SRC_MIG: deque(maxlen=500)}  # (ts, mint)
@@ -22,7 +22,7 @@ _cand_lock = threading.Lock()
 
 
 def _sources():
-    # czytane przy użyciu, nie przy imporcie: panel nakłada SCAN_SOURCES na środowisko dopiero po imporcie tego modułu
+    # read on use, not on import: the dashboard overlays SCAN_SOURCES to the environment only after this module is imported
     return {x.strip() for x in os.getenv("SCAN_SOURCES", "").split(",")}
 
 
@@ -40,8 +40,8 @@ def add_candidate(kind, mint, ts=None):
 
 
 def candidates(kind, limit=30, now=None):
-    """Najświeższe unikalne mincie ze strumienia (nie starsze niż TTL), nowe najpierw. Nie usuwa:
-    token młodszy niż MIN_AGE_MIN ma wrócić w kolejnym skanie, gdy już przejdzie filtr wieku."""
+    """The freshest unique mints from the stream (not older than the TTL), newest first. Does not remove:
+    a token younger than MIN_AGE_MIN should return in the next scan, once it passes the age filter."""
     now = float(now if now is not None else time.time())
     out = []
     with _cand_lock:
@@ -63,9 +63,9 @@ def _num(v):
 
 
 def extract_intel(report, mint=None):
-    """Spłaszcza raport RugCheck do stałych kluczy. Brak danych = None, nigdy 0.
+    """Flattens the RugCheck report to fixed keys. Missing data = None, never 0.
 
-    Nazwy pól RugCheck wzięte z dotychczasowego użycia i dokumentacji; nie sprawdzone na żywym API.
+    RugCheck field names taken from existing use and the documentation; not checked against the live API.
     """
     r = report if isinstance(report, dict) else {}
     holders = r.get("totalHolders")
@@ -103,7 +103,7 @@ def record_launch(mint, creator, ts=None, db_path=DEFAULT_DB):
 
 
 def prior_launches(creator, before_ts, db_path=DEFAULT_DB):
-    """Ile startów tego deployera widział strumień przed before_ts. None bez creatora."""
+    """How many launches by this deployer the stream saw before_ts. None without a creator."""
     if not creator:
         return None
     con = connect(db_path)
@@ -116,7 +116,7 @@ def prior_launches(creator, before_ts, db_path=DEFAULT_DB):
 
 
 def stream_seen(mint, db_path=DEFAULT_DB):
-    """True/False czy mint pojawił się w strumieniu pump.fun; None gdy strumień wyłączony."""
+    """True/False whether the mint appeared in the pump.fun stream; None when the stream is disabled."""
     if not PUMPPORTAL_STREAM:
         return None
     con = connect(db_path)
@@ -128,7 +128,7 @@ def stream_seen(mint, db_path=DEFAULT_DB):
 
 
 def record_intel(decision_id, mint, intel, ts=None, db_path=DEFAULT_DB):
-    """Zapis do tabeli token_intel, łączonej z decisions po decision_id (wynik jest w decisions)."""
+    """Write to the token_intel table, joined with decisions by decision_id (the result is in decisions)."""
     intel = dict(intel)
     now = float(ts if ts is not None else time.time())
     intel["deployer_prior_launches"] = prior_launches(intel.get("creator"), now, db_path) if PUMPPORTAL_STREAM else None
@@ -146,7 +146,7 @@ def record_intel(decision_id, mint, intel, ts=None, db_path=DEFAULT_DB):
 
 
 def handle_message(m, db_path=DEFAULT_DB):
-    """Jedna wiadomość strumienia: migracja albo nowy token. Zwraca rodzaj albo None."""
+    """One stream message: a migration or a new token. Returns the kind or None."""
     if not isinstance(m, dict) or not m.get("mint"):
         return None
     if m.get("txType") == "migrate":
@@ -167,13 +167,13 @@ def _auth_failed(e):
     return code in (401, 403)
 
 
-def _stream_loop(log, db_path):  # pragma: no cover - sieć
+def _stream_loop(log, db_path):  # pragma: no cover - network
     import asyncio
     import websockets
 
     async def run():
         async with websockets.connect(PUMPPORTAL_URL, ping_interval=20) as ws:
-            # tylko darmowe subskrypcje, tylko odczyt, bez klucza
+            # free subscriptions only, read-only, no key
             if _want_new():
                 await ws.send(json.dumps({"method": "subscribeNewToken"}))
             if _SRC_MIG in _sources():
@@ -192,15 +192,15 @@ def _stream_loop(log, db_path):  # pragma: no cover - sieć
             asyncio.run(run())
         except Exception as e:
             if _auth_failed(e):
-                log.error(f"PumpPortal odmówił dostępu ({e}); strumień wymaga klucza API, którego nie używamy. "
-                          "Źródła pumpportal_* są nieaktywne do restartu bota.")
+                log.error(f"PumpPortal denied access ({e}); the stream requires an API key, which we do not use. "
+                          "The pumpportal sources_* are inactive until the bot restarts.")
                 return
-            log.warning(f"PumpPortal stream: {e}; ponowna próba za 30 s")
+            log.warning(f"PumpPortal stream: {e}; retry in 30 s")
         time.sleep(30)
 
 
 def start_stream(log, db_path=DEFAULT_DB):
-    """Daemon thread; no-op gdy ani PUMPPORTAL_STREAM, ani źródło pumpportal_* nie jest włączone."""
+    """Daemon thread; no-op when neither PUMPPORTAL_STREAM, nor the pumpportal source_* is not enabled."""
     if not _stream_enabled():
         return None
     t = threading.Thread(target=_stream_loop, args=(log, db_path), daemon=True, name="pumpportal")

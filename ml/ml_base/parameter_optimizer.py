@@ -6,7 +6,7 @@ rollback, and a simple grid/random search over a bounded space using a
 pluggable scoring function.
 """
 
-# Spis treści:
+# Table of contents:
 # - ParamSpace
 # - validate_params
 # - propose_candidate

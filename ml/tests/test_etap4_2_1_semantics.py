@@ -1,4 +1,4 @@
-"""ETAP 4.2.1 semantic audit tests (offline, deterministic).
+"""STAGE 4.2.1 semantic audit tests (offline, deterministic).
 
 The tests check value, status, reason and provenance -- not just that a
 calculator returned something. No network, imports, training or runtime state
@@ -99,7 +99,7 @@ def _edge(**overrides):
         "to_id": OTHER,
         "edge_type": "migration",
         "created_at": "2021-01-01T12:00:00Z",
-        "provenance": {"source_id": "etap2", "kind": "audit-test"},
+        "provenance": {"source_id": "stage2", "kind": "audit-test"},
     }
     edge.update(overrides)
     return edge

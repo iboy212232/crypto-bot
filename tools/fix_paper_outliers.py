@@ -1,9 +1,9 @@
-"""Poprawia PAPER-owe transakcje ze stratą poniżej -100% (niemożliwe dla longa; zły tick ceny).
+"""Fixes PAPER trades with a loss below -100% (impossible for a long; bad price tick).
 
-Domyślnie podgląd. ``--apply`` robi zweryfikowaną kopię zapasową i zapisuje audytowalną poprawkę
-(``trade_corrections``, stara wartość zostaje w ``before_json``): strata = cały stawka (-100%).
-Wymaga zatrzymanego bota (blokada zapisu ledgera). Prawdziwej ceny wyjścia nie znamy, więc
-exit_price zostaje bez zmian; poprawiamy tylko wynik.
+Preview by default. ``--apply`` makes a verified backup and writes an auditable correction
+(``trade_corrections``, the old value stays in ``before_json``): strata = the whole stake (-100%).
+Requires a stopped bot (the ledger write lock). We do not know the real exit price, so
+exit_price stays unchanged; we fix only the result.
 """
 import argparse
 import sys
@@ -25,7 +25,7 @@ def _loss(t):
 
 
 def _spike(t):
-    # zysk z wyjścia po absurdalnej cenie (zły tick), np. 20000x ceny wejścia
+    # profit from an exit at an absurd price (a bad tick), e.g. 20000x the entry price
     return bool(t.entry_price and t.exit_price and t.exit_price > t.entry_price * MAX_EXIT_JUMP)
 
 
@@ -38,22 +38,22 @@ def main(argv=None):
     with SqliteTradeRepository(ledger, read_only=True) as repo:
         found = outliers(repo)
     for t in found:
-        print(f"{t.trade_id} {t.name} {t.mint} pnl {t.pnl_pct:.2f}% / {t.pnl_usd} USD (stawka {t.size_usd})")
-    print(f"znaleziono: {len(found)}")
+        print(f"{t.trade_id} {t.name} {t.mint} pnl {t.pnl_pct:.2f}% / {t.pnl_usd} USD (stake {t.size_usd})")
+    print(f"found: {len(found)}")
     if not args.apply or not found:
         return 0
     from settings_admin import maintenance
-    backup = maintenance.create(srcs={"ledger.sqlite3": ledger})["name"]   # błąd kopii przerywa
-    print("kopia:", backup)
+    backup = maintenance.create(srcs={"ledger.sqlite3": ledger})["name"]   # a backup error aborts
+    print("backup:", backup)
     with SqliteTradeRepository(ledger) as repo:
         for t in found:
             if _loss(t):
                 changes, why = ({"pnl_pct": -100.0, "pnl_usd": -float(t.size_usd)},
-                                "zły tick ceny: strata nie może przekraczać stawki (-100%)")
-            else:   # prawdziwego wyjścia nie znamy: wynik neutralny zamiast fałszywego zysku
-                changes, why = {"pnl_pct": 0.0, "pnl_usd": 0.0}, "zły tick ceny przy wyjściu: zysk anulowany"
+                                "bad price tick: the loss must not exceed the stake (-100%)")
+            else:   # we do not know the real exit: a neutral result instead of a false profit
+                changes, why = {"pnl_pct": 0.0, "pnl_usd": 0.0}, "bad price tick at exit: profit cancelled"
             done = repo.correct_trade(f"fix-outlier-{t.trade_id}", t.trade_id, changes, why)
-            print(t.trade_id, "poprawiono" if done else "już poprawione")
+            print(t.trade_id, "fixed" if done else "already fixed")
     return 0
 
 

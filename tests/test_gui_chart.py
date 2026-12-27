@@ -1,4 +1,4 @@
-"""Wykres pozycji w panelu: poziomy wyjścia, limit cache OHLCV i plik biblioteki wykresu."""
+"""The position chart in the dashboard: exit levels, the OHLCV cache limit and the chart library file."""
 import unittest
 from unittest.mock import patch
 
@@ -35,7 +35,7 @@ class ExitLevelsTests(unittest.TestCase):
         self.assertIsNone(levels["trail_stop"])
 
     def test_levels_match_bot_arms(self):
-        # Te same parametry co bot: GUI nie trzyma własnej kopii progów.
+        # The same parameters as the bot: the GUI keeps no copy of thresholds of its own.
         import dex_bot
         with patch.object(gui_app, "_ARM_PARAMS", None):
             for arm, c in dex_bot.ARMS.items():

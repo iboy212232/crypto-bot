@@ -31,7 +31,7 @@ def test_pumpportal_source_only_when_selected_and_tagged():
     ds = [_pair("MM", 100, "small"), _pair("MM", 9000, "main")]
     assert [p["mint"] for p in _run(["geckoterminal"], ds)] == ["GM"]
     out = _run(["pumpportal_migration"], ds)
-    assert [(p["pool"], p["_via"]) for p in out] == [("main", "pumpportal_migration")]  # główna pula, bez duplikatu
+    assert [(p["pool"], p["_via"]) for p in out] == [("main", "pumpportal_migration")]  # main pool, no duplicate
 
 
 def test_scan_sources_setting_validation():

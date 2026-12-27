@@ -85,7 +85,7 @@ class TradeRetentionTests(unittest.TestCase):
 
     def test_row_with_unreadable_ts_is_kept(self):
         bad = canonical(0)
-        bad[1] = "nie-liczba"
+        bad[1] = "non-number"
         self.write([bad, canonical(NOW - 90 * DAY)])
         report = trade_retention.prune_csv_by_ts(self.path, 30, now=NOW, apply=True)
         self.assertEqual((report["removed"], report["kept_unknown_ts"]), (1, 1))

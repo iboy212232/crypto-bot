@@ -18,7 +18,7 @@ def row(ts, name="tok", arm="a", mint="mint1", pnl_usd="1", pnl_pct="2", reason=
 
 
 class TradeChartTests(unittest.TestCase):
-    """Wykres czyta transakcje z ledgera; dane wchodzą importem, tak jak na serwerze."""
+    """The chart reads trades from the ledger; data comes in through the import, as on the server."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -27,7 +27,7 @@ class TradeChartTests(unittest.TestCase):
         use_temp_ledger(self)
 
     def seed(self, rows):
-        """Importuje wiersze do ledgera i zwraca ich trade_id w kolejności czasu wyjścia."""
+        """Imports rows into the ledger and returns their trade_id in order of exit time."""
         with open(self.csv, "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(PAPER_TRADE_FIELDS))
             w.writeheader()
@@ -63,7 +63,7 @@ class TradeChartTests(unittest.TestCase):
         (tid,) = self.seed([row(1000)])
         payload = self.chart(tid)
         self.assertTrue(payload["available"])
-        self.assertIsNone(payload["trade"]["entry_time"])        # brak danych = None
+        self.assertIsNone(payload["trade"]["entry_time"])        # no data = None
         self.assertIsNone(payload["trade"]["entry_price"])
 
     def test_trade_chart_payload_multiple_trades(self):

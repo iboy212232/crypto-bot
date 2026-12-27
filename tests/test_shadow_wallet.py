@@ -67,7 +67,7 @@ def test_round_trip_restart_fees_and_model(wallet):
     assert w.notify.call_count==2
 
 
-@pytest.mark.parametrize("reason",["SL","Trailing","Czas"])
+@pytest.mark.parametrize("reason",["SL","Trailing","Time"])
 def test_exit_during_pause(wallet,reason):
     w=wallet
     enter(w)
@@ -78,7 +78,7 @@ def test_exit_during_pause(wallet,reason):
         w.quote.out=5_450_000
         w.tick()
         w.quote.out=5_100_000
-    if reason=="Czas":
+    if reason=="Time":
         w.clock[0]+=901
     w.tick()
     assert state(w)["history"][0]["reason"]==reason
@@ -238,7 +238,7 @@ def test_reject_costly_roundtrip_and_missing_deposit(wallet):
     w = wallet
     sw.configure(w.path, {"revision":0,"max_cost_bps":50})
     enter(w)
-    assert "Koszt cyklu" in first(w)["note"]
+    assert "Cycle cost" in first(w)["note"]
     assert first(w)["cash"] == sw.START
     sw.configure(w.path, {"revision":1,"max_cost_bps":500,"ata":1})
     w.sampler = Mock()
@@ -248,7 +248,7 @@ def test_reject_costly_roundtrip_and_missing_deposit(wallet):
     assert first(w)["position"] is None
     w.sampler.rent.return_value = 90_000_000
     enter(w)
-    assert "rezerwę" in first(w)["note"]
+    assert "reserve" in first(w)["note"]
 
 
 def test_missing_delayed_exit_keeps_trigger_on_restart(wallet):

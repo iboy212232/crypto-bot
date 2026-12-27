@@ -42,8 +42,8 @@ class AiShadowTest(unittest.TestCase):
         row = self._rows()[0]
         self.assertEqual((row["mint"], row["verdict"]["action"], row["mode"]), ("MINT1", "deny", "shadow"))
         ai_advisor._verdicts["MINT1"] = (1e18, v)
-        self.assertTrue(ai_advisor.allow({"mint": "MINT1"}))   # shadow nie blokuje
-        self.assertIsNone(ai_advisor.confidence("MINT1"))      # ani nie zwiększa ryzyka
+        self.assertTrue(ai_advisor.allow({"mint": "MINT1"}))   # shadow does not block
+        self.assertIsNone(ai_advisor.confidence("MINT1"))      # nor does it increase risk
 
     def test_confident_deny_never_grows_position(self):
         with patch.object(ai_advisor, "MODE", "veto"):
@@ -66,7 +66,7 @@ class AiShadowTest(unittest.TestCase):
     def test_shadow_asks_once_per_mint(self):
         with patch.object(ai_advisor, "_get_executor") as ex:
             for _ in range(3):
-                ai_advisor._pending.clear()   # nawet gdy poprzednie zapytanie już się skończyło
+                ai_advisor._pending.clear()   # even when the previous query has already finished
                 ai_advisor.schedule({"mint": "M5"})
         self.assertEqual(ex.return_value.submit.call_count, 1)
 
@@ -94,7 +94,7 @@ class AiShadowTest(unittest.TestCase):
                 ai_advisor._post([{"role": "user", "content": "x"}])
 
     def test_schedule_with_real_executor_does_not_deadlock(self):
-        # regresja: schedule() trzymało _lock i wołało _get_executor(), które bierze ten sam _lock
+        # regression: schedule() held _lock and called _get_executor(), which takes the same _lock
         import threading
         reply = '{"action":"allow","confidence":0.5,"reasons":[]}'
         old, ai_advisor._executor = ai_advisor._executor, None
@@ -103,7 +103,7 @@ class AiShadowTest(unittest.TestCase):
                 t = threading.Thread(target=ai_advisor.schedule, args=({"mint": "M4"},), daemon=True)
                 t.start()
                 t.join(5)
-                self.assertFalse(t.is_alive(), "schedule() zawiesiło się")
+                self.assertFalse(t.is_alive(), "schedule() hung")
                 ai_advisor._executor.shutdown(wait=True)
         finally:
             ai_advisor._executor = old

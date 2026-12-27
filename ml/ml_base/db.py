@@ -5,7 +5,7 @@ used when DATABASE_URL (or SHARED_DATABASE_URL) is set, allowing several
 bot instances to share paper trades, outcomes and lessons.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - database_url
 # - backend_name
 # - _adapt_sql
@@ -377,7 +377,7 @@ def init_schema(conn):
             "ALTER TABLE decision_audits ADD COLUMN regime_version INTEGER",
             "ALTER TABLE decision_audits ADD COLUMN regime_snapshot_id TEXT",
             "ALTER TABLE decision_audits ADD COLUMN mode TEXT NOT NULL DEFAULT 'PAPER'",
-            # Starsze bazy powstały przed tymi kolumnami; bez nich shadow_metrics pada.
+            # Older databases were created before these columns; without them shadow_metrics fails.
             "ALTER TABLE shadow_predictions ADD COLUMN model_id TEXT",
             "ALTER TABLE shadow_predictions ADD COLUMN model_version TEXT",
             "ALTER TABLE shadow_predictions ADD COLUMN schema_version INTEGER",
@@ -407,12 +407,12 @@ def connect(db_path=None, *, force_sqlite=False):
         except Exception:
             pass
         conn = DBConnection(raw, "sqlite")
-        # Schemat raz na plik (po numerze i-węzła, więc podmieniony plik dostaje go znowu).
+        # The schema once per file (by inode number, so a replaced file gets it again).
         try:
             key = (str(path.resolve()), os.stat(path).st_ino)
         except OSError:
             key = None
-        # Ten sam numer może dostać nowy, pusty plik: przy trafieniu sprawdzamy jedną tabelę.
+        # The same number may be given to a new, empty file: on a hit we check one table.
         if key is None or key not in _SCHEMA_READY or conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='decisions'").fetchone() is None:
             init_schema(conn)
@@ -423,7 +423,7 @@ def connect(db_path=None, *, force_sqlite=False):
         raise RuntimeError("DATABASE_URL is set but psycopg2 is not installed")
     raw = psycopg2.connect(database_url(), connect_timeout=5)
     conn = DBConnection(raw, "postgres")
-    # Schemat raz na proces: CREATE INDEX przy każdym połączeniu blokuje tabele.
+    # The schema once per process: CREATE INDEX on every connection locks the tables.
     if "postgres" not in _SCHEMA_READY:
         init_schema(conn)
         _SCHEMA_READY.add("postgres")

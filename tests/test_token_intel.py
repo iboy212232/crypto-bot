@@ -24,7 +24,7 @@ def test_record_and_prior_launches(tmp_path, monkeypatch):
     monkeypatch.setattr(ti, "PUMPPORTAL_STREAM", True)
     ti.record_launch("m1", "DEP1", ts=10, db_path=db)
     ti.record_launch("m2", "DEP1", ts=20, db_path=db)
-    ti.record_launch("m2", "DEP1", ts=20, db_path=db)  # duplikat ignorowany
+    ti.record_launch("m2", "DEP1", ts=20, db_path=db)  # duplicate ignored
     ti.record_launch("m3", "DEP2", ts=25, db_path=db)
     assert ti.prior_launches("DEP1", 20, db_path=db) == 1
     out = ti.record_intel("d1", "m2", ti.extract_intel(REPORT, "m2"), ts=30, db_path=db)
@@ -45,7 +45,7 @@ def test_handle_message_routes_candidates_by_enabled_source(monkeypatch, tmp_pat
     assert ti.handle_message({"mint": "M1", "txType": "migrate"}, db) == "migration"
     assert ti.handle_message({"mint": "N1", "traderPublicKey": "D", "txType": "create"}, db) == "new"
     assert ti.candidates(ti._SRC_MIG) == ["M1"]
-    assert ti.candidates(ti._SRC_NEW) == []          # źródło wyłączone: nie zbieramy
+    assert ti.candidates(ti._SRC_NEW) == []          # source disabled: we do not collect
     assert ti.handle_message({"foo": 1}, db) is None
     monkeypatch.setenv("SCAN_SOURCES", "pumpportal_new_token")
     ti.handle_message({"mint": "N2", "traderPublicKey": "D"}, db)

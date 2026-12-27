@@ -163,9 +163,9 @@ class RpcManager:
                 return data
             except Exception as e:  # noqa: BLE001 - provider failures must be contained
                 self._mark_failure(url)
-                # tylko typ i status: treść wyjątku requests zawiera URL z kluczem
+                # type and status only: the requests exception text contains a URL with a key
                 code = getattr(getattr(e, "response", None), "status_code", "")
-                log.warning("%s (%s): %s nieudane po %.1f s: %s %s", h["label"], redact_url(url),
+                log.warning("%s (%s): %s failed after %.1f s: %s %s", h["label"], redact_url(url),
                             method, time.time() - started, type(e).__name__, code)
                 continue
         # All providers failed.

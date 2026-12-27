@@ -1,4 +1,4 @@
-"""Poprawki z audytu: odczyt salda 0, flaga needs-review po błędzie ledgera, awans etapu z panelu."""
+"""Audit fixes: reading a zero balance, the needs-review flag after a ledger error, stage promotion from the dashboard."""
 
 from types import SimpleNamespace
 from unittest.mock import patch

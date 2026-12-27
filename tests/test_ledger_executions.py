@@ -1,4 +1,4 @@
-"""LIVE: zamiar przed wysłaniem, jedna nierozstrzygnięta sprzedaż, zamykanie, recovery."""
+"""LIVE: intent before sending, one unresolved sale, closing, recovery."""
 
 import sqlite3
 import unittest
@@ -21,7 +21,7 @@ from tests.ledger_helpers import (
     position,
 )
 
-HUGE = 2**90 + 12345  # daleko poza int64 i precyzją float
+HUGE = 2**90 + 12345  # far beyond int64 and float precision
 
 
 class IntentTests(LedgerTestCase):
@@ -234,9 +234,9 @@ class LiveCloseAndRecoveryTests(LedgerTestCase):
     def test_writeoff_is_explicit_and_recorded(self):
         self.repo.mark_closing("L1")
         tid = self.repo.close_position(
-            self.exit(writeoff_evidence={"checked": "portfel"})).trade_id
+            self.exit(writeoff_evidence={"checked": "wallet"})).trade_id
         self.assertEqual(self.repo.get(tid).closure,
-                         {"type": "writeoff", "evidence": {"checked": "portfel"}})
+                         {"type": "writeoff", "evidence": {"checked": "wallet"}})
         self.assertEqual(self.repo.check_consistency(), [])
 
     def test_lost_sale_proof_is_detected(self):
@@ -244,14 +244,14 @@ class LiveCloseAndRecoveryTests(LedgerTestCase):
         self.repo.update_execution("L1-sell", confirmed("L1-sell"))
         self.repo.close_position(self.exit())
         self.sql("DELETE FROM trade_executions WHERE side='SELL'")
-        self.assertTrue(any("bez potwierdzonej" in p for p in self.repo.check_consistency()))
+        self.assertTrue(any("without a confirmed" in p for p in self.repo.check_consistency()))
 
     def test_recovery_never_reopens_live_automatically(self):
         self.repo.open_position(position("paper"))
         self.repo.mark_closing("paper")
-        self.repo.mark_closing("L1")                      # bez sprzedaży
+        self.repo.mark_closing("L1")                      # without a sale
         self.live_with_buy("L2")
-        self.prepare_sell("L2")                           # nierozstrzygnięta
+        self.prepare_sell("L2")                           # unresolved
         self.live_with_buy("L3")
         self.prepare_sell("L3")
         self.repo.update_execution("L3-sell", confirmed("L3-sell"))
@@ -271,10 +271,10 @@ class LiveCloseAndRecoveryTests(LedgerTestCase):
         self.repo.update_execution("L1-sell", failed())
         with self.assertRaises(LedgerValidationError):
             self.repo.reopen_live("L1", {})
-        self.repo.reopen_live("L1", {"why": "blockhash wygasł"})
+        self.repo.reopen_live("L1", {"why": "blockhash expired"})
         entry = self.repo.load_open_positions()[0]
         self.assertEqual(entry.status, "OPEN")
-        self.assertIn("blockhash wygasł",
+        self.assertIn("blockhash expired",
                       self.sql("SELECT payload_json FROM position_journal")[0][0])
         self.assertTrue(self.prepare_sell(exec_id="retry").may_submit)
 
@@ -286,17 +286,17 @@ class LiveCloseAndRecoveryTests(LedgerTestCase):
         with self.assertRaises(ExecutionBlocked):
             self.repo.abandon_position("L2", "x")
         self.repo.update_execution("e2", failed("onchain_error"))
-        self.repo.abandon_position("L2", "kupno nieudane")
+        self.repo.abandon_position("L2", "buy failed")
         self.assertEqual([e.position.position_id for e in self.repo.load_open_positions()],
                          ["L1"])
 
     def test_audit_survives_later_updates(self):
         self.repo.mark_closing("L1")
-        self.repo.reopen_live("L1", {"why": "pierwsze"})
-        self.repo.update_open_position(live(name="NOWA"))
+        self.repo.reopen_live("L1", {"why": "first"})
+        self.repo.update_open_position(live(name="NEW"))
         payload = self.sql("SELECT payload_json FROM position_journal")[0][0]
         self.assertIn("reopen_live", payload)
-        self.assertIn("NOWA", payload)
+        self.assertIn("NEW", payload)
 
 
 if __name__ == "__main__":

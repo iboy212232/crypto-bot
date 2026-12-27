@@ -5,7 +5,7 @@ plugins {
     id("com.chaquo.python")
 }
 
-// Kod bota jest w katalogu głównym repo; do APK idzie tylko ta lista (bez testów, danych i .env).
+// The bot code is in the repo root directory; only this list goes into the APK (no tests, data or .env).
 val syncPython = tasks.register<Sync>("syncPython") {
     from(rootDir.parentFile) {
         include("*.py", "gui/*.py", "gui/index.html", "tools/setup.py", "ml/**/*.py", "settings_admin/*.py")

@@ -1,24 +1,24 @@
 """
-Lekki panel WWW do bota - tylko biblioteka standardowa, zero nowych zależności.
+A lightweight web dashboard for the bot - standard library only, zero new dependencies.
 
 Uruchom:  python gui/app.py   ->  http://127.0.0.1:8765
 
-Panel niczego nie liczy po swojemu: czyta pliki, które bot już zapisuje
+The dashboard computes nothing on its own: it reads the files the bot already writes
 (dex_state.json, dex_trades.csv, dex_live_trades.csv, dex_memory.json)
-i pokazuje pozycje, wyniki, pamięć oraz logi. Może też wystartować i
-zatrzymać bota jako proces potomny (przycisk Start/Stop).
+and shows positions, results, memory and logs. It can also start and
+stop the bot as a child process (the Start/Stop button).
 
-Świadomie NIE ma tu bazy, frameworka ani API do handlu: bot pozostaje
-jedynym miejscem, które otwiera pozycje. Panel jest tylko oknem.
+Deliberately there is NO database, framework or trading API here: the bot remains
+the only place that opens positions. The dashboard is just a window.
 """
 
 
-# Spis treści (sekcje):
-# 1. Konfiguracja i ścieżki plików
-# 2. Wczytywanie danych (stan, transakcje, pamięć, logi)
-# 3. Obsługa procesu bota (Start/Stop)
-# 4. Serwer HTTP i endpointy
-# 5. Renderowanie widoków (HTML)
+# Table of contents (sections):
+# 1. Configuration and file paths
+# 2. Loading data (state, trades, memory, logs)
+# 3. Bot process handling (Start/Stop)
+# 4. HTTP server and endpoints
+# 5. Rendering views (HTML)
 import base64
 import os
 import sys
@@ -49,8 +49,8 @@ from gui import micro_ai
 import gmgn
 envfile.load()
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # katalog repo, nie gui/
-if ROOT not in sys.path:                 # żeby `import dex_bot` działał przy `python gui/app.py`
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo directory, not gui/
+if ROOT not in sys.path:                 # so that `import dex_bot` worked at `python gui/app.py`
     sys.path.insert(0, ROOT)
 import fx
 import live_stage
@@ -64,7 +64,7 @@ ENV_FILE = envfile.env_path()
 
 try:
     import paper_trades
-except Exception:  # pragma: no cover - moduł jest w repo; brak = pusta historia PAPER
+except Exception:  # pragma: no cover - the module is in the repo; missing = empty PAPER history
     paper_trades = None
 
 try:
@@ -78,7 +78,7 @@ except Exception:  # pragma: no cover - optional
     RPC_MANAGER = None
 
 def _load_setup_module():
-    """Wspólny zapis .env z kreatorem CLI - bez kopiowania logiki."""
+    """A shared .env write with the CLI wizard - without copying the logic."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("cryptobot_setup", os.path.join(ROOT, "tools", "setup.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -89,7 +89,7 @@ SETUP = _load_setup_module()
 HOST = os.getenv("GUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("GUI_PORT", "8765"))
 GUI_AUTH_TOKEN = os.getenv("GUI_AUTH_TOKEN", "").strip()
-# Generowany przy każdym starcie panelu, nigdzie nie wypisywany.
+# Generated on every dashboard start, never printed anywhere.
 SESSION_TOKEN = secrets.token_urlsafe(32)
 _TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 REFRESH_MS = int(os.getenv("GUI_REFRESH_MS", "3000"))
@@ -105,8 +105,8 @@ OHLCV_POOL_CACHE_TTL = 300
 OHLCV_RATE_LIMIT = 8
 OHLCV_RATE_WINDOW = 60
 OHLCV_BACKOFF_SECONDS = 60
-# Panel chodzi tygodniami: bez limitu każdy otwarty wykres (pool x interwał x before)
-# zostawałby w pamięci na zawsze. Najstarsze wpisy wypadają pierwsze.
+# The dashboard runs for weeks: without a limit every open chart (pool x interval x before)
+# would stay in memory forever. The oldest entries drop out first.
 OHLCV_CACHE_MAX = 256
 OHLCV_POOL_CACHE_MAX = 512
 
@@ -129,7 +129,7 @@ def _ohlcv_rate_ok():
 
 
 def _cache_put_bounded(cache, key, value, max_entries):
-    """Zapis do cache z limitem rozmiaru; wołać pod _OHLCV_LOCK. Usuwa wpisy z najstarszym "ts"."""
+    """Write to the cache with a size limit; call under _OHLCV_LOCK. Removes entries with the oldest "ts"."""
     cache[key] = value
     excess = len(cache) - max_entries
     if excess > 0:
@@ -363,33 +363,33 @@ ohlcv = fetch_ohlcv
 # Backwards-friendly aliases used by tests / future UI code.
 
 STATE_FILE = os.getenv("DEX_STATE_FILE", "dex_state.json")
-# Historia PAPER jest w ledgerze (baza), nie w CSV; LIVE nadal w CSV.
+# PAPER history is in the ledger (database), not in CSV; LIVE still in CSV.
 LIVE_TRADES_FILE = os.getenv("DEX_LIVE_TRADES_FILE", "dex_live_trades.csv")
 MEMORY_FILE = os.getenv("DEX_MEMORY_STATE", "dex_memory.json")
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
 
-# Opcjonalne dane łańcuchowe (Stage 9/10) - tylko do odczytu, nigdy nie
-# wykonują transakcji. Import chroniony: panel działa też bez pakietu ml.
-try:  # pragma: no cover - zależne od ml/
+# Optional on-chain data (Stage 9/10) - read-only, never
+# do not execute transactions. The import is guarded: the dashboard also works without the ml package.
+try:  # pragma: no cover - depends on ml/
     from ml.ml_base.onchain import onchain_summary, latest_onchain_snapshot
     from ml.ml_base.wallet import (wallet_summary, latest_wallet_snapshot,
                                    latest_wallet_baseline, wallet_baseline_age,
                                    is_baseline_fresh)
     _HAVE_ONCHAIN = True
-except Exception:  # pragma: no cover - ml niedostępne
+except Exception:  # pragma: no cover - ml unavailable
     onchain_summary = latest_onchain_snapshot = None
     wallet_summary = latest_wallet_snapshot = None
     latest_wallet_baseline = wallet_baseline_age = is_baseline_fresh = None
     _HAVE_ONCHAIN = False
 
-try:  # pragma: no cover - zależne od ml/
+try:  # pragma: no cover - depends on ml/
     from ml.ml_base.market_regime import latest_regime_snapshot, regime_summary
     from ml.ml_base.adaptive_strategy import get_latest_recommendation, is_kill_switch_active
     from ml.ml_base.store import list_strategy_manifests, rejections_summary, regime_coverage
     from ml.ml_base.model_registry import get_champion, list_models
     from ml.ml_base.parameter_optimizer import get_active_config
     _HAVE_STRATEGY_INTEL = True
-except Exception:  # pragma: no cover - ml niedostępne
+except Exception:  # pragma: no cover - ml unavailable
     latest_regime_snapshot = regime_summary = None
     get_latest_recommendation = is_kill_switch_active = None
     list_strategy_manifests = rejections_summary = regime_coverage = None
@@ -401,7 +401,7 @@ try:
         CopyWatchlist, LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE,
     )
     _HAVE_WATCHLIST = True
-except Exception:  # pragma: no cover - panel nadal działa bez ML
+except Exception:  # pragma: no cover - the dashboard still works without ML
     CopyWatchlist = None
     LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE = "kol", "smart_money", "whale"
     _HAVE_WATCHLIST = False
@@ -409,7 +409,7 @@ except Exception:  # pragma: no cover - panel nadal działa bez ML
 try:
     import memory
     _HAVE_MEMORY = True
-except Exception:  # pragma: no cover - panel nadal działa bez pamięci
+except Exception:  # pragma: no cover - the dashboard still works without memory
     memory = None
     _HAVE_MEMORY = False
 
@@ -417,7 +417,7 @@ try:
     from ml.ml_base import scan_events as _scan_events_mod
     from ml.ml_base.scan_events import scanner_summary as _scanner_summary
     _HAVE_SCAN_EVENTS = True
-except Exception:  # pragma: no cover - panel działa też bez ML
+except Exception:  # pragma: no cover - the dashboard also works without ML
     _scan_events_mod = None
     _scanner_summary = None
     _HAVE_SCAN_EVENTS = False
@@ -435,17 +435,17 @@ def _settings_readable():
 
 
 def admin_settings_view():
-    """Ustawienia dla panelu: schemat, zapisane nadpisanie i wartość, której bot użyje.
+    """Settings for the dashboard: schema, the saved override and the value the bot will use.
 
-    ``source``: "panel" (nadpisanie z panelu), "env" (.env/compose) albo "default" (domyślna bota).
-    Klucze ze SCHEMA nie są sekretami, więc wartości można pokazać wprost.
+    ``source``: "panel" (override from the dashboard), "env" (.env/compose) or "default" (the bot default).
+    Keys from SCHEMA are not secrets, so the values can be shown directly.
     """
     out = settings_admin.get_all() if _settings_readable() else {
         k: settings_admin.spec_info(k) for k in settings_admin.SCHEMA}
     env = SETUP.read_env(ENV_FILE)
     for key, info in out.items():
         stored, from_env = info.get("value"), env.get(key) or os.getenv(key)
-        info["env_value"] = from_env or ""      # co wróci po „Przywróć” (usunięciu nadpisania)
+        info["env_value"] = from_env or ""      # what will come back after „Restore” (removing the override)
         if stored not in (None, ""):
             info.update(effective=stored, source="panel")
         elif from_env not in (None, ""):
@@ -456,19 +456,19 @@ def admin_settings_view():
 
 
 def admin_settings_clear(keys, actor="owner"):
-    """Usuwa nadpisania z panelu (znów obowiązuje .env/domyślne). Zwraca klucze wymagające restartu."""
+    """Removes dashboard overrides (.env/defaults apply again). Returns the keys that need a restart."""
     if not isinstance(keys, list) or not keys:
-        raise settings_admin.SettingsError("brak ustawień do przywrócenia")
+        raise settings_admin.SettingsError("no settings to restore")
     unknown = [k for k in keys if k not in settings_admin.SCHEMA]
     if unknown:
-        raise settings_admin.SettingsError(f"{', '.join(map(str, unknown))}: nieznane ustawienie")
+        raise settings_admin.SettingsError(f"{', '.join(map(str, unknown))}: unknown setting")
     for key in keys:
         settings_admin.clear(key, actor)
     return [k for k in keys if settings_admin.SCHEMA[k]["restart"]]
 
 
 def config_get(key, default=""):
-    """Czyta .env na bieżąco - zmiana z panelu działa bez restartu panelu."""
+    """Reads .env live - a change from the dashboard works without restarting the dashboard."""
     if key in settings_admin.SCHEMA:
         stored = settings_admin.export().get(key) if _settings_readable() else None
         if stored not in (None, ""):
@@ -479,7 +479,7 @@ def config_get(key, default=""):
         return value
     return os.getenv(key, default)
 
-# --- czytanie plików bota -------------------------------------------------
+# --- reading bot files -------------------------------------------------
 
 def path(name):
     return name if os.path.isabs(name) else os.path.join(ROOT, name)
@@ -494,8 +494,8 @@ def num(x, default=0.0):
 
 
 def read_json(name, default):
-    """Bot pisze stan zwykłym open(...,'w'), więc trafiamy też na plik w połowie
-    zapisu. Trzy szybkie próby wystarczą - w najgorszym razie jeden pusty tick."""
+    """The bot writes state with a plain open(...,'w'), so we also hit a half-written file
+    write. Three quick attempts are enough - at worst one empty tick."""
     p = path(name)
     for _ in range(3):
         try:
@@ -512,7 +512,7 @@ _csv_cache = {}
 
 
 def read_csv(name):
-    """Cały plik, z cache po (mtime, size) - CSV rośnie, a panel odświeża się co 3 s."""
+    """The whole file, cached by (mtime, size) - the CSV grows and the dashboard refreshes every 3 s."""
     p = path(name)
     try:
         st = os.stat(p)
@@ -533,10 +533,10 @@ def read_csv(name):
 
 
 def read_paper_rows(_name=None):
-    """Historia PAPER z ledgera (tylko odczyt). Zwraca (wiersze, błędy).
+    """PAPER history from the ledger (read-only). Returns (rows, errors).
 
-    Wiersze mają ten sam kształt co dawny CSV, plus ``trade_id``. Brak ledgera
-    to pusta historia, a panel dalej działa.
+    The rows have the same shape as the old CSV, plus ``trade_id``. No ledger
+    that is an empty history, and the dashboard keeps working.
     """
     try:
         from ml.ml_base.trade_repository import SqliteTradeRepository, default_ledger_path
@@ -546,12 +546,12 @@ def read_paper_rows(_name=None):
         with SqliteTradeRepository(path_, read_only=True) as repo:
             rows = repo.history_rows("PAPER")
     except Exception as exc:
-        return [], [f"ledger niedostępny: {exc}"]
+        return [], [f"ledger unavailable: {exc}"]
     return [dict(r, _ordinal=i + 1) for i, r in enumerate(rows)], []
 
 
 def read_live_rows():
-    """Historia LIVE z ledgera (tylko odczyt), w kształcie dawnego dex_live_trades.csv."""
+    """LIVE history from the ledger (read-only), in the shape of the old dex_live_trades.csv."""
     try:
         from ml.ml_base.trade_repository import (
             Filters, SqliteTradeRepository, default_ledger_path)
@@ -600,13 +600,13 @@ def live_row(r):
 
 
 def champion_from(rows):
-    """Reuse silnika zamiast kopiować progi championa (MIN_N/WINDOW/median)."""
+    """Reuse the engine instead of copying the champion thresholds (MIN_N/WINDOW/median)."""
     if not rows:
         return None
     try:
         import dex_bot
     except (Exception, SystemExit):
-        return None                    # np. zły LIVE_MODE w .env - panel ma dalej działać
+        return None                    # e.g. a wrong LIVE_MODE in .env - the dashboard should keep working
     try:
         eng = dex_bot.Engine(persist=False)
         eng.trades = rows
@@ -619,22 +619,22 @@ _ARM_PARAMS = None
 
 
 def _arm_params(arm):
-    """Parametry ramienia (tp/sl/trail) z dex_bot.ARMS; import leniwy i raz, jak w champion_from."""
+    """Arm parameters (tp/sl/trail) from dex_bot.ARMS; lazy import, once, as in champion_from."""
     global _ARM_PARAMS
     if _ARM_PARAMS is None:
         try:
             import dex_bot
             _ARM_PARAMS = {k: dict(v) for k, v in (getattr(dex_bot, "ARMS", {}) or {}).items()}
         except (Exception, SystemExit):
-            _ARM_PARAMS = {}         # np. zły LIVE_MODE w .env: wykres bez linii TP/SL
+            _ARM_PARAMS = {}         # e.g. a wrong LIVE_MODE in .env: a chart without TP/SL lines
     return _ARM_PARAMS.get(arm) or {}
 
 
 def exit_levels(arm, entry, peak=None, *, take_profit=None):
-    """Ceny wyjścia papierowej pozycji, liczone jak w dex_bot.Engine._manage.
+    """Exit prices of a paper position, computed as in dex_bot.Engine._manage.
 
-    TP i SL są względem ceny wejścia (z poślizgiem); trailing stop działa dopiero,
-    gdy szczyt przekroczył TP, i wynosi ``peak * (1 - trail)``. None = brak danych.
+    TP and SL are relative to the entry price (with slippage); the trailing stop works only,
+    when the peak exceeded TP, and is ``peak * (1 - trail)``. None = no data.
     """
     params, ref = _arm_params(arm), num(entry)
     if not params or ref <= 0:
@@ -655,7 +655,7 @@ def exit_levels(arm, entry, peak=None, *, take_profit=None):
 
 
 def trail_candles(trail, bucket=60):
-    """Ślad cen bota [[ts, price], ...] -> świece minutowe [ts, o, h, l, c, 0] dla wykresu."""
+    """Bot price trail [[ts, price], ...] -> minute candles [ts, o, h, l, c, 0] for the chart."""
     out = {}
     for point in trail or []:
         try:
@@ -673,10 +673,10 @@ def trail_candles(trail, bucket=60):
     return [out[k] for k in sorted(out)]
 
 
-_STATE_CACHE = {}              # include_copy -> (czas, JSON); odświeżenia z kilku kart liczą się raz
+_STATE_CACHE = {}              # include_copy -> (time, JSON); refreshes from several tabs count once
 _STATE_CACHE_LOCK = threading.Lock()
 STATE_CACHE_TTL = 2.0
-STATE_TRADES_SHOWN = 200       # tabela pokazuje najnowsze; statystyki (n, win, pnl) liczone z całości
+STATE_TRADES_SHOWN = 200       # the table shows the newest; statistics (n, win, pnl) computed from the whole
 
 
 def state_json(include_copy=False):
@@ -688,7 +688,7 @@ def state_json(include_copy=False):
         snap = snapshot(include_copy)
         snap["paper"]["trades"] = snap["paper"]["trades"][:STATE_TRADES_SHOWN]
         if snap.get("copy_trading") is None:
-            snap.pop("copy_trading", None)         # brak klucza = panel zostawia poprzednie dane copy
+            snap.pop("copy_trading", None)         # no key = the dashboard keeps the previous copy data
         body = json.dumps(snap, ensure_ascii=False)
         _STATE_CACHE[include_copy] = (time.time(), body)
         return body
@@ -709,28 +709,28 @@ def _stage_file():
 
 
 def _live_readiness(state, mode, wallet):
-    """Diagnostyka konfiguracji bez odczytu klucza i bez połączeń RPC."""
+    """Configuration diagnostics without reading the key and without RPC connections."""
     blockers = []
     if not GUI_AUTH_TOKEN:
-        blockers.append("Brak uwierzytelniania panelu. Nie wpisuj klucza prywatnego.")
+        blockers.append("No dashboard authentication. Do not enter a private key.")
     if live_gate.emergency_stopped():
-        blockers.append("Awaryjnie wstrzymano zakupy LIVE na serwerze.")
+        blockers.append("LIVE buying was emergency-paused on the server.")
     elif not live_gate.live_entries_allowed():
-        blockers.append("Nowe zakupy zablokowane w kodzie do zatwierdzenia L3.")
+        blockers.append("New purchases blocked in the code until L3 approval.")
     if not wallet:
-        blockers.append("Brak konfiguracji portfela transakcyjnego.")
+        blockers.append("No trading wallet configuration.")
     if mode != "live" or config_get("LIVE_CONFIRM", "").upper() != "YES":
-        blockers.append("Tryb LIVE nie został potwierdzony.")
+        blockers.append("LIVE mode was not confirmed.")
     if config_get("LIVE_STAGE", "").strip() in ("", "0"):
-        blockers.append("Limity etapowe są wyłączone.")
+        blockers.append("Stage limits are disabled.")
     if not config_get("LIVE_ARM", "").strip():
-        blockers.append("Nie wybrano jednej strategii dla pierwszego etapu.")
+        blockers.append("No single strategy was chosen for the first stage.")
     if not isinstance(state.get("pos"), dict):
-        blockers.append("Brak aktualnego pliku stanu.")
+        blockers.append("No current state file.")
     elif state.get("live_review") or any(p.get("sell_unresolved") for p in state["pos"].values() if p.get("real")):
-        blockers.append("Sprawdź nierozliczone transakcje.")
+        blockers.append("Check the unsettled trades.")
     if state.get("halted") or state.get("recovery_required"):
-        blockers.append("Bot wstrzymał handel lub wymaga odzyskania stanu.")
+        blockers.append("The bot paused trading or needs a state recovery.")
     return dict(blockers=blockers, authenticated=bool(GUI_AUTH_TOKEN),
                 stopped=live_gate.emergency_stopped(),
                 max_open=num(config_get("LIVE_MAX_OPEN", "2")),
@@ -748,16 +748,16 @@ def _stage_payload():
 
 
 def _promote_stage():
-    """Potwierdzenie awansu przez człowieka; bot podejmie nowy etap przy następnym starcie."""
+    """Promotion confirmation by a human; the bot will pick up the new stage on the next start."""
     if not _stage_payload()["enabled"]:
-        return {"ok": False, "stage": 0, "msg": "drabina etapów wyłączona (LIVE_STAGE)"}
+        return {"ok": False, "stage": 0, "msg": "stage ladder disabled (LIVE_STAGE)"}
     st = live_stage.StageState(_stage_file())
     ok = st.confirm_promotion()
     if ok:
         st.save()
     return {"ok": ok, "stage": st.stage,
-            "msg": "etap podniesiony; zacznie działać po restarcie bota" if ok
-            else "awans nie jest teraz sugerowany"}
+            "msg": "stage raised; will start working after the bot restarts" if ok
+            else "promotion is not suggested now"}
 
 
 def snapshot(include_copy=True):
@@ -782,7 +782,7 @@ def snapshot(include_copy=True):
             mint=p.get("mint"),
             pool=p.get("pool") or key.split("|", 1)[0],
             entry_ts=num(p.get("t0")) or None,
-            # LIVE liczy wyjścia w SOL (live_tick), więc linie TP/SL tylko dla papieru.
+            # LIVE computes exits in SOL (live_tick), so TP/SL lines for paper only.
             levels=None if p.get("real") else exit_levels(
                 p.get("arm") or key.rsplit("|", 1)[-1], entry, p.get("peak"),
                 take_profit=p.get("paper_tp")),
@@ -798,12 +798,12 @@ def snapshot(include_copy=True):
     live.sort(key=lambda trade: trade["ts"], reverse=True)
     pnls = [r["pnl_pct"] for r in paper]
     total_pnl = sum(r["pnl_usd"] for r in paper)
-    day0 = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))  # północ czasu serwera
+    day0 = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))  # midnight server time
     today_pnl = sum(r["pnl_usd"] for r in paper if num(r["ts"]) >= day0)
     demo_start = num(config_get("DEMO_START_USD", "1000"))
     trade_usd = num(config_get("TRADE_USD", "10"))
-    # Otwarte pozycje rezerwują kapitał natychmiast - pieniądze "znikają" przy wejściu,
-    # a wracają (z PnL) dopiero po zamknięciu.
+    # Open positions reserve capital immediately - the money "disappear" on entry,
+    # and come back (with PnL) only after the close.
     open_cost = sum(num(trade_usd if p.get("usd") is None else p["usd"])
                     for p in (state.get("pos") or {}).values()
                     if not p.get("real"))
@@ -816,7 +816,7 @@ def snapshot(include_copy=True):
             with SqliteTradeRepository(ledger_path, read_only=True) as repo:
                 balance_pnl = repo.paper_realized_pnl()
     except Exception as exc:
-        paper_errors.append(f"saldo ledgera niedostępne: {exc}")
+        paper_errors.append(f"ledger balance unavailable: {exc}")
     cash = paper_wallet.free_cash(demo_start, deposited, open_cost, balance_pnl)
     paper_sum = dict(
         deposited_usd=round(deposited, 2),
@@ -829,7 +829,7 @@ def snapshot(include_copy=True):
         open_cost_usd=round(open_cost, 2),
         start_usd=demo_start,
         today_pnl_usd=round(today_pnl, 2),
-        # Zwrot od całego wpłaconego kapitału, nie tylko od salda startowego.
+        # Return on the whole deposited capital, not only the starting balance.
         return_pct=(round(balance_pnl / (demo_start + deposited) * 100, 2)
                     if demo_start + deposited > 0 else None),
         invalid_rows=len(paper_errors),
@@ -874,7 +874,7 @@ def snapshot(include_copy=True):
     config = dict(
         configured=configured,
         rpc_mode="public" if rpc in ("", SETUP.PUBLIC_RPC) else "custom",
-        rpc_label="publiczny" if rpc in ("", SETUP.PUBLIC_RPC) else "własny",
+        rpc_label="public" if rpc in ("", SETUP.PUBLIC_RPC) else "custom",
         wallet=os.path.basename(wallet_path) if wallet_path else ("base58" if wallet_b58 else ""),
         jupiter=bool(config_get("JUPITER_API_KEY", "")),
         dexscreener=bool(config_get("DEXSCREENER_API_KEY", "")),
@@ -920,7 +920,7 @@ def snapshot(include_copy=True):
         now=now, mode=mode, trade_usd=num(config_get("TRADE_USD", "10")),
         trade_sol=num(config_get("TRADE_SOL", "0.05")),
         status=status, pid=pid, ext_pid=ext,
-        state_age=state_age, champion=champion_from(paper[::-1]),     # silnik oczekuje od najstarszej
+        state_age=state_age, champion=champion_from(paper[::-1]),     # the engine expects from the oldest
         live_net=round(num(state.get("live_net")), 6),
         fx=_fx_payload(), stage=_stage_payload(), shadow=_shadow_payload(),
         positions=positions, paper=paper_sum,
@@ -935,16 +935,16 @@ def snapshot(include_copy=True):
 
 
 def _onchain_payload() -> dict:
-    """Dane wywiadu łańcuchowego (Stage 9) - tylko do odczytu."""
+    """On-chain intelligence data (Stage 9) - read-only."""
     if not _HAVE_ONCHAIN:
         return {"available": False}
     try:
         summ = onchain_summary() or {}
         latest = None
-        # Najnowszy mityng, jeśli mamy jakiś snapshot - bez adresu nie ma co
-        # szukać, więc pokazujemy tylko podsumowanie agregowane.
+        # The latest meeting, if we have a snapshot - without an address there is nothing to
+        # to search, so we show only an aggregated summary.
         return {"available": True, **summ}
-    except Exception:  # pragma: no cover - nie może zepsuć panelu
+    except Exception:  # pragma: no cover - must not break the dashboard
         return {"available": False}
 
 
@@ -1030,7 +1030,7 @@ def _wallets_list_payload() -> dict:
 
 def _wallet_detail_payload(address: str) -> dict:
     if not _valid_solana_address(address):
-        return {"available": False, "msg": "nieprawidłowy adres"}
+        return {"available": False, "msg": "invalid address"}
     latest = None
     try:
         if _HAVE_ONCHAIN:
@@ -1059,7 +1059,7 @@ def _wallet_detail_payload(address: str) -> dict:
 
 
 def _wallet_payload() -> dict:
-    """Dane śledzenia portfela (Stage 10) - tylko do odczytu."""
+    """Wallet tracking data (Stage 10) - read-only."""
     if not _HAVE_ONCHAIN or not WALLET_ADDRESS:
         return {"available": False, "address": WALLET_ADDRESS}
     try:
@@ -1078,7 +1078,7 @@ def _wallet_payload() -> dict:
             "confidence": latest.get("confidence"),
             "holdings": _json_list(latest.get("holdings_json")),
         }
-    except Exception:  # pragma: no cover - nie może zepsuć panelu
+    except Exception:  # pragma: no cover - must not break the dashboard
         return {"available": False, "address": WALLET_ADDRESS}
 
 
@@ -1251,7 +1251,7 @@ def _token_detail_payload(mint=None, pool=None, **kwargs):
         pool = kwargs.get("pool")
     mint = str(mint or "").strip()
     if not _valid_base58(mint):
-        return {"ok": False, "msg": "nieprawidłowy mint (base58, 32–44 znaki)", "available": False}
+        return {"ok": False, "msg": "invalid mint (base58, 32–44 characters)", "available": False}
     pool = str(pool or "").strip() or None
 
     state = read_json(STATE_FILE, {}) or {}
@@ -1329,7 +1329,7 @@ def _position_detail_payload(position_id=None, **kwargs):
         position_id = kwargs.get("id") or kwargs.get("position_id") or kwargs.get("position")
     position_id = str(position_id or "").strip()
     if not position_id:
-        return {"ok": False, "msg": "brak id pozycji", "available": False}
+        return {"ok": False, "msg": "no position id", "available": False}
     state = read_json(STATE_FILE, {}) or {}
     pos = (state.get("pos") or {}).get(position_id)
     if not isinstance(pos, dict):
@@ -1340,7 +1340,7 @@ def _position_detail_payload(position_id=None, **kwargs):
             position_id = f"{pool}|{arm}"
             pos = (state.get("pos") or {}).get(position_id)
     if not isinstance(pos, dict):
-        return {"ok": False, "msg": "nie znaleziono pozycji", "available": False, "id": position_id}
+        return {"ok": False, "msg": "position not found", "available": False, "id": position_id}
 
     mint = pos.get("mint")
     pool = pos.get("pool")
@@ -1385,8 +1385,8 @@ def _position_detail_payload(position_id=None, **kwargs):
 
 
 def _stats_payload(mode="paper", day=None):
-    """Raport dzienny z historii transakcji: lista dni + szczegóły jednego dnia (czas lokalny serwera)."""
-    live = mode == "live"                  # LIVE rozlicza się w SOL i nie ma pnl_usd
+    """Daily report from the trade history: list of days + details of a single day (server local time)."""
+    live = mode == "live"                  # LIVE settles in SOL and has no pnl_usd
     rows = read_live_rows() if live else read_paper_rows()[0]
     pnl_key, digits = ("pnl_sol", 6) if live else ("pnl_usd", 2)
     money = lambda v: round(v, digits)
@@ -1519,8 +1519,8 @@ def _trade_history_payload(filters=None, **kwargs):
             "raw": r,
         })
 
-    # Najnowsze najpierw (exit_time malejąco), dopiero potem paginacja.
-    # Sort jest stabilny, więc transakcje z tym samym czasem zachowują kolejność pliku.
+    # Newest first (exit_time descending), only then pagination.
+    # The sort is stable, so trades with the same time keep the file order.
     out.sort(key=lambda t: _ts(t.get("exit_time")) or 0.0, reverse=True)
     total = len(out)
     page = out[offset:offset + limit]
@@ -1586,7 +1586,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
                 selected = i
                 break
     if selected is None:
-        return {"available": False, "msg": "brak transakcji", "mode": mode}
+        return {"available": False, "msg": "no trades", "mode": mode}
 
     r = rows[selected]
     tid = r.get("trade_id") or (selected + 1)
@@ -1667,7 +1667,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
         except Exception:
             chart = {"candles": [], "stale": True, "error": "chart unavailable"}
     if not chart or chart.get("error") or not chart.get("candles"):
-        # GeckoTerminal niedostępny (np. 429): świece z własnych cen bota, jeśli je zapisał.
+        # GeckoTerminal unavailable (e.g. 429): candles from the bot own prices, if it recorded them.
         bucket = {"minute": 60, "hour": 3600, "day": 86400}[timeframe] * aggregate
         own = trail_candles(price_trail.load_trail(
             price_trail.trails_file(path(STATE_FILE)), r.get("position_id")), bucket)
@@ -1713,7 +1713,7 @@ def _trade_chart_payload(trade_id=None, mode="paper", interval=None, limit=None,
 # Backwards-friendly aliases.
 
 def _strategy_intelligence_payload() -> dict:
-    """Read-only snapshot of Strategy Intelligence (Stage: Etap C)."""
+    """Read-only snapshot of Strategy Intelligence (Stage C)."""
     if not _HAVE_STRATEGY_INTEL:
         return {"available": False}
     out = {"available": True}
@@ -1804,7 +1804,7 @@ def _strategy_intelligence_payload() -> dict:
 def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
     """Manage public watch addresses. No signing or order execution."""
     if not _HAVE_WATCHLIST:
-        return False, "moduł listy portfeli niedostępny", {}
+        return False, "wallet list module unavailable", {}
     action = str(payload.get("action") or "import")
     watchlist = CopyWatchlist()
     if action == "discover":
@@ -1813,80 +1813,80 @@ def _manage_watchlist(payload: dict) -> tuple[bool, str, dict]:
         try:
             addresses = wallet_discovery.parse_addresses(raw if isinstance(raw, str) else "")
         except (ValueError, RecursionError):
-            return False, "Nieprawidłowy adres lub format. Podaj do 1000 publicznych adresów Solana.", {}
+            return False, "Invalid address or format. Provide up to 1000 public Solana addresses.", {}
         try:
             accounts = wallet_discovery.inspect_accounts(addresses, config_get("SOLANA_RPC", SETUP.PUBLIC_RPC))
         except ValueError:
-            return False, "Nie udało się sprawdzić kont w RPC. Nic nie zapisano.", {}
+            return False, "Could not check the accounts in RPC. Nothing was saved.", {}
         count = watchlist.import_accounts(accounts)
         valid = sum(kind == "wallet" for kind in accounts.values())
-        return True, (f"Dodano {count} nowych adresów. Rozpoznane portfele: {valid}/{len(accounts)}. "
-                      "Pozostałe nowe konta są wyłączone. Zaktualizuj listę w Helius."), {"imported": count}
+        return True, (f"Added {count} new addresses. Recognised wallets: {valid}/{len(accounts)}. "
+                      "The remaining new accounts are disabled. Update the list in Helius."), {"imported": count}
     if action == "toggle":
         address = str(payload.get("address", ""))
         row = next((r for r in watchlist.get_entries() if r["address"] == address), None)
         if not row or row["label"] not in ("wallet", LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE):
-            return False, "To konto nie jest rozpoznanym portfelem.", {}
+            return False, "This account is not a recognised wallet.", {}
         ok = watchlist.set_enabled(address, not row["enabled"])
-        return ok, "Zmieniono status. Zaktualizuj listę w Helius.", {}
+        return ok, "Status changed. Update the list in Helius.", {}
     if action == "sync":
         import helius_webhook
         addresses = watchlist.discovery_addresses()
         if not addresses or payload.get("addresses") != sorted(addresses):
-            return False, "Lista jest pusta lub zmieniona. Odśwież panel.", {}
+            return False, "The list is empty or changed. Refresh the dashboard.", {}
         ok = helius_webhook.sync_addresses(
             config_get("HELIUS_WEBHOOK_ID"), helius_webhook.api_key(config_get("SOLANA_RPC")),
             config_get("HELIUS_WEBHOOK_SECRET"), addresses)
         if not ok:
-            return False, "Brak potwierdzenia synchronizacji. Sprawdź webhook raw, ID, sekret i klucz Helius.", {}
-        return True, f"Helius potwierdził listę {len(addresses)} adresów.", {}
+            return False, "No sync confirmation. Check the raw webhook, ID, secret and Helius key.", {}
+        return True, f"Helius confirmed the list {len(addresses)} addresses.", {}
     if action == "remove":
         address = str(payload.get("address") or "").strip()
         if not address:
-            return False, "podaj adres portfela", {}
+            return False, "enter a wallet address", {}
         removed = watchlist.remove(address)
-        return removed, "portfel usunięty" if removed else "portfela nie ma na liście", {}
+        return removed, "wallet removed" if removed else "the wallet is not on the list", {}
 
     label = str(payload.get("label") or LABEL_SMART_MONEY)
     if label not in (LABEL_KOL, LABEL_SMART_MONEY, LABEL_WHALE):
-        return False, "nieprawidłowa etykieta portfela", {}
+        return False, "invalid wallet label", {}
     raw_addresses = payload.get("addresses", "")
     if not isinstance(raw_addresses, str):
-        return False, "adresy muszą być tekstem", {}
+        return False, "addresses must be text", {}
     addresses = list(dict.fromkeys(
         line.strip() for line in raw_addresses.replace(",", "\n").splitlines()
         if line.strip()
     ))
     if not addresses:
-        return False, "wklej co najmniej jeden adres", {}
+        return False, "paste at least one address", {}
     # Solana public keys use base58 and are 32–44 chars. Reject malformed rows
     # as a batch so a typo does not silently create a partial import.
     alphabet = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
     if any(not 32 <= len(address) <= 44 or not set(address) <= alphabet
            for address in addresses):
-        return False, "nieprawidłowy adres Solana (base58, 32–44 znaki)", {}
+        return False, "invalid Solana address (base58, 32–44 characters)", {}
     note = str(payload.get("note") or "").strip()[:200] or None
     for address in addresses:
         watchlist.add(address, label=label, enabled=True, note=note)
-    return True, f"zaimportowano {len(addresses)} portfeli do listy obserwowanych", {
+    return True, f"imported {len(addresses)} wallets to the watch list", {
         "imported": len(addresses),
     }
 
-# --- proces bota ----------------------------------------------------------
+# --- bot process ----------------------------------------------------------
 
-RESTART_DELAYS = (10, 30, 60, 300)        # sekundy; ostatnia powtarza się
-STABLE_AFTER = 600                        # tyle działania zeruje odstępy
+RESTART_DELAYS = (10, 30, 60, 300)        # seconds; the last one repeats
+STABLE_AFTER = 600                        # this much activity resets the gaps
 
 class Bot:
-    """Panel startuje bota jako osobny proces - dokładnie to samo, co ręczne
-    `python dex_bot.py`, tylko z przechwyconym wyjściem."""
+    """The dashboard starts the bot as a separate process - exactly the same as a manual
+    `python dex_bot.py`, only with captured output."""
 
     def __init__(self):
         self.proc = None
         self.logs = deque(maxlen=500)
-        self.lock = threading.RLock()      # restart i nadzorca wołają start/stop pod blokadą
+        self.lock = threading.RLock()      # restart and the supervisor call start/stop under a lock
         self._reset_op = None
-        self._desired = None               # wartość z tej sesji, ważniejsza niż plik
+        self._desired = None               # a value from this session, more important than the file
         self._reset_backoff()
 
     def _reset_backoff(self):
@@ -1897,8 +1897,8 @@ class Bot:
         return os.path.join(os.path.dirname(path(STATE_FILE)), "bot_desired.json")
 
     def desired(self):
-        """Czy bot ma działać. Brak albo uszkodzony plik = nie."""
-        if self._desired is not None:      # nieudany zapis nie może zgubić "Stop"
+        """Whether the bot should run. A missing or damaged file = no."""
+        if self._desired is not None:      # a failed write must not lose "Stop"
             return self._desired
         try:
             with open(self._desired_file(), encoding="utf-8") as fh:
@@ -1907,7 +1907,7 @@ class Bot:
             return False
 
     def autostart_allowed(self):
-        """GUI_AUTOSTART startuje tylko przy pierwszym uruchomieniu albo gdy nie było "Stop"."""
+        """GUI_AUTOSTART starts only on the first launch or when there was no "Stop"."""
         return self.desired() or not os.path.exists(self._desired_file())
 
     def set_desired(self, value):
@@ -1920,7 +1920,7 @@ class Bot:
                     json.dump({"desired": bool(value)}, fh)
                 os.replace(target + ".tmp", target)
             except OSError as e:
-                self.pump(f"GUI: nie mogę zapisać {target}: {e}")
+                self.pump(f"GUI: cannot save {target}: {e}")
 
     def restart(self):
         with self.lock:
@@ -1928,7 +1928,7 @@ class Bot:
             return self.start() if ok else (ok, msg)
 
     def supervise(self, now):
-        """Jedno sprawdzenie nadzorcy; True, gdy wystartował bota."""
+        """One supervisor check; True when the bot was started."""
         with self.lock:
             if not self.desired():
                 return False
@@ -1964,16 +1964,16 @@ class Bot:
     def _reader(self, proc):
         for line in proc.stdout:
             self.pump(line.rstrip())
-        self.pump(f"GUI: proces zakończony (kod {proc.wait()})")
+        self.pump(f"GUI: process finished (code {proc.wait()})")
 
     def start_reset(self, work):
-        """Reset w tle (kopia bazy trwa minuty). Do jego końca ``start`` odmawia."""
+        """Reset in the background (the database copy takes minutes). Until it ends ``start`` refuses."""
         from settings_admin import maintenance
         with self.lock:
             if self.resetting():
-                raise RuntimeError("reset już trwa")
+                raise RuntimeError("a reset is already in progress")
             if self.running() or external_pids():
-                raise RuntimeError("zatrzymaj bota przed resetem")
+                raise RuntimeError("stop the bot before the reset")
             self._reset_op = maintenance.start_op(work, "reset")
             return self._reset_op
 
@@ -1984,12 +1984,12 @@ class Bot:
     def start(self, supervised=False):
         with self.lock:
             if self.resetting():
-                return False, "trwa reset danych, poczekaj na jego koniec"
+                return False, "a data reset is in progress, wait for it to finish"
             if self.running():
-                return False, f"już działa (PID {self.proc.pid})"
+                return False, f"is already running (PID {self.proc.pid})"
             pids = external_pids()
             if pids:
-                return False, f"bot już działa poza panelem (PID {pids[0]})"
+                return False, f"the bot is already running outside the dashboard (PID {pids[0]})"
             cmd = self.command()
             try:
                 self.proc = subprocess.Popen(
@@ -1997,22 +1997,22 @@ class Bot:
                     text=True, bufsize=1,
                     env={**os.environ, **({"BOT_SUPERVISED_START": "1"} if supervised else {})})
             except Exception as e:
-                return False, f"nie mogę wystartować: {e}"
+                return False, f"I cannot start: {e}"
             self.pump("GUI: start " + " ".join(cmd))
             threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
-            return True, f"uruchomiony (PID {self.proc.pid})"
+            return True, f"running (PID {self.proc.pid})"
 
     def stop(self):
         with self.lock:
             if not self.running():
-                return False, "bot nie działa z panelu"
+                return False, "the bot is not running from the dashboard"
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=5)
-            return True, "zatrzymany"
+            return True, "stopped"
 
 
 BOT = Bot()
@@ -2021,14 +2021,14 @@ BOT = Bot()
 def _supervise_loop(stop, interval=5.0):
     while not stop.wait(interval):
         try:
-            BOT.supervise(time.monotonic())   # powiadomienie "Start" wysyła sam bot
-        except Exception as e:                  # nadzorca nie może umrzeć
-            BOT.pump(f"GUI: błąd nadzorcy bota: {type(e).__name__}: {e}")
+            BOT.supervise(time.monotonic())   # notification "Start" is sent by the bot itself
+        except Exception as e:                  # the supervisor must not die
+            BOT.pump(f"GUI: bot supervisor error: {type(e).__name__}: {e}")
 
 
 def external_pids():
-    """Bot uruchomiony z terminala poza panelem - żeby nie odpalić drugiego
-    procesu na tych samych plikach stanu. Linux: /proc, bez zależności."""
+    """Bot started from a terminal outside the dashboard - so as not to launch a second
+    of a process on the same state files. Linux: /proc, no dependencies."""
     if not os.path.isdir("/proc"):
         return []
     me, out = os.getpid(), []
@@ -2049,22 +2049,22 @@ def _positive(value, label):
     try:
         v = float(value)
     except (TypeError, ValueError):
-        return None, f"{label} musi być liczbą"
+        return None, f"{label} must be a number"
     if not (v > 0) or v != v or v == float("inf"):
-        return None, f"{label} musi być większe od zera"
+        return None, f"{label} must be greater than zero"
     return f"{v:g}", ""
 
 
 def save_setup(data):
-    """Zapisuje konfigurację z panelu. Zwraca (ok, komunikat, dodatki)."""
+    """Saves the configuration from the dashboard. Returns (ok, message, extras)."""
     if not isinstance(data, dict):
-        return False, "zły format danych", {}
+        return False, "bad data format", {}
 
     mode = str(data.get("mode") or "quote").strip().lower()
     if mode not in ("quote", "live"):
-        return False, "nieznany tryb", {}
+        return False, "unknown mode", {}
     if mode == "live" and not GUI_AUTH_TOKEN:
-        return False, "Zabezpiecz panel przez GUI_AUTH_TOKEN przed konfiguracją LIVE.", {}
+        return False, "Secure the dashboard with GUI_AUTH_TOKEN before the LIVE configuration.", {}
 
     current = SETUP.read_env(ENV_FILE)
     rpc_mode = str(data.get("rpc_mode") or "public")
@@ -2072,11 +2072,11 @@ def save_setup(data):
     if rpc_mode in ("custom", "preset"):
         rpc = str(data.get("rpc_url") or "").strip() or current.get("SOLANA_RPC", "")
         if not rpc.startswith(("http://", "https://")):
-            return False, "URL RPC musi zaczynać się od http:// lub https://", {}
+            return False, "The RPC URL must start with http:// or https://", {}
         if rpc != SETUP.PUBLIC_RPC:
             ok, why = SETUP.valid_rpc(rpc)
             if not ok:
-                warning = f"RPC nie odpowiedział ({why}) - zapisano mimo to"
+                warning = f"RPC did not respond ({why}) - saved anyway"
     else:
         rpc = SETUP.PUBLIC_RPC
 
@@ -2096,7 +2096,7 @@ def save_setup(data):
         if err:
             return False, err, {}
         demo, err = _positive(data.get("demo_start") or current.get("DEMO_START_USD") or "1000",
-                              "saldo demo")
+                              "demo balance")
         if err:
             return False, err, {}
         values["TRADE_USD"] = trade
@@ -2105,7 +2105,7 @@ def save_setup(data):
     wallet_pub = ""
     if mode == "live":
         if str(data.get("confirm") or "").strip().upper() != "YES":
-            return False, "tryb live: wpisz YES w polu potwierdzenia", {}
+            return False, "live mode: type YES in the confirmation field", {}
         kind = str(data.get("wallet_kind") or "file")
         value = str(data.get("wallet") or "").strip()
         if value:
@@ -2120,7 +2120,7 @@ def save_setup(data):
                 values["WALLET_PRIVATE_KEY"] = value
                 values["SOLANA_KEYPAIR_PATH"] = ""
         elif not (current.get("SOLANA_KEYPAIR_PATH") or current.get("WALLET_PRIVATE_KEY")):
-            return False, "tryb live wymaga portfela (plik JSON albo klucz base58)", {}
+            return False, "live mode requires a wallet (a JSON file or a base58 key)", {}
 
     jupiter = str(data.get("jupiter") or "").strip()
     if jupiter:
@@ -2132,7 +2132,7 @@ def save_setup(data):
     if x_bearer:
         values["X_BEARER_TOKEN"] = x_bearer
 
-    # --- Klucze API źródeł danych (opcjonalne) ---
+    # --- Data source API keys (optional) ---
     ds_key = str(data.get("dexscreener_api_key") or "").strip()
     if ds_key:
         values["DEXSCREENER_API_KEY"] = ds_key
@@ -2142,15 +2142,15 @@ def save_setup(data):
 
     gmgn_key = data.get("gmgn_api_key") or ""
     if not isinstance(gmgn_key, str) or (gmgn_key and not gmgn.valid_key(gmgn_key)):
-        return False, "Nieprawidłowy klucz API GMGN.", {}
+        return False, "Invalid GMGN API key.", {}
     if data.get("gmgn_public") is True and gmgn_key:
-        return False, "Wybierz demo lub własny klucz GMGN.", {}
+        return False, "Choose the demo or your own GMGN key.", {}
     if gmgn_key or data.get("gmgn_public") is True:
         values["GMGN_API_KEY"] = gmgn_key
     if isinstance(data.get("gmgn_enabled"), bool):
         values["GMGN_ENABLED"] = "true" if data["gmgn_enabled"] else "false"
 
-    # --- Doradca AI ---
+    # --- AI advisor ---
     ai_mode = str(data.get("ai_mode") or "off").strip().lower()
     if ai_mode not in ("off", "shadow", "veto", "helper"):
         ai_mode = "off"
@@ -2173,16 +2173,16 @@ def save_setup(data):
         try:
             v = float(raw)
         except (TypeError, ValueError):
-            return False, "max pozycja musi być liczbą", {}
+            return False, "max position must be a number", {}
         if v < 0 or v != v or v == float("inf"):
-            return False, "max pozycja nie może być ujemna", {}
+            return False, "max position must not be negative", {}
         values["MAX_POSITION_USD"] = f"{v:g}"
 
     for field, env_key, label in (
-        ("min_age", "MIN_AGE_MIN", "min. wiek tokena"),
-        ("min_liq", "MIN_LIQ", "min. płynność"),
-        ("scan_sec", "SCAN_SEC", "skan co"),
-        ("risk_mult", "MAX_RISK_MULT", "max mnożnik ryzyka"),
+        ("min_age", "MIN_AGE_MIN", "min. token age"),
+        ("min_liq", "MIN_LIQ", "min. liquidity"),
+        ("scan_sec", "SCAN_SEC", "scan every"),
+        ("risk_mult", "MAX_RISK_MULT", "max risk multiplier"),
     ):
         raw = data.get(field)
         if raw not in (None, ""):
@@ -2195,28 +2195,28 @@ def save_setup(data):
         SETUP.write_env(values)
     except SystemExit as e:
         return False, str(e), {}
-    for key in settings_admin.SCHEMA:   # jedna prawda: .env i magazyn ustawień zgodne
+    for key in settings_admin.SCHEMA:   # a single truth: .env and the settings store agree
         if key not in values:
             continue
         try:
             settings_admin.update({key: values[key]}, "setup")
-        except Exception as e:       # nieprawidłowa dla magazynu: niech wygra nowy .env
-            print(f"ustawienia: {key} poza zakresem magazynu, czyszczę nadpisanie ({e})", flush=True)
+        except Exception as e:       # invalid for the store: let the new .env win
+            print(f"settings: {key} outside the store range, clearing the override ({e})", flush=True)
             try:
                 settings_admin.clear(key, "setup")
             except Exception:
                 pass
 
-    # Natychmiast dla panelu i dla procesu bota startowanego po tej zmianie.
+    # Immediately for the dashboard and for a bot process started after this change.
     for key, value in values.items():
         if value == "":
             os.environ.pop(key, None)
         else:
             os.environ[key] = value
 
-    msg = "zapisano .env"
+    msg = ".env saved"
     if mode == "live" and wallet_pub:
-        msg += f" · portfel {wallet_pub}"
+        msg += f" · wallet {wallet_pub}"
     if warning:
         msg += " · " + warning
 
@@ -2225,22 +2225,22 @@ def save_setup(data):
         restarted, bot_msg = BOT.restart()
         msg += " · bot: " + bot_msg
     elif external_pids():
-        msg += " · bot działa poza panelem, zrestartuj go ręcznie"
+        msg += " · the bot runs outside the dashboard, restart it manually"
     elif BOT.desired():
-        msg += " · bot nie działa, panel uruchomi go sam"
+        msg += " · the bot is not running, the dashboard will start it itself"
     else:
-        msg += " · bot zatrzymany, kliknij Start"
+        msg += " · bot stopped, click Start"
 
     return True, msg, {"restarted": restarted, "warning": warning, "wallet": wallet_pub}
 
 # --- HTTP ----------------------------------------------------------------
 
 _ERROR_PAGE = """<!doctype html><html lang="pl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Błąd __CODE__</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Error __CODE__</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e1116;color:#d7dce2;
 font:16px system-ui,sans-serif}main{text-align:center;padding:24px;max-width:480px}
 h1{font-size:72px;margin:0;color:#e5534b}p{color:#9aa4b0}a{color:#58a6ff}</style></head>
-<body><main><h1>__CODE__</h1><p>__MSG__</p><a href="/">Wróć do panelu</a></main></body></html>"""
+<body><main><h1>__CODE__</h1><p>__MSG__</p><a href="/">Back to the dashboard</a></main></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2248,12 +2248,12 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        pass                                  # polling co 3 s nie zaśmieca terminala
+        pass                                  # polling every 3 s does not litter the terminal
 
     def _send(self, body, ctype, code=200, cache="no-store"):
         data = body.encode("utf-8")
         gz = len(data) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
-        if gz:                                      # JSON i HTML kurczą się ~10x: kluczowe na telefonie
+        if gz:                                      # JSON and HTML shrink ~10x: key on the phone
             data = gzip.compress(data, 5)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -2268,7 +2268,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    # Strona błędu dla stdlib (send_error: zła składnia żądania, 414, 501...).
+    # Error page for stdlib (send_error: bad request syntax, 414, 501...).
     error_message_format = _ERROR_PAGE.replace("%", "%%").replace("__CODE__", "%(code)d").replace(
         "__MSG__", "%(message)s")
     error_content_type = "text/html;charset=utf-8"
@@ -2277,18 +2277,18 @@ class Handler(BaseHTTPRequestHandler):
         try:
             super().handle_one_request()
         except (ConnectionError, TimeoutError):
-            raise                                   # klient się rozłączył: nie ma komu odpowiedzieć
+            raise                                   # the client disconnected: there is nobody to answer
         except Exception:
             import traceback
             traceback.print_exc()
             self.close_connection = True
-            try:                                    # shortcut: po częściowo wysłanej odpowiedzi 500 się nie uda, zostaje log
-                self._json({"ok": False, "msg": "błąd serwera, szczegóły w logu panelu"}, 500)
+            try:                                    # shortcut: after a partially sent response a 500 will not work, the log remains
+                self._json({"ok": False, "msg": "server error, details in the dashboard log"}, 500)
             except OSError:
                 pass
 
     def _json(self, obj, code=200):
-        # Przeglądarka wpisana w adres (Accept: text/html) dostaje stronę; fetch panelu (Accept: */*) dalej JSON.
+        # A browser typed into the address bar (Accept: text/html) gets a page; dashboard fetch (Accept: */*) still JSON.
         if code >= 400 and "text/html" in self.headers.get("Accept", ""):
             msg = html.escape(str(obj.get("msg", "")) if isinstance(obj, dict) else "")
             page = _ERROR_PAGE.replace("__CODE__", str(code)).replace("__MSG__", msg)
@@ -2306,19 +2306,19 @@ class Handler(BaseHTTPRequestHandler):
                 hmac.compare_digest(credential.encode(), token.encode())
                 for token in (GUI_AUTH_TOKEN, SESSION_TOKEN)
             )
-        # TYMCZASOWO bez tokenu: zapis z LAN/Tailscale (do przywrócenia: tylko localhost).
-        # Host chroni przed DNS rebinding, adres gniazda odcina internet.
+        # TEMPORARILY without a token: writes from the LAN/Tailscale (to restore: localhost only).
+        # The Host header protects against DNS rebinding, the socket address cuts off the internet.
         authority = (self.headers.get("Host") or "").strip().lower()
         match = re.fullmatch(r"(\[[^\]]+\]|[^\[\]:]+)(?::[0-9]+)?", authority)
         if not match:
             return not write and not authority
         host = match[1]
         if not write:
-            return True   # odczyt: bez sprawdzania Host (zapis nadal tylko lokalnie lub z tokenem)
+            return True   # read: without a Host check (write still only locally or with a token)
         proxy_headers = {"forwarded", "via", "x-real-ip", "cf-connecting-ip", "tailscale-user-login"}
         try:
             ipaddress.ip_address(host.strip("[]"))
-        except ValueError:   # nazwa: tylko taka, której obca strona nie przekieruje na nasz adres
+        except ValueError:   # name: only one that a foreign site will not redirect to our address
             if "." in host and not host.endswith((".local", ".lan", ".home.arpa", ".ts.net")):
                 return False
         peer = ipaddress.ip_address(self.client_address[0])
@@ -2328,25 +2328,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _deny(self, *, write=False):
         if GUI_AUTH_TOKEN:
-            self._json({"ok": False, "msg": "brak autoryzacji"}, 401)
+            self._json({"ok": False, "msg": "no authorisation"}, 401)
         elif write:
-            self._json({"ok": False, "msg": "zapis spoza sieci lokalnej wymaga GUI_AUTH_TOKEN"}, 403)
+            self._json({"ok": False, "msg": "a write from outside the local network requires GUI_AUTH_TOKEN"}, 403)
         else:
-            self._json({"ok": False, "msg": "brak dostępu"}, 403)
+            self._json({"ok": False, "msg": "no access"}, 403)
 
     def _admin_ok(self):
-        """Punkt rozszerzenia dla ról po sprawdzeniu dostępu do panelu."""
+        """An extension point for roles after the dashboard access check."""
         ok = True
         if not ok:
-            self._json({"ok": False, "msg": "brak uprawnień"}, 403)
+            self._json({"ok": False, "msg": "no permissions"}, 403)
         return ok
 
     def _read_small(self, limit=4096):
-        """Treść żądania do ``limit`` bajtów; większa = ValueError (nie zostawiamy reszty w gnieździe)."""
+        """The request body for ``limit`` bytes; greater = ValueError (we do not leave the rest in the socket)."""
         n = int(self.headers.get("Content-Length") or 0)
         if not 0 <= n <= limit:
             self.close_connection = True
-            raise ValueError("za duże żądanie")
+            raise ValueError("request too large")
         return self.rfile.read(n)
 
     def do_GET(self):
@@ -2355,14 +2355,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         route = self.path.split("?")[0]
         if route in ("/", "/index.html"):
-            # Sama powłoka strony, bez danych: otwiera się od razu, dane dociąga /api/state.
+            # The page shell only, without data: it opens at once, data is pulled by /api/state.
             page = (HTML.replace("__REFRESH__", str(REFRESH_MS))
                         .replace("__INITIAL_DATA__", "null"))
             self._send(page, "text/html; charset=utf-8")
         elif route in VENDOR_FILES:
             body = vendor_asset(route)
             if body is None:
-                self._json({"ok": False, "msg": "brak pliku biblioteki wykresu"}, 404)
+                self._json({"ok": False, "msg": "no chart library file"}, 404)
             else:
                 self._send(body, "text/javascript; charset=utf-8", cache="private, max-age=86400")
         elif route == "/api/strategy-lab":
@@ -2404,19 +2404,19 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     self._json(scan_events.latest_scan_events(qs["mints"][0].split(",")[:100]))
                 except Exception:
-                    self._json({"ok": False, "msg": "dane skanera niedostępne"}, 503)
+                    self._json({"ok": False, "msg": "scanner data unavailable"}, 503)
                 return
             limit_raw = (qs.get("limit") or ["50"])[0]
             try:
                 limit = int(limit_raw)
             except (TypeError, ValueError):
-                self._json({"ok": False, "msg": "nieprawidłowy limit"}, 400)
+                self._json({"ok": False, "msg": "invalid limit"}, 400)
                 return
             if limit < 1 or limit > 200:
                 limit = max(1, min(limit, 200))
             stage = (qs.get("stage") or ["all"])[0]
             if stage not in ("all", "discovered", "evaluated", "rejected", "shortlisted", "entered"):
-                self._json({"ok": False, "msg": "nieprawidłowy stage"}, 400)
+                self._json({"ok": False, "msg": "invalid stage"}, 400)
                 return
             q = (qs.get("q") or [""])[0]
             if len(q) > 200:
@@ -2427,7 +2427,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     before = float(before_raw)
                 except (TypeError, ValueError):
-                    self._json({"ok": False, "msg": "nieprawidłowy before"}, 400)
+                    self._json({"ok": False, "msg": "invalid before"}, 400)
                     return
             if not _HAVE_SCAN_EVENTS or query_scan_events is None:
                 self._json([])
@@ -2449,7 +2449,7 @@ class Handler(BaseHTTPRequestHandler):
                 report = shadow_wallet.report(shadow_wallet.database(path(STATE_FILE)))
                 self._json({"ok": True, **report})
             except Exception:
-                self._json({"ok": False, "msg": "Portfel niedostępny. Sprawdź proces bota, tryb quote i SHADOW_ENABLED."}, 503)
+                self._json({"ok": False, "msg": "Wallet unavailable. Check the bot process, quote mode and SHADOW_ENABLED."}, 503)
         elif route == "/api/state":
             copy = "copy" in parse_qs(urlparse(self.path).query)
             self._send(state_json(copy), "application/json; charset=utf-8")
@@ -2459,7 +2459,7 @@ class Handler(BaseHTTPRequestHandler):
             addr = route[len("/api/wallets/"):]
             addr = unquote(addr).strip()
             if not _valid_solana_address(addr):
-                self._json({"ok": False, "msg": "nieprawidłowy adres Solana (base58, 32–44 znaki)"}, 400)
+                self._json({"ok": False, "msg": "invalid Solana address (base58, 32–44 characters)"}, 400)
                 return
             self._json(_wallet_detail_payload(addr))
         elif route in ("/api/token",) or route.startswith("/api/token/"):
@@ -2492,7 +2492,7 @@ class Handler(BaseHTTPRequestHandler):
                 if limit < 1 or offset < 0:
                     raise ValueError
             except ValueError:
-                self._json({"ok": False, "msg": "nieprawidłowy limit lub offset"}, 400)
+                self._json({"ok": False, "msg": "invalid limit or offset"}, 400)
                 return
             qs = {key: [value for value in values if value] for key, values in qs.items()}
             filters = {
@@ -2586,40 +2586,40 @@ class Handler(BaseHTTPRequestHandler):
             if self._admin_ok():
                 self._json({"ok": True, "history": settings_admin.history()})
         else:
-            self._json({"ok": False, "msg": "nie ma takiego adresu"}, 404)
+            self._json({"ok": False, "msg": "there is no such address"}, 404)
 
     def do_POST(self):
         if not self._auth_ok(write=True):
             self.close_connection = True
             self._deny(write=True)
             return
-        # Custom header = prosty CSRF guard: obca strona nie wyśle go bez preflightu,
-        # a my nie odpowiadamy na OPTIONS/CORS.
+        # Custom header = a simple CSRF guard: a foreign site will not send it without a preflight,
+        # and we do not answer OPTIONS/CORS.
         if self.headers.get("X-GUI") != "1":
-            self._json({"ok": False, "msg": "brak nagłówka X-GUI"}, 403)
+            self._json({"ok": False, "msg": "missing X-GUI header"}, 403)
             return
-        _STATE_CACHE.clear()                       # po akcji (wpłata, start, zapis) pokaż świeży stan
+        _STATE_CACHE.clear()                       # after an action (deposit, start, save) show the fresh state
         if self.path == "/api/micro-ai/collector":
             if not GUI_AUTH_TOKEN:
-                self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
+                self._json({"ok": False, "msg": "Dashboard authentication required"}, 403)
                 return
             try:
                 action = json.loads(self._read_small()).get("action")
             except (ValueError, AttributeError):
                 action = None
             if action not in ("start", "stop", "auto", "gmgn", "hybrid", "gecko"):
-                self._json({"ok": False, "msg": "Nieznana akcja"}, 400)
+                self._json({"ok": False, "msg": "Unknown action"}, 400)
                 return
             self._json(micro_ai.control(action))
             return
         if self.path == "/api/live-buys/stop":
             if not GUI_AUTH_TOKEN:
-                self._json({"ok": False, "msg": "Wymagane uwierzytelnienie panelu"}, 403)
+                self._json({"ok": False, "msg": "Dashboard authentication required"}, 403)
                 return
             try:
                 live_gate.stop_file().touch(mode=0o600)
             except OSError:
-                self._json({"ok": False, "msg": "Nie udało się zatrzymać zakupów"}, 503)
+                self._json({"ok": False, "msg": "Could not stop the buys"}, 503)
             else:
                 self._json({"ok": True})
             return
@@ -2630,7 +2630,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"ok": False, "msg": str(exc)[:160]}, 400)
             except Exception:
-                self._json({"ok": False, "msg": "Nie udało się zapisać ustawień symulacji"}, 503)
+                self._json({"ok": False, "msg": "Could not save the simulation settings"}, 503)
             else:
                 self._json({"ok": True})
             return
@@ -2666,7 +2666,7 @@ class Handler(BaseHTTPRequestHandler):
                         apply=True, confirm=confirm))}
                 else:
                     out = maintenance.reset_paper()
-            except Exception as e:                      # w tym odmowa blokady zapisu ledgera
+            except Exception as e:                      # including a refused ledger write lock
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
                 return
             self._json({"ok": True, **out})
@@ -2695,8 +2695,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "import":
                     out = mem.import_data(payload.get("data"), replace=bool(payload.get("replace")))
                 else:
-                    if payload.get("confirm") != "WYCZYSC PAMIEC":
-                        raise PermissionError("wpisz potwierdzenie: WYCZYSC PAMIEC")
+                    if payload.get("confirm") != "CLEAR MEMORY":
+                        raise PermissionError("type the confirmation: CLEAR MEMORY")
                     out = mem.clear()
             except Exception as e:
                 self._json({"ok": False, "msg": str(e)[:300]}, 400)
@@ -2720,11 +2720,11 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.loads(self._read_small() or b"{}")
                 if not isinstance(payload, dict):
                     payload = {}
-                if "clear" in payload:          # "Przywróć": usuń nadpisanie, wraca .env/domyślne
+                if "clear" in payload:          # "Restore": remove the override, .env/defaults apply again
                     restart = admin_settings_clear(payload.get("clear"))
                 else:
                     restart = settings_admin.update(payload.get("changes"), "owner")
-            except (ValueError, UnicodeDecodeError) as e:   # w tym SettingsError
+            except (ValueError, UnicodeDecodeError) as e:   # including SettingsError
                 self._json({"ok": False, "msg": str(e)}, 400)
                 return
             self._json({"ok": True, "restart_required": restart})
@@ -2746,12 +2746,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 n = 0
             if n <= 0 or n > 65536:
-                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                self._json({"ok": False, "msg": "bad data size"}, 400)
                 return
             try:
                 payload = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
-                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                self._json({"ok": False, "msg": "bad JSON"}, 400)
                 return
             ok, msg, extra = save_setup(payload)
             self._json({"ok": ok, "msg": msg, **extra}, 200 if ok else 400)
@@ -2760,7 +2760,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = json.loads(self._read_small() or b"{}")
             except (ValueError, UnicodeDecodeError):
-                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                self._json({"ok": False, "msg": "bad JSON"}, 400)
                 return
             ok, msg = paper_wallet.add_deposit(
                 paper_wallet.wallet_file(path(STATE_FILE)),
@@ -2773,15 +2773,15 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 n = 0
             if n <= 0 or n > 65536:
-                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                self._json({"ok": False, "msg": "bad data size"}, 400)
                 return
             try:
                 payload = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, UnicodeDecodeError):
-                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                self._json({"ok": False, "msg": "bad JSON"}, 400)
                 return
             if not isinstance(payload, dict):
-                self._json({"ok": False, "msg": "oczekiwano obiektu JSON"}, 400)
+                self._json({"ok": False, "msg": "expected a JSON object"}, 400)
                 return
             if payload.get("action") == "sync" and not self._admin_ok():
                 return
@@ -2794,12 +2794,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 n = 0
             if n <= 0 or n > 65536:
-                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                self._json({"ok": False, "msg": "bad data size"}, 400)
                 return
             try:
                 payload = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, UnicodeDecodeError):
-                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                self._json({"ok": False, "msg": "bad JSON"}, 400)
                 return
             action = str(payload.get("action") or "").strip().lower()
             # Live may never be enabled through the GUI/API.
@@ -2816,16 +2816,16 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "emergency_stop":
                     result = set_copy_module_status("EMERGENCY", reason=str(payload.get("reason") or ""))
                 elif action == "reset_emergency":
-                    result = set_copy_module_status("PAUSED", reason="reset z panelu", reset_emergency=True)
+                    result = set_copy_module_status("PAUSED", reason="reset from the dashboard", reset_emergency=True)
                 elif action in ("pause_wallet", "resume_wallet"):
                     result = set_copy_wallet_status(
                         str(payload.get("address") or "").strip(),
                         "PAUSED" if action == "pause_wallet" else "ACTIVE")
                 else:
-                    self._json({"ok": False, "msg": "nieznana akcja copy"}, 400)
+                    self._json({"ok": False, "msg": "unknown copy action"}, 400)
                     return
             except Exception as e:
-                self._json({"ok": False, "msg": f"błąd kontroli copy: {e}"}, 400)
+                self._json({"ok": False, "msg": f"copy check error: {e}"}, 400)
                 return
             self._json({"ok": True, "result": result})
             return
@@ -2835,43 +2835,43 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 n = 0
             if n <= 0 or n > 65536:
-                self._json({"ok": False, "msg": "zły rozmiar danych"}, 400)
+                self._json({"ok": False, "msg": "bad data size"}, 400)
                 return
             try:
                 payload = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
-                self._json({"ok": False, "msg": "zły JSON"}, 400)
+                self._json({"ok": False, "msg": "bad JSON"}, 400)
                 return
             if not isinstance(payload, dict):
-                self._json({"ok": False, "msg": "oczekiwano obiektu JSON"}, 400)
+                self._json({"ok": False, "msg": "expected a JSON object"}, 400)
                 return
             question = str(payload.get("question") or "").strip()
             system = str(payload.get("system") or "").strip() or None
             if not question:
-                self._json({"ok": False, "msg": "brak pytania"}, 400)
+                self._json({"ok": False, "msg": "no question"}, 400)
                 return
             try:
                 import ai_advisor
                 answer = ai_advisor.ask(question, system=system)
             except Exception as e:
-                self._json({"ok": False, "msg": f"błąd AI: {e}"}, 500)
+                self._json({"ok": False, "msg": f"AI error: {e}"}, 500)
                 return
-            self._json({"ok": bool(answer), "answer": answer or "", "msg": "brak odpowiedzi od AI" if not answer else ""})
+            self._json({"ok": bool(answer), "answer": answer or "", "msg": "no response from the AI" if not answer else ""})
             return
         else:
-            ok, msg = False, "nie ma takiej akcji"
+            ok, msg = False, "there is no such action"
         self._json({"ok": ok, "msg": msg}, 200 if ok else 409)
 
-# --- strona ---------------------------------------------------------------
+# --- page ---------------------------------------------------------------
 
 HTML = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), encoding="utf-8").read()
-# Biblioteka wykresu trzymana w repo (bez CDN): przeglądarka nie łączy się z nikim poza panelem.
+# The chart library is kept in the repo (no CDN): the browser talks to nobody except the dashboard.
 VENDOR_FILES = {"/vendor/lightweight-charts.js": "lightweight-charts.standalone.production.js"}
 _VENDOR_CACHE = {}
 
 
 def vendor_asset(route):
-    """Treść pliku z gui/vendor dla znanej ścieżki albo None (tylko lista VENDOR_FILES, bez path traversal)."""
+    """Content of a file from gui/vendor for a known path or None (only the VENDOR list_FILES, no path traversal)."""
     name = VENDOR_FILES.get(route)
     if not name:
         return None
@@ -2886,12 +2886,12 @@ def vendor_asset(route):
 
 
 def exposure_warning(host, token):
-    """Ostrzega o otwartym zapisie, gdy panel nasłuchuje na adresie sieciowym."""
+    """Warns about open write access when the dashboard listens on a network address."""
     local = ("127.0.0.1", "localhost", "::1")
     if token or host in local:
         return None
-    return (f"Panel nasłuchuje na {host} bez GUI_AUTH_TOKEN. Każdy w LAN/Tailscale "
-            "może sterować botem. Ustaw GUI_AUTH_TOKEN, aby to zablokować.")
+    return (f"The dashboard listens on {host} without GUI_AUTH_TOKEN. Anyone on the LAN/Tailscale "
+            "can control the bot. Set GUI_AUTH_TOKEN to lock this.")
 
 
 def main():
@@ -2901,10 +2901,10 @@ def main():
     try:
         srv = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as e:
-        raise SystemExit(f"Nie mogę otworzyć http://{HOST}:{PORT}: {e}\n"
-                         f"Ustaw GUI_PORT na inny port, np. GUI_PORT=8767 python gui.py")
+        raise SystemExit(f"I cannot open http://{HOST}:{PORT}: {e}\n"
+                         f"Set GUI_PORT to another port, e.g. GUI_PORT=8767 python gui.py")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C kończy panel i bota z panelu)")
+    print(f"Panel: http://{HOST}:{PORT}  (Ctrl+C ends the dashboard and the bot from the dashboard)")
     stop_supervisor = threading.Event()
     supervisor = threading.Thread(target=_supervise_loop, args=(stop_supervisor,),
                                   name="bot-supervisor", daemon=True)
@@ -2913,18 +2913,18 @@ def main():
             BOT.set_desired(True)
             ok, message = BOT.start()
             if not ok:
-                raise SystemExit(f"Nie mogę uruchomić bota: {message}")
+                raise SystemExit(f"I cannot start the bot: {message}")
         supervisor.start()
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        stop_supervisor.set()               # nadzorca nie może wznowić zamykanego bota
+        stop_supervisor.set()               # the supervisor must not resume a bot that is shutting down
         if supervisor.is_alive():
             supervisor.join(timeout=15)
         srv.server_close()
         if BOT.running():
-            print("Zatrzymuję bota uruchomionego z panelu...")
+            print("Stopping the bot started from the dashboard...")
             BOT.stop()
 
 

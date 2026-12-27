@@ -1,4 +1,4 @@
-"""Ledger: schemat, kontrakt, cykl życia, konflikty, korekty, odczyty, ML, outbox."""
+"""Ledger: schema, contract, lifecycle, conflicts, corrections, reads, ML, outbox."""
 
 import json
 import os
@@ -168,7 +168,7 @@ class ContractTests(LedgerTestCase):
         self.repo.open_position(position(entry_price=None, qty=None, size_usd=None,
                                          params=None, pool=None))
         tid = self.repo.close_position(
-            TradeClosed(position_id="p1", exit_ts=1100.0, reason="brak-tokenów")).trade_id
+            TradeClosed(position_id="p1", exit_ts=1100.0, reason="no-tokens")).trade_id
         record = self.repo.get(tid)
         for name in ("entry_price", "qty", "size_usd", "exit_price", "pnl_usd", "pnl_pct",
                      "pnl_sol", "hold_min", "params", "pool", "closure"):
@@ -213,7 +213,7 @@ class ImmutabilityTests(LedgerTestCase):
                 "UPDATE trades SET trade_id='other'", "UPDATE trades SET position_id='other'",
                 "UPDATE position_journal SET trade_id='other'", "UPDATE trades SET seq=99"):
             with self.subTest(statement=statement):
-                with self.assertRaisesRegex(sqlite3.IntegrityError, "niezmienne"):
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                     self.sql(statement)
         self.assertEqual(self.sql("SELECT mode FROM trades"), [("PAPER",)])
 
@@ -265,8 +265,8 @@ class LifecycleTests(LedgerTestCase):
         with self.assertRaises(UnknownPosition):
             self.repo.close_position(closed("ghost"))
         self.repo.open_position(position())
-        self.repo.abandon_position("p1", "brak potwierdzenia")
-        self.repo.abandon_position("p1", "brak potwierdzenia")
+        self.repo.abandon_position("p1", "no confirmation")
+        self.repo.abandon_position("p1", "no confirmation")
         with self.assertRaises(InvalidTransition):
             self.repo.close_position(closed())
         with self.assertRaises(InvalidTransition):
@@ -309,7 +309,7 @@ class ConflictAndCorrectionTests(LedgerTestCase):
         self.variant = closed(exit_ts=1200.0, pnl_usd=-3.0, pnl_pct=-30.0, reason="stop")
 
     def test_divergent_reclose_keeps_first_result_and_records_variant(self):
-        for _ in range(2):  # drugi raz nie duplikuje konfliktu ani zdarzenia
+        for _ in range(2):  # the second time it does not duplicate the conflict or the event
             result = self.repo.close_position(self.variant)
         self.assertFalse(result.created)
         self.assertEqual(result.differences, ("exit_ts", "pnl_pct", "pnl_usd", "reason"))
@@ -320,15 +320,15 @@ class ConflictAndCorrectionTests(LedgerTestCase):
         self.assertEqual(conflict["differences"]["pnl_usd"], {"stored": 1.0, "rejected": -3.0})
         kinds = [e["kind"] for e in self.repo.pending_events()]
         self.assertEqual(kinds, ["trade_closed", "conflict_recorded"])
-        self.assertTrue(any("konflikt" in r for r in self.repo.live_entry_blockers()))
+        self.assertTrue(any("conflict" in r for r in self.repo.live_entry_blockers()))
 
     def test_resolution_is_recorded_and_cannot_be_changed(self):
         self.repo.close_position(self.variant)
         cid = self.repo.conflicts()[0]["conflict_id"]
-        self.repo.resolve_conflict(cid, "pierwszy zapis poprawny")
-        self.repo.resolve_conflict(cid, "pierwszy zapis poprawny")
+        self.repo.resolve_conflict(cid, "the first write is correct")
+        self.repo.resolve_conflict(cid, "the first write is correct")
         with self.assertRaises(LedgerConflict):
-            self.repo.resolve_conflict(cid, "inaczej")
+            self.repo.resolve_conflict(cid, "otherwise")
         with self.assertRaises(UnknownEvent):
             self.repo.resolve_conflict("ghost", "x")
         self.assertEqual(self.repo.conflicts(), [])
@@ -337,7 +337,7 @@ class ConflictAndCorrectionTests(LedgerTestCase):
     def test_correction_is_audited_idempotent_and_emits_event(self):
         self.repo.close_position(self.variant)
         cid = self.repo.conflicts()[0]["conflict_id"]
-        args = ("fix-1", self.tid, {"pnl_usd": -3.0, "pnl_pct": -30.0}, "dane z łańcucha")
+        args = ("fix-1", self.tid, {"pnl_usd": -3.0, "pnl_pct": -30.0}, "data from the chain")
         self.assertTrue(self.repo.correct_trade(*args, conflict_id=cid))
         version = self.repo.version()
         self.assertFalse(self.repo.correct_trade(*args, conflict_id=cid))
@@ -394,7 +394,7 @@ class ReadTests(LedgerTestCase):
             cursor = page.next_cursor
             if cursor is None:
                 return seen
-        self.fail("paginacja się nie kończy")
+        self.fail("pagination never ends")
 
     def test_newest_first_keeps_write_order_for_equal_timestamps(self):
         self.assertEqual(self.walk(), ["e", "c", "d", "b", "a"])
@@ -550,7 +550,7 @@ class TrainingAndOutboxTests(LedgerTestCase):
         self.assertFalse(self.repo.mark_event_delivered(first))
         self.repo.mark_event_failed(first, "late")
         self.assertEqual(len(self.repo.pending_events()), 2)
-        self.assertEqual(self.count("ledger_outbox"), 3)  # zdarzeń nie kasujemy
+        self.assertEqual(self.count("ledger_outbox"), 3)  # we do not delete events
         for call in (lambda: self.repo.mark_event_delivered("ghost"),
                      lambda: self.repo.mark_event_failed("ghost", "x")):
             with self.assertRaises(UnknownEvent):

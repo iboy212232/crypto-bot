@@ -1,6 +1,6 @@
 """SQLite event store for decision snapshots and later trade outcomes."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - connect
 # - record_decision
 # - label_outcome
@@ -484,7 +484,7 @@ def rejections_summary(db_path=DEFAULT_DB, period: int | None = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Stage 1 (Etap 1): Strategy Contract — manifests & signals
+# Stage 1 (Stage 1): Strategy Contract — manifests & signals
 # ---------------------------------------------------------------------------
 
 def record_strategy_manifest(manifest, db_path=DEFAULT_DB):

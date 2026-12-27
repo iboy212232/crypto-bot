@@ -127,7 +127,7 @@ def compare(rows,paths,known,initials,events,watches):
     all_rows=history+[x for _,x in pending]
     return dict(assessed=len(rows),covered=covered,examples=len(all_rows),scored=scored,
                 examples_sell=sum(x[1]>0 for x,_ in all_rows),ready=train(all_rows) is not None,
-                variants=[summary(n,v) for n,v in zip(('Baza 25%','Dev Guard','Dev Guard 25','Dev ML'),results)])
+                variants=[summary(n,v) for n,v in zip(('Database 25%','Dev Guard','Dev Guard 25','Dev ML'),results)])
 
 
 def report(root,store,data,paths,wallets,started):

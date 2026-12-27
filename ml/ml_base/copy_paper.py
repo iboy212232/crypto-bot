@@ -500,10 +500,10 @@ class PaperPositionManager:
         self.db_path = db_path
 
     def missed_exits(self) -> list[dict]:
-        """Sprzedaże portfeli bez papierowego wykonania, gdy pozycja nadal jest otwarta.
+        """Wallet sells without a paper execution, when the position is still open.
 
-        Zwraca sygnały gotowe do ponowienia, od najstarszego. Liczą się tylko decyzje
-        nowsze niż ostatnie kupno: starsze dotyczą poprzedniej, zamkniętej pozycji.
+        Returns signals ready to retry, from the oldest. Only decisions count
+        newer than the last buy: older ones concern the previous, closed position.
         """
         con = connect(self.db_path)
         try:
@@ -523,7 +523,7 @@ class PaperPositionManager:
         out = []
         for row in rows:
             snapshot = json.loads(row["input_snapshot"])
-            # Bez pewnych danych o sprzedaży portfela ponowienie nic nie zmieni.
+            # Without reliable data on the wallet sale a retry will change nothing.
             hopeless = {REASON_DATA_UNAVAILABLE, REASON_FINALITY_UNKNOWN, REASON_NO_SIZING_DATA}
             if (snapshot.get("event_type") in (EVENT_SELL, EVENT_REDUCE, EVENT_CLOSE)
                     and not hopeless & set(json.loads(row["reason_codes"] or "[]"))):

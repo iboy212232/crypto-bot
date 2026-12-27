@@ -66,7 +66,7 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
         eng.watch[pool] = {"p": p, "safe": None}
         src = MagicMock()
         src.multi.return_value = [p]
-        src.safe.side_effect = [(False, "RPC: brak odpowiedzi"), (True, "ok")]
+        src.safe.side_effect = [(False, "RPC: no response"), (True, "ok")]
         with (
             patch("dex_bot.record_rejection") as rejected,
             patch.object(dex_bot, "memory", None),
@@ -125,9 +125,9 @@ class Stage7RuntimeIntegrationTests(unittest.TestCase):
             self.assertEqual(eng2.done_pools(), {"poolZ", "poolW"})
 
     def test_provider_error_vs_confirmed_risk_mapping(self):
-        self.assertEqual(_rejection_code_for("GMGN: brak danych bezpieczeństwa"), "PROVIDER_UNAVAILABLE")
+        self.assertEqual(_rejection_code_for("GMGN: no safety data"), "PROVIDER_UNAVAILABLE")
         self.assertEqual(_rejection_code_for("RugCheck danger: ['x']"), "RISK_FLAG")
-        self.assertEqual(_rejection_code_for("mint authority aktywny"), "MINT_AUTHORITY")
+        self.assertEqual(_rejection_code_for("mint authority active"), "MINT_AUTHORITY")
 
     def test_rejection_code_for_cheap_reason(self):
         code, _ = _cheap_rejection_reason({"liq": 1, "age": 10, "sells": 5, "buyers": 5, "price": 1.0})

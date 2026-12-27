@@ -1829,7 +1829,7 @@ function render(s) {
     : s.status === 'external' ? `● running outside the dashboard (PID ${s.ext_pid})` : '○ stopped';
   $('status').className = live ? 'pos' : 'dim';
   $('age').textContent = s.state_age === null ? '' :
-    `stan: ${s.state_age < 90 ? s.state_age + ' s' : s.state_age < 5400 ? Math.round(s.state_age / 60) + ' min'
+    `state: ${s.state_age < 90 ? s.state_age + ' s' : s.state_age < 5400 ? Math.round(s.state_age / 60) + ' min'
       : s.state_age < 172800 ? (s.state_age / 3600).toFixed(1) + ' h' : (s.state_age / 86400).toFixed(1) + ' d'} ago`;
   $('start').disabled = s.status !== 'stopped';
   $('stop').disabled = s.status !== 'running';
@@ -1868,7 +1868,7 @@ function render(s) {
   $('card_wallet').classList.toggle('broke', cash < 1);
   const total = s.paper.lifetime_pnl_usd ?? s.paper.pnl_usd;
   const result = `Today ${nstr(s.paper.today_pnl_usd, 2)}$. Total ${nstr(total, 2)}$ (${pct(s.paper.return_pct)}). ` +
-    (s.paper.n ? `In history ${s.paper.n} trades, ${s.paper.win}% wygranych.`
+    (s.paper.n ? `In history ${s.paper.n} trades, ${s.paper.win}% wins.`
                : 'No trades in the current history.');
   const locked = s.paper.open_cost_usd ? ` In open positions: ${nstr(s.paper.open_cost_usd, 2)}$.` : '';
   $('c_paper_s').textContent = result + locked + (cash < 1 ? ' The bot will not open new positions until you deposit money.' : '');
@@ -1878,11 +1878,11 @@ function render(s) {
   const st = s.stage || {};
   $('c_stage').textContent = st.enabled ? `Stage ${st.stage}` : 'disabled';
   $('c_stage_s').textContent = st.enabled
-    ? `${fmtMoney(st.caps.trade_sol)} / poz. · max ${st.caps.max_open} · loss ${fmtMoney(st.caps.loss_sol)} · czyste ${st.clean_streak}/${st.clean_needed}`
+    ? `${fmtMoney(st.caps.trade_sol)} / poz. · max ${st.caps.max_open} · loss ${fmtMoney(st.caps.loss_sol)} · clean ${st.clean_streak}/${st.clean_needed}`
     : 'LIVE_STAGE not set';
   $('promote_btn').style.display = st.enabled && st.promotion_suggested ? '' : 'none';
   const sh = s.shadow || {};
-  $('c_shadow').textContent = sh.n ? (sh.share_quote_worse == null ? `${sh.n} wierszy` : `${Math.round(sh.share_quote_worse * 100)}% gorzej`) : '—';
+  $('c_shadow').textContent = sh.n ? (sh.share_quote_worse == null ? `${sh.n} rows` : `${Math.round(sh.share_quote_worse * 100)}% worse`) : '—';
   $('c_shadow').className = 'v ' + (sh.share_quote_worse == null ? '' : sh.share_quote_worse > 0.6 ? 'neg' : sh.share_quote_worse > 0.3 ? 'warn' : 'pos');
   $('c_shadow_s').textContent = sh.n ? `Jupiter quote worse than paper in this many samples (of ${sh.n}) · median gap ${sh.median_gap_pct == null ? '—' : sh.median_gap_pct.toFixed(1) + ' pkt'} · no route ${sh.no_route}` : 'no data';
   $('c_live').className = 'v ' + cls(s.live_net);
@@ -1906,7 +1906,7 @@ function render(s) {
   setHTML('c_scan', scanner.available ? `<div class="scanfun">${[['pools_fetched','Fetched','pools fetched from sources in the last scan cycle','sc-f'],['evaluated','Evaluated','checked by filters','sc-e'],['rejected','Rejected','dropped out at the filters (reasons in the Scanner tab)','sc-r'],['shortlisted','Shortlist','passed the filters, entry candidates','sc-s'],['entered','Entries','positions opened in this cycle','sc-g']].map(([k,l,t,c]) => `<div class="${c}" title="${t}"><b>${sc[k] ?? 0}</b><span>${l}</span></div>`).join('<i>›</i>')}</div>` : '—');
   $('c_scan_s').className = 's' + (scanner.available && scanner.stale ? ' neg' : '');
   $('c_scan_s').textContent = scanner.available
-    ? `last cycle ${scanner.last_scan_age ?? '?'}s ago · ${scanner.stale ? 'SCANNER STUCK (no fresh cycles)' : 'running'}${sc.evaluated ? ` · odrzucono ${Math.round(100 * (sc.rejected ?? 0) / sc.evaluated)}% of evaluated` : ' · nothing evaluated yet'}`
+    ? `last cycle ${scanner.last_scan_age ?? '?'}s ago · ${scanner.stale ? 'SCANNER STUCK (no fresh cycles)' : 'running'}${sc.evaluated ? ` · rejected ${Math.round(100 * (sc.rejected ?? 0) / sc.evaluated)}% of evaluated` : ' · nothing evaluated yet'}`
     : (scanner.reason || 'module unavailable');
   if ($('sc_total')) {
     $('sc_total').textContent = scanner.available ? (scanner.events_total ?? 0) : '—';
@@ -2323,7 +2323,7 @@ let memEnabled = true;
 async function memLoad() {
   const m = await adminCall('/api/admin/memory');
   memEnabled = m.enabled;
-  $('a_mem').textContent = `Memory ${m.enabled ? 'ENABLED (blocks entries)' : 'DISABLED (only records results)'}: ${m.lessons} lekcji, ${m.events} events.`;
+  $('a_mem').textContent = `Memory ${m.enabled ? 'ENABLED (blocks entries)' : 'DISABLED (only records results)'}: ${m.lessons} lessons, ${m.events} events.`;
 }
 $('a_mem_toggle').onclick = async () => {
   try { await adminCall('/api/admin/memory/toggle', {enabled: !memEnabled}); await memLoad(); adminMsg('Changed, the bot will notice within about 5 s'); }
@@ -2346,13 +2346,13 @@ $('a_mem_file').onchange = async (ev) => {
     const data = JSON.parse(await f.text());
     const replace = confirm('OK = replace the whole memory with the import; Cancel = merge with the current one.');
     const j = await adminCall('/api/admin/memory/import', {data, replace});
-    await memLoad(); adminMsg(`Zaimportowano ${j.lessons} lekcji i ${j.events} events`);
+    await memLoad(); adminMsg(`Imported ${j.lessons} lessons and ${j.events} events`);
   } catch (e) { adminMsg(e.message, true); }
 };
 $('a_mem_clear').onclick = async () => {
-  const c = prompt('Delete the whole memory? Export first. Type: WYCZYSC PAMIEC');
+  const c = prompt('Delete the whole memory? Export first. Type: CLEAR MEMORY');
   if (!c) return;
-  try { const j = await adminCall('/api/admin/memory/clear', {confirm: c}); await memLoad(); adminMsg(`Deleted ${j.lessons} lekcji i ${j.events} events`); }
+  try { const j = await adminCall('/api/admin/memory/clear', {confirm: c}); await memLoad(); adminMsg(`Deleted ${j.lessons} lessons and ${j.events} events`); }
   catch (e) { adminMsg(e.message, true); }
 };
 async function adminLoad() {
@@ -2365,7 +2365,7 @@ async function adminLoad() {
 
 /* ---- Settings: field descriptions (human labels, units, help, warnings) ---- */
 const ST_FIELDS = {
-  TRADE_RETENTION_DAYS: {group: 'st_trade', label: 'Trade retention', unit: 'dni', step: '1',
+  TRADE_RETENTION_DAYS: {group: 'st_trade', label: 'Trade retention', unit: 'days', step: '1',
     help: '0 disables retention. After the restart older PAPER trades go to the archive and older LIVE CSV rows are deleted.',
     warn: v => v > 0 ? 'Before changing, make a backup of the history and the LIVE CSV file.' : ''},
   MIN_AGE_MIN: {group: 'st_trade', label: 'Minimum token age', unit: 'min', step: '0.5',
@@ -2413,7 +2413,7 @@ const ST_FIELDS = {
   NTFY_ENABLED: {group: 'st_ntfy', label: 'Notifications', kind: 'select',
     options: {off: ['Disabled'], on: ['Enabled']},
     help: 'Sends notifications to the ntfy app on your phone.'},
-  NTFY_TOPIC: {group: 'st_ntfy', label: 'ntfy topic', kind: 'text', placeholder: 'e.g. cryptobot-alerty',
+  NTFY_TOPIC: {group: 'st_ntfy', label: 'ntfy topic', kind: 'text', placeholder: 'e.g. cryptobot-alerts',
     help: 'You subscribe to the same topic in the ntfy app. Letters, digits, - and _ (up to 64 characters).'},
   NTFY_QUIET: {group: 'st_ntfy', label: 'Quiet hours', kind: 'quiet',
     help: 'During these hours (server time) regular notifications wait. Critical ones always arrive. Empty = no quiet hours.'},
@@ -3208,7 +3208,7 @@ function ssRender() {
   $('ss_day').innerHTML = D.days.map(x => `<option value="${x.day}">${x.day}</option>`).reverse().join('');
   ssBars($('ss_days'), D.days.slice(-60).map(x => ({label: x.day.slice(5), v: x.pnl, day: x.day, tip: `${x.day}: ${x.pnl} ${D.unit}, ${x.trades} trades, win ${x.win_rate}%`})), i => ssLoad(i.day));
   const per = (el, arr, unit) => { ssBars($(el + '_b'), arr.slice(-24).map(x => ({label: x.period.slice(unit), v: x.pnl, tip: `${x.period}: ${x.pnl} ${D.unit}, ${x.trades} trades, win ${x.win_rate}%`})));
-    ssTable($(el + '_t'), ['Period', 'Dni', 'Trades', 'Win', 'PnL'], arr.slice().reverse().map(x => [x.period, x.days, x.trades, x.win_rate + '%', ssPnl(x.pnl)])); };
+    ssTable($(el + '_t'), ['Period', 'Days', 'Trades', 'Win', 'PnL'], arr.slice().reverse().map(x => [x.period, x.days, x.trades, x.win_rate + '%', ssPnl(x.pnl)])); };
   for (const [el, arr, u] of [['ss_months', D.months, 2], ['ss_weeks', D.weeks, 5]]) {
     if (!$(el + '_b')) $(el).innerHTML = '<div id="' + el + '_b"></div><div id="' + el + '_t" style="max-height:220px;overflow:auto;margin-top:8px"></div>';
     per(el, arr, u);
@@ -3393,7 +3393,7 @@ const microAI = (() => {
   }
   function render(){
     const r=data.report,m=r.model;
-    $('mi_period').textContent='Entries from '+date(data.start)+' do '+date(data.stop)+' · test od '+date(m.split);
+    $('mi_period').textContent='Entries from '+date(data.start)+' to '+date(data.stop)+' · test from '+date(m.split);
     $('mi_stats').innerHTML=card('Swaps',num(r.swaps),num(r.decoded)+' decoded transactions')+
       card('Wallets with swaps',num(data.wallets.filter(w=>w.swaps).length),'z '+num(r.wallets)+' watched')+
       card('Fast sales',pct(r.fast/r.entries),num(r.fast)+' z '+num(r.entries)+' entries')+
@@ -3459,7 +3459,7 @@ const microAI = (() => {
         '<section class="mi-section"><h3>Queue progress · '+(total?num((total-(s.pending||0))*100/total,2)+'%':'—')+'</h3>'+
         '<progress aria-label="Processed windows" value="'+(total-(s.pending||0))+'" max="'+(total||1)+'"></progress><small>Last database write · '+adminTime(d.updated)+'</small>'+
         d.limits.map(l=>'<p class="warn">'+esc(l.source)+' · paused until '+adminTime(l.until)+'</p>').join('')+
-        '<div class="mi-scroll">'+table(['Source','HTTP','Zapytania'],d.requests.map(r=>[esc(names[r.source]||r.source),r.status||'No response',num(r.n)]))+'</div></section>';
+        '<div class="mi-scroll">'+table(['Source','HTTP','Queries'],d.requests.map(r=>[esc(names[r.source]||r.source),r.status||'No response',num(r.n)]))+'</div></section>';
     } catch(e){collectorState(null);$('mi_progress').textContent=e.message;} finally{running=false;}
   }
   function tab(name){
@@ -3545,7 +3545,7 @@ const strategyLab = (() => {
     g+='<text x="78" y="208">Start</text><text x="'+(w-16)+'" text-anchor="end" y="208">'+data.n+' closes</text></svg>';
     $('labplot').innerHTML=v.available?'<p style="color:#91a6c7">┄ Unchanged on the same sample · '+fmt(last(v)-v.delta,' USD')+'　<span style="color:#38d8ac">━ '+esc(v.name)+' · '+fmt(last(v),' USD')+'</span></p>'+g:'<p>Waiting for the first entries with data for this variant.</p>';
     $('labmiss').innerHTML='<b>Missed gains</b> '+fmt(v.lost,' USD')+' · '+v.missed+' entries　 <b>Avoided losses</b> '+fmt(v.saved,' USD')+(v.top.length?'<p>Largest missed gains</p>'+ranking(v.top):'');
-    $('labrows').innerHTML=table(['Variant','Dane','Entries','Wins','Avg. net','Net USD','Δ USD','Missed gains USD','Avoided losses USD'],data.variants.map((x,j)=>['<button data-lab="'+j+'" aria-pressed="'+(j===i)+'">'+esc(x.name)+'</button>',x.available,x.n,x.wins,signed(x.avg,'%'),signed(x.available?last(x):null),signed(x.available?x.delta:null),fmt(x.available?x.lost:null),fmt(x.available?x.saved:null)]),i);
+    $('labrows').innerHTML=table(['Variant','Data','Entries','Wins','Avg. net','Net USD','Δ USD','Missed gains USD','Avoided losses USD'],data.variants.map((x,j)=>['<button data-lab="'+j+'" aria-pressed="'+(j===i)+'">'+esc(x.name)+'</button>',x.available,x.n,x.wins,signed(x.avg,'%'),signed(x.available?last(x):null),signed(x.available?x.delta:null),fmt(x.available?x.lost:null),fmt(x.available?x.saved:null)]),i);
   }
   let scope='live';
   const cupColors=['#91a6c7','#38d8ac','#f9b561','#b7a3ff','#61bafa'];
@@ -3663,7 +3663,7 @@ const strategyLab = (() => {
     }
     $('memofwd').innerHTML=result(b.forward);
     if(k==='path' && b.variants){
-      $('memofwd').innerHTML+='<h4>PAPER od '+stamp(report.started)+'</h4>'+
+      $('memofwd').innerHTML+='<h4>PAPER from '+stamp(report.started)+'</h4>'+
         '<p>New forecasts +50% before the stop. Stop risk below 25%. Each variant has a separate 10 USD position. With costs ≥100% we assume a full loss.</p>'+
         table(['Threshold','Evaluated','Positions','Wins','Hit rate','Net USD','Median USD','Drawdown USD'],
           b.variants.map(v=>[v.level+'%',v.assessed,v.n,v.wins,rate(v.wins,v.n),signed(v.usd,''),v.n?signed(v.med,''):'—',fmt(v.dd,'')]));

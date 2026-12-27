@@ -1,37 +1,37 @@
-# Solscan • historia i trening lokalny
+# Solscan • history and local training
 
-Uruchamiaj z katalogu cryptobot-main, w środowisku Python 3.12 z zależnościami projektu. Moduł nie wymaga uruchomienia bota ani dostępu do jego baz. Nie składa zleceń.
+Run from the cryptobot-main directory, in a Python 3.12 environment with the project dependencies. The module does not require the bot to run or access to its databases. It places no orders.
 
 ```bash
 python -m pip install -r requirements.txt -r ml/requirements-ml.txt
 python -m ml.solscan --help
 ```
 
-Ustaw SOLSCAN_API_KEY w środowisku lub lokalnym pliku .env. Nie wklejaj klucza do parametrów programu. Wymagany jest dostęp do właściwych metod Solscan Pro API. W zależności od planu zapytania mogą generować koszty.
+Ustaw SOLSCAN_API_KEY in the environment or a local .env file. Do not paste the key into program parameters. Access to the relevant Solscan Pro API methods is required. Depending on the plan, requests may incur costs.
 
-## Uruchomienie
+## Running
 
-Pierwszy przykład pobiera do 20 stron historii wybranego tokena w jednym cyklu. Podstaw publiczny adres mint. Przy dużej liczbie transakcji powtórz polecenie, aby pobrać kolejne strony.
+The first example fetches up to 20 pages of the history of the chosen token in one cycle. Put in the public mint address. With a large number of transactions repeat the command to fetch further pages.
 
 ```bash
-python -m ml.solscan --token ADRES_MINT --hours 6 --dir ml/data/jeden
+python -m ml.solscan --token MINT_ADDRESS --hours 6 --dir ml/data/single
 python -m ml.solscan --auto --limit 3 --interval 900 --budget 20 --dir ml/data/trendy
-python -m ml.solscan --wallets ../axiom-portfele.txt --interval 900 --budget 20 --dir ml/data/axiom
+python -m ml.solscan --wallets ../axiom-wallets.txt --interval 900 --budget 20 --dir ml/data/axiom
 python -m ml.solscan --offline --dir ml/data/axiom
 ```
 
-- **token** pobiera [swapy tokena](https://pro-api.solscan.io/pro-api-docs/v2.0/refe/v2-token-defi-activities).
-- **auto** wybiera tokeny z [rankingu godzinnego](https://pro-api.solscan.io/pro-api-docs/v2.0/refe/v2-token-trending). Historyczne wyniki tej grupy są obciążone doborem tokenów popularnych w chwili pobierania.
-- **wallets** czyta TXT z adresami albo JSON Axioma z polem trackedWalletAddress. Do połowy limitu zapytań przeznacza na [historię portfeli](https://pro-api.solscan.io/pro-api-docs/v2.0/refe/v2-account-defi-activities). Wybiera ostatnio kupowane tokeny i pobiera ich historię rynkową. Przy 556 adresach i limicie 20 pierwszy obieg to co najmniej 56 cykli. Lista jest odczytywana na początku każdego cyklu.
-- **offline** przelicza raport i model bez dostępu do API.
+- **token** fetches [token swaps](https://pro-api.solscan.io/pro-api-docs/v2.0/refe/v2-token-defi-activities).
+- **auto** picks tokens from [the hourly ranking](https://pro-api.solscan.io/pro-api-docs/v2.0/refe/v2-token-trending). Historical results of this group are biased by the selection of tokens that are popular at fetch time.
+- **wallets** reads a TXT with addresses or an Axiom JSON with a trackedWalletAddress field. Up to half of the request limit goes to [wallet history](https://pro-api.solscan.io/pro-api-docs/v2.0/refe/v2-account-defi-activities). Picks the recently bought tokens and fetches their market history. With 556 addresses and a limit of 20 the first pass is at least 56 cycles. The list is read at the start of every cycle.
+- **offline** recomputes the report and the model without API access.
 
-Bez interval program kończy się po jednym cyklu. Z interval czeka podaną liczbę sekund po każdym cyklu. Ctrl+C zatrzymuje proces. Limit budget dotyczy zapytań w cyklu, nie kosztów całej sesji. Dla interwału 900 s i limitu 20 to do 1920 zapytań na dobę. Brak uprawnień przerywa program. Przy 429, błędzie serwera lub problemach z siecią pętla ponawia pracę w kolejnym cyklu.
+Without interval the program ends after one cycle. With interval it waits the given number of seconds after each cycle. Ctrl+C stops the process. The budget limit applies to requests per cycle, not to the cost of the whole session. For an interval of 900 s and a limit of 20 that is up to 1920 requests per day. Missing permissions abort the program. On a 429, a server error or network problems the loop retries in the next cycle.
 
-## Dane i wyniki
+## Data and results
 
-Jeden katalog oznacza jeden eksperyment i jeden proces zapisujący. Użyj nowego katalogu dla innego okresu lub niezależnego modelu. Parametr hours określa początkowe okno dla nowego adresu. Wcześniej dodane tokeny pozostają w rotacji, limit określa liczbę wybieranych kandydatów na cykl. Z czasem rośnie rozmiar bazy i koszt przeliczania. Sprawdzaj postęp czasowy w minutes.csv, szczególnie dla bardzo aktywnych tokenów.
+One directory means one experiment and one writing process. Use a new directory for another period or an independent model. The hours parameter sets the initial window for a new address. Previously added tokens stay in rotation, the limit sets the number of candidates picked per cycle. Over time the database size and the recomputation cost grow. Check the time progress in minutes.csv, especially for very active tokens.
 
-- history.sqlite3 zawiera historię swapów (trades), zakupy wskazujące tokeny (discoveries), zakresy danych (coverage) i postęp (jobs). Pole unfinished obejmuje zadania z niedokończonym oknem. Pobieranie idzie od najstarszej strony, po 100 rekordów. Zakończenie strony i zapis danych następują w jednej transakcji SQLite.
-- minutes.csv pokazuje czas końca minuty UTC, medianę cen transakcyjnych, liczbę swapów, unikalne adresy i wolumeny w walucie kwotowanej. Przetwarzane są zewnętrzne trasy swapów względem SOL/WSOL, USDC lub USDT. Inne pary są pomijane. Identyczne swapy w jednej transakcji mogą zostać zliczone jako jeden.
-- report.json zawiera stan treningu, parametry modelu i ostatnie oszacowania z czasem obserwacji. Nie są to aktualne kursy. Model wspólny dla rynków uczy się od nowa po cyklu. Wymaga minimum 100 przykładów, 60 treningowych, 20 testowych i obu klas w treningu. Wykorzystuje pięć kolejnych minut i przewiduje, czy mediana ceny pięć minut później będzie wyższa. Brakujące minuty przerywają próbkę. Około 20% najnowszych przykładów służy do oceny, z odstępem chroniącym przed przenikaniem przyszłych wyników do treningu.
-- Porównaj brier z baseline_brier. Im niżej, tym lepiej. Punkt odniesienia to stała częstość wzrostów w zbiorze treningowym. Wynik nie uwzględnia poślizgu, opłat ani możliwości wykonania transakcji. Model nie wpływa na PAPER ani LIVE.
+- history.sqlite3 holds the swap history (trades), buys pointing to tokens (discoveries), data ranges (coverage) and progress (jobs). The unfinished field covers tasks with an unfinished window. Fetching goes from the oldest page, 100 records at a time. Finishing a page and writing the data happen in one SQLite transaction.
+- minutes.csv shows the UTC minute end time, the median of trade prices, the number of swaps, unique addresses and volumes in the quote currency. External swap routes against SOL/WSOL, USDC or USDT are processed. Other pairs are skipped. Identical swaps in one transaction may be counted as one.
+- report.json holds the training state, the model parameters and the latest estimates with the observation time. These are not current rates. The shared market model is retrained after each cycle. It needs at least 100 examples, 60 for training, 20 for testing and both classes in training. It uses five consecutive minutes and predicts whether the median price five minutes later will be higher. Missing minutes break a sample. About 20% of the newest examples are used for evaluation, with a gap that protects against future results leaking into training.
+- Compare the brier with the baseline_brier. The lower the better. The reference point is the constant rate of rises in the training set. The result ignores slippage, fees and the feasibility of execution. The model does not affect PAPER or LIVE.

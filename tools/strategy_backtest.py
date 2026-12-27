@@ -1,6 +1,6 @@
-"""Backtest filtrów wejścia na eksporcie paper. Użycie: python tools/strategy_backtest.py <server_export>
-CI: bootstrap z klastrami po puli (ramiona jednej puli nie są niezależne). Walk-forward: próg wybierany na
-pierwszych 60% czasu, oceniany na ostatnich 40%."""
+"""Backtest of entry filters on the paper export. Usage: python tools/strategy_backtest.py <server_export>
+CI: bootstrap with clusters by pool (arms of one pool are not independent). Walk-forward: threshold chosen on
+the first 60% of the time, evaluated on the last 40%."""
 import random
 import sys
 from collections import defaultdict
@@ -10,7 +10,7 @@ from strategy_data import load_dataset
 
 def parse(b):
     p = dict(x.split(":", 1) for x in (b or "").split("|")[1:] if ":" in x)
-    return tuple(p.get(key) or "brak" for key in ("liq", "age", "m5"))
+    return tuple(p.get(key) or "none" for key in ("liq", "age", "m5"))
 
 
 def feats(r):
@@ -30,7 +30,7 @@ def stats(rows):
 
 
 def ci(rows, key="pnl_usd", iters=2000, seed=1):
-    """95% CI średniej, bootstrap po pulach."""
+    """95% CI of the mean, bootstrap by pool."""
     g = defaultdict(list)
     for r in rows:
         g[r["pool"]].append(r[key])
@@ -55,12 +55,12 @@ def line(name, rows, base=None):
     lo, hi = ci(rows)
     pools = len({r["pool"] for r in rows})
     return (f"{name:34s} N={s['n']:4d} pule={pools:3d} E={s['e']:+6.2f}$ [{lo:+5.2f};{hi:+5.2f}] "
-            f"win={s['win']*100:4.1f}% PF={s['pf']:4.2f} suma={s['sum']:+7.0f}$")
+            f"win={s['win']*100:4.1f}% PF={s['pf']:4.2f} sum={s['sum']:+7.0f}$")
 
 
 def first_arm_per_pool(rows):
     seen, out = set(), []
-    for r in rows:  # już posortowane po entry_ts
+    for r in rows:  # already sorted by entry_ts
         if r["pool"] not in seen:
             seen.add(r["pool"])
             out.append(r)
@@ -72,23 +72,23 @@ def main(d):
     cut = int(len(rows) * 0.6)
     train, test = rows[:cut], rows[cut:]
     sets = {
-        "wszystko": lambda r: True,
+        "all": lambda r: True,
         "liq>=10k": lambda r: r["liqb"] in ("10-30k", "30-100k", "100k+"),
         "liq>=30k": lambda r: r["liqb"] in ("30-100k", "100k+"),
-        "age>=30m(?)": lambda r: r["ageb"] not in ("brak", "<30m"),
-        "bez buy_flow": lambda r: r["arm"] != "buy_flow",
-        "tylko dip_after_pump": lambda r: r["arm"] == "dip_after_pump",
+        "age>=30m(?)": lambda r: r["ageb"] not in ("none", "<30m"),
+        "without buy_flow": lambda r: r["arm"] != "buy_flow",
+        "only dip_after_pump": lambda r: r["arm"] == "dip_after_pump",
         "mint=...pump": lambda r: r["pump"],
         "mint!=pump": lambda r: not r["pump"],
         "m5 30+": lambda r: r["m5b"] == "30+",
-        "m5 <10": lambda r: r["m5b"] not in ("brak", "10-30", "30+"),
+        "m5 <10": lambda r: r["m5b"] not in ("none", "10-30", "30+"),
     }
-    print("kubełki:", sorted({r["liqb"] for r in rows}), sorted({r["ageb"] for r in rows}), sorted({r["m5b"] for r in rows}))
-    for title, data in (("CAŁOŚĆ", rows), ("TRAIN 60%", train), ("TEST 40%", test), ("1 ramię/pulę", first_arm_per_pool(rows))):
+    print("buckets:", sorted({r["liqb"] for r in rows}), sorted({r["ageb"] for r in rows}), sorted({r["m5b"] for r in rows}))
+    for title, data in (("ALL", rows), ("TRAIN 60%", train), ("TEST 40%", test), ("1 arm/pool", first_arm_per_pool(rows))):
         print(f"\n== {title} ==")
         for n, f in sets.items():
             print(line(n, [r for r in data if f(r)]))
-    print("\n== po kubełku płynności x dzień (suma $, N) ==")
+    print("\n== by liquidity bucket x day (sum $, N) ==")
     import datetime
     by = defaultdict(list)
     for r in rows:

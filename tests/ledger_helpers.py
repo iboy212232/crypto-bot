@@ -1,4 +1,4 @@
-"""Wspólne dane i baza testów ledgera. Każdy test ma własny plik tymczasowy."""
+"""Shared data and database of the ledger tests. Every test has its own temporary file."""
 
 import sqlite3
 import tempfile
@@ -68,7 +68,7 @@ class LedgerTestCase(unittest.TestCase):
         return repo
 
     def restart(self):
-        """Symuluje nowy proces: poprzedni piszący znika, powstaje nowy."""
+        """Simulates a new process: the previous writer disappears, a new one appears."""
         self.repo.close()
         self.repo = self.writer()
         return self.repo
@@ -104,10 +104,10 @@ class LedgerTestCase(unittest.TestCase):
 
 
 def use_temp_ledger(testcase):
-    """Ustawia ``DEX_LEDGER_DB`` na pusty plik tymczasowy dla całego testu.
+    """Sets ``DEX_LEDGER_DB`` to an empty temporary file for the whole test.
 
-    Silnik z ``persist=True`` otwiera ledger z tej ścieżki, więc test nigdy nie
-    dotyka prawdziwej historii.
+    The engine with ``persist=True`` opens the ledger from this path, so the test never
+    touches the real history.
     """
     import os
     from unittest.mock import patch

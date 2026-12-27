@@ -1,9 +1,9 @@
-"""Powiadomienia ntfy: trwała kolejka, ponowienia, cisza nocna, deduplikacja.
+"""ntfy notifications: a durable queue, retries, quiet hours, deduplication.
 
-``emit`` tylko zapisuje wiersz (szybkie, bez sieci), więc nie spowalnia handlu.
-Wysyła wątek ``start_worker``. Treść to krótki tekst bez sekretów; wywołujący
-przekazują nazwy i powody, nigdy kluczy ani adresów portfela. Szablonów i
-szablonów nie ma. Zdarzenia można wyciszyć pojedynczo (NTFY_MUTE z panelu).
+``emit`` only writes a row (fast, no network), so it does not slow down trading.
+Sends the thread ``start_worker``. The content is a short text without secrets; the caller
+pass names and reasons, never keys or wallet addresses. Templates and
+there are no templates. Events can be muted individually (NTFY_MUTE from the dashboard).
 """
 
 import os
@@ -16,7 +16,7 @@ import requests
 
 from . import _connect, export
 
-# priorytet ntfy 1-5; krytyczne omijają ciszę nocną
+# ntfy priority 1-5; critical ones bypass quiet hours
 EVENTS = {
     "shadow_trade": (2, False), "shadow_problem": (4, False),
     "needs_review": (5, True), "kill_switch": (5, True), "execution_failed": (5, True),
@@ -33,14 +33,14 @@ _TABLE = """CREATE TABLE IF NOT EXISTS notifications(
 
 
 def config(path=None):
-    """Ustawienia ze sklepu (na żywo), a gdy ich brak - ze środowiska."""
+    """Settings from the store (live), and when missing - from the environment."""
     try:
         stored = export(path) if path or _has_store() else {}
     except Exception:
         stored = {}
     get = lambda k, d="": stored.get(k) or os.environ.get(k, d)
     return dict(enabled=get("NTFY_ENABLED", "off") == "on",
-                url=os.environ.get("NTFY_URL", "").strip(),     # tylko środowisko, patrz SCHEMA
+                url=os.environ.get("NTFY_URL", "").strip(),     # environment only, see SCHEMA
                 topic=get("NTFY_TOPIC"), quiet=get("NTFY_QUIET"),
                 muted={e for e in get("NTFY_MUTE").split(",") if e},
                 token=os.environ.get("NTFY_TOKEN", ""))
@@ -58,7 +58,7 @@ def _db(path=None):
 
 
 def in_quiet(spec, now=None):
-    """spec 'HH:MM-HH:MM' w czasie lokalnym (TZ kontenera); okno może przechodzić przez północ."""
+    """spec 'HH:MM-HH:MM' in local time (the container TZ); the window may pass through midnight."""
     if not spec:
         return False
     t = time.localtime(now)
@@ -68,11 +68,11 @@ def in_quiet(spec, now=None):
 
 
 def emit(event, key, title, body, path=None):
-    """Kolejkuje powiadomienie. ``key`` stabilnie identyfikuje zdarzenie (deduplikacja)."""
+    """Queues a notification. ``key`` stably identifies the event (deduplication)."""
     cfg = config(path)
     if not (cfg["enabled"] and cfg["url"] and cfg["topic"]) or event not in EVENTS:
         return False
-    if event in cfg["muted"] and event != "test":      # test z panelu zawsze przechodzi
+    if event in cfg["muted"] and event != "test":      # a test from the dashboard always passes
         return False
     priority, critical = EVENTS[event]
     con = _db(path)
@@ -88,7 +88,7 @@ def emit(event, key, title, body, path=None):
 
 
 def status(path=None):
-    """Podsumowanie dla panelu: bez tokenu, adres bez danych logowania."""
+    """Summary for the dashboard: without the token, the address without credentials."""
     cfg = config(path)
     parts = urlsplit(cfg["url"])
     host = parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1]).geturl() if cfg["url"] else ""
@@ -105,18 +105,18 @@ def _redact(text, cfg):
 
 
 def _post(cfg, row):
-    # Token tylko po HTTPS i bez userinfo w adresie; po http (np. ntfy w LAN) idzie bez tokenu.
+    # The token only over HTTPS and without userinfo in the address; over http (e.g. ntfy on the LAN) goes without the token.
     parts = urlsplit(cfg["url"])
     secure = parts.scheme == "https" and "@" not in parts.netloc
     headers = {"Authorization": f"Bearer {cfg['token']}"} if cfg["token"] and secure else {}
-    # JSON: ntfy przyjmuje UTF-8 w tytule, którego nagłówki HTTP nie unoszą. TLS: domyślnie weryfikowany.
+    # JSON: ntfy accepts UTF-8 in the title, which HTTP headers cannot carry. TLS: verified by default.
     return requests.post(cfg["url"].rstrip("/"), headers=headers, timeout=10,
                          allow_redirects=False, json=dict(
         topic=cfg["topic"], title=row["title"], message=row["body"], priority=row["priority"]))
 
 
 def deliver_due(path=None, now=None):
-    """Wysyła wymagalne wiersze. Zwraca liczbę wysłanych."""
+    """Sends the due rows. Returns the number sent."""
     cfg = config(path)
     if not (cfg["enabled"] and cfg["url"] and cfg["topic"]):
         return 0
@@ -130,8 +130,8 @@ def deliver_due(path=None, now=None):
                            "AND next_at <= ? AND (? = 0 OR critical = 1) "
                            "ORDER BY critical DESC, id LIMIT 20", (now, int(quiet))).fetchall()
         for row in rows:
-            # Claim: webui (send_test) i wątek bota czytają tę samą kolejkę; bez tego oba wyślą wiersz.
-            # Padnięty proces zwalnia claim sam - wiersz wraca po 60 s.
+            # Claim: webui (send_test) and the bot thread read the same queue; without this both will send the row.
+            # A crashed process releases its claim itself - the row returns after 60 s.
             if con.execute("UPDATE notifications SET next_at=? WHERE id=? AND next_at=?",
                            (now + 60, row["id"], row["next_at"])).rowcount != 1:
                 continue
@@ -144,7 +144,7 @@ def deliver_due(path=None, now=None):
                     sent += 1
                     continue
                 error = f"HTTP {resp.status_code}"
-                final = resp.status_code in (400, 401, 403, 404)   # ponawianie nie pomoże
+                final = resp.status_code in (400, 401, 403, 404)   # retrying will not help
             except requests.RequestException as e:
                 error, final = _redact(f"{type(e).__name__}: {e}", cfg), False
             status = "failed" if final or attempts >= MAX_ATTEMPTS else "retrying"
@@ -168,8 +168,8 @@ def history(limit=50, path=None):
 
 
 def send_test(path=None):
-    """Jawnie wywołane przez uprawnionego użytkownika; omija ciszę, każde wywołanie jest nowe."""
-    if emit("test", str(time.time()), "CryptoBot: test", "Powiadomienie testowe.", path):
+    """Explicitly invoked by an authorised user; bypasses quiet hours, every call is new."""
+    if emit("test", str(time.time()), "CryptoBot: test", "Test notification.", path):
         deliver_due(path)
     return history(1, path)
 
@@ -180,6 +180,6 @@ def start_worker(interval=5.0):
             try:
                 deliver_due()
             except Exception:
-                pass                          # sieć/baza nie mogą zatrzymać bota
+                pass                          # the network/database must not stop the bot
             time.sleep(interval)
     threading.Thread(target=loop, name="ntfy", daemon=True).start()

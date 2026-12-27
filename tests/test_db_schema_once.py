@@ -1,4 +1,4 @@
-"""Schemat bazy jest zakładany raz na plik w procesie, nie przy każdym połączeniu."""
+"""The database schema is created once per file in a process, not on every connection."""
 
 import os
 import tempfile
@@ -38,7 +38,7 @@ class SchemaOnceTests(unittest.TestCase):
             con.close()
 
     def test_file_emptied_in_place_gets_its_schema_again(self):
-        # Ten sam i-węzeł (system plików może go użyć ponownie po usunięciu pliku).
+        # The same inode (the filesystem may reuse it after the file is deleted).
         self.assertEqual(self.connect_n(1), 1)
         inode = os.stat(self.path).st_ino
         open(self.path, "wb").close()

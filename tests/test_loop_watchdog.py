@@ -46,9 +46,9 @@ class HeartbeatTests(unittest.TestCase):
                 self.assertEqual(self.hb.stage, "tick")
                 with self.hb.timed("pulse"):
                     self.t += 0.1
-        self.assertIn("INFO:dexbot:[czas] multi: 2.5 s", logs.output)
-        self.assertIn("DEBUG:dexbot:[czas] pulse: 0.1 s", logs.output)
-        self.assertIn("INFO:dexbot:[czas] tick: 2.6 s", logs.output)
+        self.assertIn("INFO:dexbot:[time] multi: 2.5 s", logs.output)
+        self.assertIn("DEBUG:dexbot:[time] pulse: 0.1 s", logs.output)
+        self.assertIn("INFO:dexbot:[time] tick: 2.6 s", logs.output)
         self.assertEqual(set(self.hb.done), {"tick", "multi", "pulse"})
 
     def test_stall_event_is_a_known_critical_notification(self):

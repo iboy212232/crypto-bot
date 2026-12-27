@@ -73,23 +73,23 @@ def control(db):
 
 def configure(path, data):
     if not isinstance(data, dict) or set(data) - (set(DEFAULTS) | {"revision"}):
-        raise ValueError("Nieznane ustawienie")
+        raise ValueError("Unknown setting")
     with connection(path, True) as db:
         cfg, row = control(db)
         if data.get("revision") != row["revision"] and data != {"mode": "paused"}:
-            raise ValueError("Ustawienia zmieniono w innym oknie. Odśwież panel.")
+            raise ValueError("The settings were changed in another window. Refresh the dashboard.")
         cfg.update({k:v for k,v in data.items() if k != "revision"})
         if cfg["mode"] not in ("paper", "paused", "shadow"):
-            raise ValueError("Ten przełącznik nie uruchamia prawdziwego handlu")
+            raise ValueError("This switch does not start real trading")
         for key in DEFAULTS.keys() - {"mode"}:
             low = 0 if key in ("slip_bps", "reserve", "ata", "close_fee", "delay_ms", "tip", "failed") else 1
             high = {"fee": 1_000_000, "slip_bps": 1000, "amount": 20_000_000,
                     "cu": 1_400_000, "ata": 1, "close_fee": 1_000_000, "delay_ms": 5000,
                     "max_cost_bps": 800, "tip": 1_000_000, "failed": 3}.get(key, START)
             if type(cfg[key]) is not int or not low <= cfg[key] <= high:
-                raise ValueError("Wartość poza zakresem: " + key)
+                raise ValueError("Value out of range: " + key)
         if cfg["reserve"] + cfg["amount"] + 2 * (cfg["fee"] + cfg["tip"]) > START:
-            raise ValueError("Zakup, opłaty i rezerwa przekraczają 0,1 SOL")
+            raise ValueError("The purchase, fees and reserve exceed 0.1 SOL")
         db.execute("UPDATE control SET config=?,revision=revision+1,changed=?",
                    (json.dumps(cfg), time.time()))
 
@@ -100,13 +100,13 @@ def today(ts):
 
 def blocked(account, cfg, now):
     if account["position"]:
-        return "Otwarta pozycja"
+        return "Open position"
     if START - account["cash"] >= cfg["loss"]:
-        return "Limit łączny"
+        return "Total limit"
     if account["high"] - account["cash"] >= cfg["drawdown"]:
-        return "Spadek od szczytu"
+        return "Drop from the peak"
     if account["day"] == today(now) and account["daily"] >= cfg["daily"]:
-        return "Limit dzienny"
+        return "Daily limit"
     if account["cash"] < cfg["amount"] + cfg["reserve"] + 2 * (5000 + cfg["tip"]):
         return "Rezerwa SOL"
     return ""
@@ -119,14 +119,14 @@ def account(db, arm):
 def get_quote(quote, src, dst, amount, entry=False, fresh=False):
     q = quote(src, dst, amount, max_age_sec=8, fresh=fresh)
     if q.get("status") != "OK" or not q.get("acceptable") or q.get("quote_age_ms", 0) > 8000:
-        raise ValueError("Brak świeżej wyceny")
+        raise ValueError("No fresh quote")
     if (q.get("input_mint"), q.get("output_mint"), q.get("amount_raw")) != (src, dst, amount):
-        raise ValueError("Niezgodna para lub ilość")
+        raise ValueError("Mismatched pair or amount")
     impact = q.get("price_impact_pct")
     if entry and (impact is None or not abs(float(impact)) <= 10):
-        raise ValueError("Brak danych lub nadmierny wpływ na cenę")
+        raise ValueError("No data or excessive price impact")
     if int(q["out_amount_raw"]) <= 0:
-        raise ValueError("Brak trasy")
+        raise ValueError("No route")
     return q
 
 
@@ -142,7 +142,7 @@ class Wallet:
         try:
             self.inbox.put_nowait((self.now(), dict(pos)))
         except queue.Full:
-            LOG.warning("SHADOW: kolejka sygnałów pełna")
+            LOG.warning("SHADOW: signal queue full")
 
     def skip(self, arm, reason):
         with connection(self.path, True) as db:
@@ -160,7 +160,7 @@ class Wallet:
             if db.execute("SELECT 1 FROM trades WHERE id=?", (uid,)).fetchone():
                 return
         if self.now() - queued > 30:
-            return self.skip(arm, "Przeterminowany sygnał")
+            return self.skip(arm, "Expired signal")
         amount = cfg["amount"]
         try:
             wait = queued + cfg["delay_ms"]/1000 - self.now()
@@ -170,23 +170,23 @@ class Wallet:
             raw = int(q["out_amount_raw"])
             qty = raw * (10000 - cfg["slip_bps"]) // 10000
             if qty <= 0:
-                return self.skip(arm, "Za mała ilość po poślizgu")
+                return self.skip(arm, "Too small an amount after slippage")
             buy = side(q, cfg, self.sampler, opening=True)
             back = get_quote(self.quote, mint, SOL_MINT, qty, fresh=True)
             mark, costs = exit_costs(dict(cfg=cfg, buy=buy, qty=qty, quoted_qty=raw), back, self.sampler)
         except Exception:
-            return self.skip(arm, "Brak wyceny lub danych o kosztach")
+            return self.skip(arm, "No quote or cost data")
         cost = amount + buy["total"]
         debit = cost + buy["rent"]
         required = amount + buy["rent"] + costs["total"] - costs["slip"] + cfg["reserve"]
         if a["cash"] < required:
-            return self.skip(arm, "Brak SOL na depozyt, opłaty i rezerwę")
+            return self.skip(arm, "No SOL for the deposit, fees and reserve")
         expected = max(cost - mark, costs["total"])
         if expected * 10000 > amount * cfg["max_cost_bps"] or cost - mark >= cfg["position_loss"]:
-            return self.skip(arm, f"Koszt cyklu {expected/amount:.2%} przekracza limit")
+            return self.skip(arm, f"Cycle cost {expected/amount:.2%} exceeds the limit")
         now = self.now()
         if now - queued > 30:
-            return self.skip(arm, "Wycena po terminie")
+            return self.skip(arm, "Quote past its deadline")
         pred = signal.get("shadow_prediction")
         p = dict(id=uid, mint=mint, name=str(signal["name"])[:64], opened=now, cost=cost,
                  quoted_qty=raw, buy=buy, costs=costs, expected=expected, entry_ms=round((now-queued)*1000),
@@ -203,8 +203,8 @@ class Wallet:
                 return
             db.execute("UPDATE accounts SET cash=cash-?,position=?,note='' WHERE arm=?",
                        (debit, json.dumps(p), arm))
-        self.notify("shadow_trade", "open:"+uid, "SHADOW · kupno · "+arm,
-                    f"{p['name']} · {amount/SOL:.6f} wirtualnego SOL")
+        self.notify("shadow_trade", "open:"+uid, "SHADOW · buy · "+arm,
+                    f"{p['name']} · {amount/SOL:.6f} virtual SOL")
 
     def _value(self, p, fresh=False):
         q = get_quote(self.quote, p["mint"], SOL_MINT, p["qty"], fresh=fresh)
@@ -214,9 +214,9 @@ class Wallet:
         p["failed"] += 1
         with connection(self.path, True) as db:
             db.execute("UPDATE accounts SET position=?,note=? WHERE arm=? AND position IS NOT NULL",
-                       (json.dumps(p), "Brak wyceny sprzedaży", arm))
+                       (json.dumps(p), "No sell quote", arm))
         if p["failed"] == 3:
-            self.notify("shadow_problem", "quote:"+p["id"], "SHADOW · brak wyjścia", arm)
+            self.notify("shadow_problem", "quote:"+p["id"], "SHADOW · no exit", arm)
 
     def monitor(self, arm, p):
         cfg, rules = p["cfg"], p["rules"]
@@ -236,7 +236,7 @@ class Wallet:
         elif peak > cost and mark <= peak * (1-rules["trail"]):
             reason = "Trailing"
         elif now - p["opened"] >= rules["max_min"] * 60:
-            reason = "Czas"
+            reason = "Time"
         if p.get("pending"):
             reason = p["pending"]
         elif reason and cfg.get("delay_ms"):
@@ -269,10 +269,10 @@ class Wallet:
             db.execute("""UPDATE accounts SET cash=?,high=max(high,?),day=?,daily=?,
                           position=NULL,note='' WHERE arm=?""", (cash,cash,day,daily,arm))
             limit = blocked(account(db, arm), control(db)[0], now)
-        self.notify("shadow_trade", "close:"+p["id"], "SHADOW · sprzedaż · "+arm,
+        self.notify("shadow_trade", "close:"+p["id"], "SHADOW · sell · "+arm,
                     f"{reason} · {p['name']} · {pnl/SOL:+.7f} SOL")
         if limit:
-            self.notify("shadow_problem", "limit:"+p["id"], "SHADOW · wstrzymanie", arm+" · "+limit)
+            self.notify("shadow_problem", "limit:"+p["id"], "SHADOW · paused", arm+" · "+limit)
 
     def tick(self):
         now = self.now()
@@ -298,7 +298,7 @@ class Wallet:
                     continue
                 self.enter(*event)
             except Exception:
-                LOG.exception("SHADOW: błąd symulacji")
+                LOG.exception("SHADOW: simulation error")
                 time.sleep(3)
 
 

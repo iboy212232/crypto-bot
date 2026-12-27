@@ -6,8 +6,8 @@ import dex_bot
 
 class ExitRuleTests(unittest.TestCase):
     def setUp(self):
-        # Bez tego zamknięcia testowe trafiają do prawdziwej pamięci strategii
-        # (dex_memory.jsonl i tabele memory_*), której używa bot.
+        # Without this, test closes go to the real strategy memory
+        # (dex_memory.jsonl and the memory_ tables*), which the bot uses.
         patcher = patch.object(dex_bot, "memory", None)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -73,7 +73,7 @@ class ExitRuleTests(unittest.TestCase):
         position["t0"] = 100.0
         engine.pos["pool|momentum_fast"] = position
         engine._manage("pool|momentum_fast", {"price": 1.0, "liq": 20_000})
-        self.assertEqual(engine.trades[-1]["reason"], "czas")
+        self.assertEqual(engine.trades[-1]["reason"], "time")
 
     def test_live_uses_executable_quote_for_configured_take_profit(self):
         class Executor:

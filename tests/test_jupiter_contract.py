@@ -1,9 +1,9 @@
-"""Kontrakt wywołań między dex_bot.py / live_check.py a jupiter_exec.Jupiter.
+"""The call contract between dex_bot.py / live_check.py a jupiter_exec.Jupiter.
 
-Testy statyczne (AST + ``inspect.signature``) i testy ``swap`` na atrapach.
-Żadnej sieci i żadnych środków.
+Static tests (AST + ``inspect.signature``) i testy ``swap`` on fakes.
+No network and no funds.
 
-Błąd B0 (sell_all) naprawiony: brak znanych naruszeń.
+Error B0 (sell_all) fixed: no known violations.
 """
 
 import ast
@@ -21,7 +21,7 @@ import live_gate
 ROOT = Path(__file__).resolve().parents[1]
 CALLERS = ("dex_bot.py", "live_check.py")
 RECEIVERS = {"ex", "executor", "self.executor"}
-# dex_bot nazywa ``ex`` także pulę wątków w LiveSource.
+# dex_bot calls ``ex`` also the thread pool in LiveSource.
 THREAD_POOL_METHODS = {"map", "submit", "shutdown"}
 KNOWN_VIOLATIONS = {}
 
@@ -36,22 +36,22 @@ def executor_calls(filename):
 
 
 def violation(call):
-    """None, gdy wywołanie pasuje do prawdziwej sygnatury."""
+    """None when the call matches the real signature."""
     method = getattr(jupiter_exec.Jupiter, call.func.attr, None)
     if method is None:
-        return "brak takiej metody"
+        return "no such method"
     if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
-        return "rozpakowanie argumentów - nie da się zweryfikować"
+        return "argument unpacking - cannot be verified"
     signature = inspect.signature(method)
     try:
         bound = signature.bind(object(), *range(len(call.args)),
                                **{k.arg: None for k in call.keywords})
     except TypeError:
-        return "nie wiąże się z sygnaturą"
+        return "is not tied to a signature"
     if "slippage_bps" in bound.arguments:
         position = list(signature.parameters).index("slippage_bps")
-        if len(call.args) >= position:  # self nie jest w call.args
-            return "argument pozycyjny trafia w slippage_bps"
+        if len(call.args) >= position:  # self is not in call.args
+            return "a positional argument lands in slippage_bps"
     return None
 
 
@@ -91,7 +91,7 @@ class CallSignatureTests(unittest.TestCase):
         swap.assert_called_once_with("m", jupiter_exec.SOL, 100, slippage_bps=None)
 
     def test_every_signature_used_by_callers_is_pinned(self):
-        """Zmiana sygnatury w jupiter_exec musi być świadoma."""
+        """A signature change in jupiter_exec must be deliberate."""
         expected = {
             "buy_sol": "(self, mint, sol_amount, slippage_bps=None)",
             "sell_all": "(self, mint, amount=None, slippage_bps=None)",
@@ -106,7 +106,7 @@ class CallSignatureTests(unittest.TestCase):
 
 
 class SwapContractTests(unittest.TestCase):
-    """Kształt odpowiedzi, którego oczekuje dex_bot, i brak ponawiania /execute."""
+    """The response shape that dex expects_bot, and no retrying of /execute."""
 
     def setUp(self):
         self.executor = jupiter_exec.Jupiter(None)
@@ -148,7 +148,7 @@ class SwapContractTests(unittest.TestCase):
 
 
 class OutcomeClassificationTests(unittest.TestCase):
-    """Silnik może ponawiać tylko po "not_sent" i "onchain_failed"."""
+    """The engine may retry only after "not_sent" i "onchain_failed"."""
 
     setUp = SwapContractTests.setUp
 
@@ -197,7 +197,7 @@ class OutcomeClassificationTests(unittest.TestCase):
 
 
 class _Signed:
-    """Minimalna podpisana transakcja: ``bytes()`` i lista podpisów."""
+    """A minimal signed transaction: ``bytes()`` and the list of signatures."""
 
     def __init__(self, inner):
         self.signatures = inner.signatures

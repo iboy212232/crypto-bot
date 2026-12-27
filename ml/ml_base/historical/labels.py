@@ -1,4 +1,4 @@
-"""Label generation calculator (Etap 4: Feature Engineering + Label Generation)."""
+"""Label generation calculator (Stage 4: Feature Engineering + Label Generation)."""
 
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone, timedelta
@@ -27,7 +27,7 @@ LABEL_SOURCE_BLOCKED = "SOURCE_BLOCKED"
 
 HORIZON_MINUTES_MAP = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "6h": 360, "24h": 1440, "7d": 10080}
 
-# ETAP 4.2.1 calculator version. Survival and migration semantics were tightened;
+# STAGE 4.2.1 calculator version. Survival and migration semantics were tightened;
 # ids and provenance carry this version so old labels cannot be reused silently.
 LABEL_CALCULATOR_VERSION = "4.2.1"
 

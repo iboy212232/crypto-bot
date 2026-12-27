@@ -1,4 +1,4 @@
-"""Narzędzia: raport przyrostu (tylko odczyt) i CLI retencji."""
+"""Tools: the growth report (read-only) and the retention CLI."""
 
 import hashlib
 from pathlib import Path
@@ -66,7 +66,7 @@ class RetentionCliTests(DedupeCase):
         return code, out.getvalue()
 
     def test_dry_run_by_default_then_apply(self):
-        old = time.time() - 10 * 86400      # CLI liczy wiek od bieżącego czasu
+        old = time.time() - 10 * 86400      # The CLI counts age from the current time
         for i in range(6):
             self.record(old + i, {"x": i})
         code, out = self.run_cli("--db", self.db, "--days", "1", "--pause-sec", "0")

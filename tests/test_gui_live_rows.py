@@ -1,4 +1,4 @@
-"""Panel czyta historię LIVE z ledgera, nie z dex_live_trades.csv."""
+"""The dashboard reads LIVE history from the ledger, not from dex_live_trades.csv."""
 import sys
 import unittest
 from unittest.mock import patch

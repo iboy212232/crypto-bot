@@ -1,4 +1,4 @@
-"""Portfele apki: demo (z historii bota) i podgląd prawdziwych adresów (tylko odczyt, bez kluczy)."""
+"""App wallets: demo (from the bot history) and a preview of real addresses (read-only, no keys)."""
 import json
 import os
 import secrets
@@ -29,10 +29,10 @@ def _store(path, value):
     os.replace(path + ".tmp", path)
 
 
-# --- portfel demo -----------------------------------------------------------
+# --- demo wallet -----------------------------------------------------------
 
 def open_value(positions):
-    """Bieżąca wartość otwartych pozycji (bez ceny liczona po kwocie wejścia)."""
+    """Current value of open positions (without a price, computed from the entry amount)."""
     return sum(p["usd"] * (1 + (p["pnl_pct"] or 0) / 100) for p in positions)
 
 
@@ -61,21 +61,21 @@ def deposits(path):
 
 
 def ledger(start_usd, created, trades, positions, added):
-    """Operacje i krzywa wartości z historii. Zwraca (operacje od najnowszych, punkty [ts, usd])."""
+    """Operations and value curve from history. Returns (operations newest first, points [ts, usd])."""
     first = min([created] + [t["entry_ts"] or t["ts"] for t in trades]
                 + [p["t0"] for p in positions if p["t0"]] + [d[0] for d in added])
-    ops = [{"ts": first, "title": "Wpłata startowa", "usd": start_usd}]
-    moves = []                                      # tylko to, co zmienia wartość portfela
+    ops = [{"ts": first, "title": "Initial deposit", "usd": start_usd}]
+    moves = []                                      # only what changes the wallet value
     for ts, usd, note in added:
-        ops.append({"ts": ts, "title": "Dopłata" + (f": {note}" if note else ""), "usd": usd})
+        ops.append({"ts": ts, "title": "Top-up" + (f": {note}" if note else ""), "usd": usd})
         moves.append((ts, usd))
     for t in trades:
         ref = f"trade:{t['trade_id']}"
-        ops.append({"ts": t["entry_ts"] or t["ts"], "title": f"Kupno {t['name']}", "usd": -t["usd"], "open": ref})
-        ops.append({"ts": t["ts"], "title": f"Sprzedaż {t['name']}", "usd": t["usd"] + t["pnl_usd"], "open": ref})
+        ops.append({"ts": t["entry_ts"] or t["ts"], "title": f"Buy {t['name']}", "usd": -t["usd"], "open": ref})
+        ops.append({"ts": t["ts"], "title": f"Sell {t['name']}", "usd": t["usd"] + t["pnl_usd"], "open": ref})
         moves.append((t["ts"], t["pnl_usd"]))
     for p in positions:
-        ops.append({"ts": p["t0"] or first, "title": f"Kupno {p['name']}", "usd": -p["usd"], "open": f"pos:{p['id']}"})
+        ops.append({"ts": p["t0"] or first, "title": f"Buy {p['name']}", "usd": -p["usd"], "open": f"pos:{p['id']}"})
     ops.sort(key=lambda o: o["ts"], reverse=True)
     value, curve = start_usd, [[first, start_usd]]
     for ts, delta in sorted(moves):
@@ -84,7 +84,7 @@ def ledger(start_usd, created, trades, positions, added):
     return ops, curve
 
 
-# --- podgląd adresu -----------------------------------------------------------
+# --- address preview -----------------------------------------------------------
 
 def rpc_post(url, method, params):
     r = requests.post(url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
@@ -102,7 +102,7 @@ def get_json(url, **params):
 
 
 def holdings(rpc_url, address):
-    """[{mint, name, qty, usd}] od największych; usd = None, gdy nie ma wyceny."""
+    """[{mint, name, qty, usd}] from the largest; usd = None when there is no quote."""
     qty = {SOL_MINT: rpc_post(rpc_url, "getBalance", [address])["value"] / 1e9}
     for program in TOKEN_PROGRAMS:
         accounts = rpc_post(rpc_url, "getTokenAccountsByOwner",
@@ -112,7 +112,7 @@ def holdings(rpc_url, address):
             amount = float(info["tokenAmount"].get("uiAmountString") or 0)
             if amount > 0:
                 qty[info["mint"]] = qty.get(info["mint"], 0) + amount
-    mints = list(qty)[:100]                 # shortcut: wycena do 100 tokenów, reszta bez ceny
+    mints = list(qty)[:100]                 # shortcut: pricing up to 100 tokens, the rest without a price
     prices = {}
     for i in range(0, len(mints), 50):
         prices.update(get_json(PRICE_URL, ids=",".join(mints[i:i + 50])) or {})
@@ -130,7 +130,7 @@ def holdings(rpc_url, address):
             for h in out:
                 h["name"] = names.get(h["mint"], h["name"])[:20]
         except (requests.RequestException, ValueError, KeyError, TypeError):
-            pass                             # nazwy to ozdoba, zostają skróty adresów
+            pass                             # names are decoration, address abbreviations stay
     return out
 
 
@@ -140,7 +140,7 @@ def watched(data_dir):
 
 def add(data_dir, address, name):
     all_ = watched(data_dir)
-    all_.setdefault(address, {"snaps": [], "holdings": []})["name"] = name.strip()[:40] or "Portfel"
+    all_.setdefault(address, {"snaps": [], "holdings": []})["name"] = name.strip()[:40] or "Wallet"
     _store(os.path.join(data_dir, "watch.json"), all_)
 
 
@@ -151,14 +151,14 @@ def remove(data_dir, address):
 
 
 def refresh(data_dir, rpc_url, address, force=False):
-    """Nowa migawka, gdy wymuszona albo starsza niż kilka godzin. Zwraca wpis adresu."""
+    """A new snapshot, when forced or older than a few hours. Returns the address entry."""
     all_ = watched(data_dir)
     entry = all_[address]
     if not force and entry["snaps"] and time.time() - entry["snaps"][-1][0] < REFRESH_SEC:
         return entry
     entry["holdings"] = holdings(rpc_url, address)
     total = sum(h["usd"] or 0 for h in entry["holdings"])
-    # shortcut: migawki tylko przy otwarciu i odświeżeniu; okresowe w tle, gdy wykres ma być gęsty
+    # shortcut: snapshots only on open and refresh; periodic in the background, when the chart should be dense
     entry["snaps"] = (entry["snaps"] + [[time.time(), total]])[-MAX_SNAPSHOTS:]
     _store(os.path.join(data_dir, "watch.json"), all_)
     return entry

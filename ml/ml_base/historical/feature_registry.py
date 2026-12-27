@@ -1,8 +1,8 @@
-"""Feature registry (Etap 4: Feature Engineering + Label Generation).
+"""Feature registry (Stage 4: Feature Engineering + Label Generation).
 
 Central registry of all feature definitions, their types, required sources,
 windows, quality rules and versioning. Mirrors the pattern of existing
-registries from Etap 2 (discovery.py) and Etap 1 (contracts.py).
+registries from Stage 2 (discovery.py) and Stage 1 (contracts.py).
 """
 
 from dataclasses import dataclass, field
@@ -55,9 +55,9 @@ def list_features() -> Dict[str, FeatureDef]:
 register_feature(FeatureDef(
     name="token_age",
     unit="seconds",
-    description=("Czas od jawnie potwierdzonego TOKEN_MINT do snapshotu. Wymaga "
-                 "normalization_status=NORMALIZED, zgodnego mintu oraz pól tożsamości "
-                 "event_id/source_id/normalizer_version/schema_version. Bez dowodu: UNKNOWN."),
+    description=("Time from an explicitly confirmed TOKEN_MINT to the snapshot. Requires "
+                 "normalization_status=NORMALIZED, a matching mint and identity fields "
+                 "event_id/source_id/normalizer_version/schema_version. Without proof: UNKNOWN."),
     required_fields=["mint", "event_time", "event_type", "event_id", "source_id",
                      "normalization_status", "normalizer_version", "schema_version"],
     window=None,
@@ -70,7 +70,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="time_since_first_observed",
     unit="seconds",
-    description="Czas od pierwszego zaobserwowania tokena (niekoniecznie utworzenia) do snapshotu.",
+    description="Time from the first observation of the token (not necessarily its creation) to the snapshot.",
     required_fields=["mint", "event_time"],
     window=None,
     quality_rule="VALID",
@@ -83,7 +83,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="event_count_1m",
     unit="count",
-    description="Liczba zdarzeń w oknie 1 minuty przed snapshot_time.",
+    description="Number of events in the 1 minute window before the snapshot_time.",
     required_fields=["mint", "event_time"],
     window="1m",
     quality_rule="VALID",
@@ -94,7 +94,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="event_count_5m",
     unit="count",
-    description="Liczba zdarzeń w oknie 5 minut przed snapshot_time.",
+    description="Number of events in the 5 minute window before the snapshot_time.",
     required_fields=["mint", "event_time"],
     window="5m",
     quality_rule="VALID",
@@ -105,7 +105,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="event_count_15m",
     unit="count",
-    description="Liczba zdarzeń w oknie 15 minut przed snapshot_time.",
+    description="Number of events in the 15 minute window before the snapshot_time.",
     required_fields=["mint", "event_time"],
     window="15m",
     quality_rule="VALID",
@@ -116,7 +116,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="event_count_1h",
     unit="count",
-    description="Liczba zdarzeń w oknie 1 godziny przed snapshot_time.",
+    description="Number of events in the 1 hour window before the snapshot_time.",
     required_fields=["mint", "event_time"],
     window="1h",
     quality_rule="VALID",
@@ -127,7 +127,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="event_count_6h",
     unit="count",
-    description="Liczba zdarzeń w oknie 6 godzin przed snapshot_time.",
+    description="Number of events in the 6 hour window before the snapshot_time.",
     required_fields=["mint", "event_time"],
     window="6h",
     quality_rule="VALID",
@@ -138,7 +138,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="event_count_24h",
     unit="count",
-    description="Liczba zdarzeń w oknie 24 godzin przed snapshot_time.",
+    description="Number of events in the 24 hour window before the snapshot_time.",
     required_fields=["mint", "event_time"],
     window="24h",
     quality_rule="VALID",
@@ -151,7 +151,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="buy_count_1m",
     unit="count",
-    description="Liczba zdarzeń BUY w oknie 1 minuty.",
+    description="Number of BUY events in the 1 minute window.",
     required_fields=["mint", "event_time", "side"],
     window="1m",
     quality_rule="VALID",
@@ -162,7 +162,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="sell_count_1m",
     unit="count",
-    description="Liczba zdarzeń SELL w oknie 1 minuty.",
+    description="Number of SELL events in the 1 minute window.",
     required_fields=["mint", "event_time", "side"],
     window="1m",
     quality_rule="VALID",
@@ -175,7 +175,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="price_change_1h",
     unit="percent",
-    description="Zmiana ceny w oknie 1 godziny kończącym się na snapshot_time.",
+    description="Price change in the 1 hour window ending at the snapshot_time.",
     required_fields=["mint", "event_time", "usd_price"],
     window="1h",
     quality_rule="VALID",
@@ -186,7 +186,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="price_change_6h",
     unit="percent",
-    description="Zmiana ceny w oknie 6 godzin kończącym się na snapshot_time.",
+    description="Price change in the 6 hour window ending at the snapshot_time.",
     required_fields=["mint", "event_time", "usd_price"],
     window="6h",
     quality_rule="VALID",
@@ -197,7 +197,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="price_change_24h",
     unit="percent",
-    description="Zmiana ceny w oknie 24 godzin kończącym się na snapshot_time.",
+    description="Price change in the 24 hour window ending at the snapshot_time.",
     required_fields=["mint", "event_time", "usd_price"],
     window="24h",
     quality_rule="VALID",
@@ -208,7 +208,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="max_price_1h",
     unit="float",
-    description="Maksymalna cena obserwowana w oknie 1 godziny.",
+    description="The maximum price observed in the 1 hour window.",
     required_fields=["mint", "event_time", "usd_price"],
     window="1h",
     quality_rule="VALID",
@@ -219,7 +219,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="max_price_6h",
     unit="float",
-    description="Maksymalna cena obserwowana w oknie 6 godzin.",
+    description="The maximum price observed in the 6 hour window.",
     required_fields=["mint", "event_time", "usd_price"],
     window="6h",
     quality_rule="VALID",
@@ -230,7 +230,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="max_price_24h",
     unit="float",
-    description="Maksymalna cena obserwowana w oknie 24 godzin.",
+    description="The maximum price observed in the 24 hour window.",
     required_fields=["mint", "event_time", "usd_price"],
     window="24h",
     quality_rule="VALID",
@@ -243,7 +243,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="liquidity_last_observed",
     unit="float",
-    description="Ostatnio znana wartość płynności wraz z timestampem i źródłem.",
+    description="The last known liquidity value with a timestamp and source.",
     required_fields=["mint", "pool_address", "event_time"],
     window=None,
     quality_rule="VALID",
@@ -254,7 +254,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="liquidity_change_1h",
     unit="float",
-    description="Zmiana płynności w oknie 1 godziny przed snapshot_time.",
+    description="Liquidity change in the 1 hour window before the snapshot_time.",
     required_fields=["mint", "pool_address", "event_time"],
     window="1h",
     quality_rule="VALID",
@@ -265,7 +265,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="active_pools_count",
     unit="count",
-    description="Liczba poolów potwierdzonych jako aktywne w snapshot przez wiarygodne lifecycle edges.",
+    description="Number of pools confirmed as active in the snapshot by reliable lifecycle edges.",
     required_fields=["mint", "pool_address", "lifecycle_edges"],
     window=None,
     quality_rule="VALID",
@@ -279,7 +279,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="unique_wallets_1h",
     unit="count",
-    description="Liczba unikalnych walletów aktywnych w oknie 1 godziny.",
+    description="Number of unique wallets active in the 1 hour window.",
     required_fields=["mint", "event_time", "side"],
     window="1h",
     quality_rule="VALID",
@@ -290,7 +290,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="hhi_1h",
     unit="float",
-    description="Herfindahl-Hirschman Index koncentracji walletów w oknie 1h (0 = idealny, 1 = monopoly).",
+    description="Herfindahl-Hirschman Index of wallet concentration in the 1h window (0 = perfect, 1 = monopoly).",
     required_fields=["mint", "event_time", "side"],
     window="1h",
     quality_rule="VALID",
@@ -303,7 +303,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="completeness_1h",
     unit="percent",
-    description="Procent okna 1h potwierdzony metadanymi pokrycia źródła (0-100), nie przez aktywność eventów.",
+    description="Percentage of the 1h window confirmed by source coverage metadata (0-100), not by event activity.",
     required_fields=["mint", "source_coverage"],
     window="1h",
     quality_rule="VALID",
@@ -315,7 +315,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="missing_intervals_1h",
     unit="count",
-    description="Liczba minut bez potwierdzonego pokrycia źródła w oknie 1h.",
+    description="Number of minutes without confirmed source coverage in the 1h window.",
     required_fields=["mint", "source_coverage"],
     window="1h",
     quality_rule="VALID",
@@ -327,7 +327,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="completeness_24h",
     unit="percent",
-    description="Procent okna 24h potwierdzony metadanymi pokrycia źródła (0-100), nie przez aktywność eventów.",
+    description="Percentage of the 24h window confirmed by source coverage metadata (0-100), not by event activity.",
     required_fields=["mint", "source_coverage"],
     window="24h",
     quality_rule="VALID",
@@ -339,7 +339,7 @@ register_feature(FeatureDef(
 register_feature(FeatureDef(
     name="missing_intervals_24h",
     unit="count",
-    description="Liczba minut bez potwierdzonego pokrycia źródła w oknie 24h.",
+    description="Number of minutes without confirmed source coverage in the 24h window.",
     required_fields=["mint", "source_coverage"],
     window="24h",
     quality_rule="VALID",
@@ -395,7 +395,7 @@ def list_labels() -> Dict[str, LabelDef]:
 
 register_label(LabelDef(
     name="max_return_1h",
-    description="Maksymalny zwrot (w procentach) w horyzoncie 1h od snapshot_time.",
+    description="Maximum return (in percent) over a 1h horizon from snapshot_time.",
     horizon="1h",
     required_features=["price_change_1h", "max_price_1h"],
     label_type="continuous",
@@ -403,12 +403,12 @@ register_label(LabelDef(
     negative_value=None,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Wymaga wiarygodnych cen USD w oknie 1h.",
+    description_ext="Requires reliable USD prices in the 1h window.",
 ))
 
 register_label(LabelDef(
     name="max_return_6h",
-    description="Maksymalny zwrot (w procentach) w horyzoncie 6h od snapshot_time.",
+    description="Maximum return (in percent) over a 6h horizon from snapshot_time.",
     horizon="6h",
     required_features=["price_change_6h", "max_price_6h"],
     label_type="continuous",
@@ -416,12 +416,12 @@ register_label(LabelDef(
     negative_value=None,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Wymaga wiarygodnych cen USD w oknie 6h.",
+    description_ext="Requires reliable USD prices in the 6h window.",
 ))
 
 register_label(LabelDef(
     name="max_return_24h",
-    description="Maksymalny zwrot (w procentach) w horyzoncie 24h od snapshot_time.",
+    description="Maximum return (in percent) over a 24h horizon from snapshot_time.",
     horizon="24h",
     required_features=["price_change_24h", "max_price_24h"],
     label_type="continuous",
@@ -429,14 +429,14 @@ register_label(LabelDef(
     negative_value=None,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Wymaga wiarygodnych cen USD w oknie 24h.",
+    description_ext="Requires reliable USD prices in the 24h window.",
 ))
 
 # Hit threshold labels
 
 register_label(LabelDef(
     name="hit_+50pct_1h",
-    description="Czy cena osiągnęła +50% względem ceny bazowej w horyzoncie 1h.",
+    description="Whether the price reached +50% relative to the base price over a 1h horizon.",
     horizon="1h",
     required_features=["price_change_1h"],
     label_type="binary",
@@ -444,12 +444,12 @@ register_label(LabelDef(
     negative_value=0.0,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Cena bazowa: ostatni poprawny punkt <= snapshot_time.",
+    description_ext="Base price: the last valid point <= snapshot_time.",
 ))
 
 register_label(LabelDef(
     name="hit_+50pct_6h",
-    description="Czy cena osiągnęła +50% w horyzoncie 6h.",
+    description="Whether the price reached +50% over a 6h horizon.",
     horizon="6h",
     required_features=["price_change_6h"],
     label_type="binary",
@@ -462,7 +462,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="hit_+50pct_24h",
-    description="Czy cena osiągnęła +50% w horyzoncie 24h.",
+    description="Whether the price reached +50% over a 24h horizon.",
     horizon="24h",
     required_features=["price_change_24h"],
     label_type="binary",
@@ -477,7 +477,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="drawdown_6h",
-    description="Maksymalny drawdown (w procentach) w horyzoncie 6h.",
+    description="Maximum drawdown (in percent) over a 6h horizon.",
     horizon="6h",
     required_features=["price_change_6h"],
     label_type="continuous",
@@ -485,12 +485,12 @@ register_label(LabelDef(
     negative_value=None,
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
-    description_ext="Drawdown = (running_peak - price) / running_peak, dodatni procent straty.",
+    description_ext="Drawdown = (running_peak - price) / running_peak, a positive percent of loss.",
 ))
 
 register_label(LabelDef(
     name="drawdown_24h",
-    description="Maksymalny drawdown w horyzoncie 24h.",
+    description="Maximum drawdown over a 24h horizon.",
     horizon="24h",
     required_features=["price_change_24h"],
     label_type="continuous",
@@ -505,7 +505,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="survived_24h",
-    description="Wymaga potwierdzonego ciągłego dowodu survival (interwał + provenance) oraz pełnego pokrycia źródłowego 24h.",
+    description="Requires confirmed continuous survival evidence (interval + provenance) and full 24h source coverage.",
     horizon="24h",
     required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
@@ -516,14 +516,14 @@ register_label(LabelDef(
     implementation_status="SOURCE_BLOCKED",
     required_coverage="confirmed continuous evidence interval + full confirmed source coverage of (T,T+24h]",
     calculator_version="4.2.1",
-    description_ext="Pojedynczy swap/POOL_CREATE/cytat nie jest dowodem. Bez dowodu: SOURCE_BLOCKED/CENSORED, nigdy POSITIVE.",
+    description_ext="A single swap/POOL_CREATE/quote is not proof. Without proof: SOURCE_BLOCKED/CENSORED, never POSITIVE.",
 ))
 
 # Inactivity label
 
 register_label(LabelDef(
     name="inactivity_24h",
-    description="Brak zdarzeń w pełnym oknie 24h przy wystarczającej obserwowalności.",
+    description="No events in the full 24h window with sufficient observability.",
     horizon="24h",
     required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
@@ -540,7 +540,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="migration_observed_24h",
-    description="Potwierdzona relacja migracji w horyzoncie 24h; INFERRED/pozbawione provenance lub znacznika czasu nie są akceptowane.",
+    description="A confirmed migration relation within a 24h horizon; INFERRED/without provenance or a timestamp are not accepted.",
     horizon="24h",
     required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
@@ -551,14 +551,14 @@ register_label(LabelDef(
     implementation_status="SOURCE_BLOCKED",
     required_coverage="confirmed edge with provenance and timestamp for POSITIVE; declared protocol_scope fully covered by confirmed intervals for NEGATIVE",
     calculator_version="4.2.1",
-    description_ext="Negatyw wymaga jawnie zadeklarowanego zakresu protokołów i pełnego pokrycia każdego z nich.",
+    description_ext="A negative requires an explicitly declared protocol scope and full coverage of each of them.",
 ))
 
 # Censored label - when observation ends before horizon
 
 register_label(LabelDef(
     name="censored",
-    description="Obserwacja zakończyła się przed upływem horyzontu lub dane urywają się.",
+    description="The observation ended before the horizon elapsed or the data breaks off.",
     horizon="variable",
     required_features=[],  # no features needed, just timing
     label_type="censored",

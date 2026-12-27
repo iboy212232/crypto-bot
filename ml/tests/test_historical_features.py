@@ -1,4 +1,4 @@
-"""Feature engineering tests (Etap 4: Feature Engineering + Label Generation)."""
+"""Feature engineering tests (Stage 4: Feature Engineering + Label Generation)."""
 
 import json, unittest
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""Raport bazowy: poprawne liczby i brak jakichkolwiek zapisów do źródeł."""
+"""Baseline report: correct numbers and no writes whatsoever to the sources."""
 
 import hashlib
 import io

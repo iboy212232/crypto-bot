@@ -1,4 +1,4 @@
-"""Strona Ustawień: skąd pochodzi wartość, przywracanie nadpisań, domyślne zgodne z botem."""
+"""The Settings page: where a value comes from, restoring overrides, defaults matching the bot."""
 
 import os
 import re
@@ -41,7 +41,7 @@ class SettingsPageTests(unittest.TestCase):
         self.assertFalse(self.db.exists())
         view = gui_app.admin_settings_view()
         self.assertEqual(view["AI_MODE"]["source"], "default")
-        self.assertFalse(self.db.exists())          # samo oglądanie nie tworzy bazy
+        self.assertFalse(self.db.exists())          # viewing alone does not create a database
 
     def test_restore_removes_override_and_env_value_wins_again(self):
         self.env_file = {"MIN_LIQ": "8000"}
@@ -70,13 +70,13 @@ class SettingsPageTests(unittest.TestCase):
 
 
 class SettingsPageMarkupTests(unittest.TestCase):
-    """Formularz z panelu musi pokazywać wszystkie edytowalne klucze (poza listą wyciszeń)."""
+    """The dashboard form must show all editable keys (except the mute list)."""
 
     def test_every_schema_key_has_a_described_field(self):
         html = (ROOT / "gui" / "index.html").read_text(encoding="utf-8")
         block = html[html.index("const ST_FIELDS = {"):html.index("const ST_EVENTS")]
         for key in sa.SCHEMA:
-            if key not in ("NTFY_MUTE", "PAPER_ADAPTIVE_MODE", "PAPER_DISABLED_ARMS"):   # mają własne przełączniki
+            if key not in ("NTFY_MUTE", "PAPER_ADAPTIVE_MODE", "PAPER_DISABLED_ARMS"):   # have their own switches
                 self.assertIn(f"  {key}: {{", block, key)
 
 

@@ -1,4 +1,4 @@
-"""Panel wznawia proces bota, gdy powinien działać."""
+"""The dashboard resumes the bot process when it should be running."""
 
 import json
 import os
@@ -12,7 +12,7 @@ from settings_admin import notify
 
 
 class Base(unittest.TestCase):
-    """Stan w katalogu tymczasowym; żaden prawdziwy proces nie startuje."""
+    """State in a temporary directory; no real process starts."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -25,7 +25,7 @@ class Base(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.bot = gui_app.Bot()
-        self.bot.start = Mock(return_value=(True, "uruchomiony"))
+        self.bot.start = Mock(return_value=(True, "running"))
         self.bot.running = Mock(return_value=False)
 
 
@@ -59,7 +59,7 @@ class SupervisorTests(Base):
         self.assertEqual(self.bot.start.call_count, 5)
 
     def test_failed_start_returns_false_and_backs_off(self):
-        self.bot.start.return_value = (False, "nie mogę wystartować")
+        self.bot.start.return_value = (False, "I cannot start")
         self.bot.set_desired(True)
         self.bot.supervise(0)
         self.assertFalse(self.bot.supervise(10))
@@ -84,15 +84,15 @@ class SupervisorTests(Base):
             self.assertFalse(self.bot.desired(), content)
 
     def test_write_failure_is_logged_not_raised(self):
-        with patch.object(gui_app.os, "replace", side_effect=OSError("dysk pełny")):
+        with patch.object(gui_app.os, "replace", side_effect=OSError("disk full")):
             self.bot.set_desired(True)
         self.assertTrue(self.bot.desired())
-        self.assertIn("dysk pełny", self.bot.logs[-1])
+        self.assertIn("disk full", self.bot.logs[-1])
 
     def test_stop_is_kept_when_the_write_fails(self):
         self.bot.set_desired(True)
-        self.bot.stop = Mock(return_value=(True, "zatrzymany"))
-        with patch.object(gui_app.os, "replace", side_effect=OSError("dysk pełny")):
+        self.bot.stop = Mock(return_value=(True, "stopped"))
+        with patch.object(gui_app.os, "replace", side_effect=OSError("disk full")):
             self.assertTrue(self.post("/api/stop")["ok"])
         self.assertFalse(self.bot.desired())
         self.bot.supervise(0)
@@ -103,7 +103,7 @@ class SupervisorTests(Base):
         self.bot.set_desired(True)
         self.bot.supervise(0)
         self.assertTrue(self.bot.supervise(10))
-        for now, running in ((15, False), (45, False)):        # druga próba po 30 s
+        for now, running in ((15, False), (45, False)):        # second attempt after 30 s
             self.bot.running.return_value = running
             self.bot.supervise(now)
         self.bot.running.return_value = True
@@ -111,7 +111,7 @@ class SupervisorTests(Base):
         self.bot.supervise(651)
         self.bot.running.return_value = False
         self.assertFalse(self.bot.supervise(700))
-        self.assertTrue(self.bot.supervise(710))               # znów 10 s
+        self.assertTrue(self.bot.supervise(710))               # 10 s again
 
     def test_short_run_keeps_backoff(self):
         self.bot.set_desired(True)
@@ -134,14 +134,14 @@ class SupervisorTests(Base):
 
     def test_restart_stops_then_starts(self):
         calls = []
-        self.bot.stop = lambda: calls.append("stop") or (True, "zatrzymany")
+        self.bot.stop = lambda: calls.append("stop") or (True, "stopped")
         self.bot.start = lambda: calls.append("start") or (True, "ok")
         self.assertEqual(self.bot.restart(), (True, "ok"))
         self.assertEqual(calls, ["stop", "start"])
 
     def test_restart_does_not_start_when_nothing_was_stopped(self):
-        self.bot.stop = Mock(return_value=(False, "bot nie działa z panelu"))
-        self.assertEqual(self.bot.restart(), (False, "bot nie działa z panelu"))
+        self.bot.stop = Mock(return_value=(False, "the bot is not running from the dashboard"))
+        self.assertEqual(self.bot.restart(), (False, "the bot is not running from the dashboard"))
         self.bot.start.assert_not_called()
 
 
@@ -178,7 +178,7 @@ class AutostartTests(Base):
 
     def test_stopped_bot_is_not_autostarted(self):
         self.bot.set_desired(False)
-        self.bot._desired = None                       # jak po restarcie panelu
+        self.bot._desired = None                       # as after a dashboard restart
         self.run_main()
         self.bot.start.assert_not_called()
         self.assertFalse(self.bot.desired())
@@ -190,15 +190,15 @@ class AutostartTests(Base):
         self.bot.start.assert_not_called()
 
     def test_first_run_and_wanted_bot_are_autostarted(self):
-        self.run_main()                                # brak pliku
+        self.run_main()                                # no file
         self.bot._desired = None
-        self.run_main()                                # plik mówi true
+        self.run_main()                                # the file says true
         self.assertEqual(self.bot.start.call_count, 2)
 
 
 class LockTests(Base):
     def held_elsewhere(self):
-        """Czy inny wątek (nadzorca) czekałby teraz na BOT.lock."""
+        """Whether another thread (the supervisor) would now wait on BOT.lock."""
         got = []
         def probe():
             got.append(self.bot.lock.acquire(blocking=False))
@@ -220,9 +220,9 @@ class LockTests(Base):
                     patch.object(gui_app.Handler, "_admin_ok", return_value=True), \
                     patch.object(gui_app.Handler, "_read_small", return_value=b'{"apply": true}'):
                 op = self.post(route)["op"]
-                self.assertFalse(self.held_elsewhere(), route)       # panel odpowiada w trakcie
+                self.assertFalse(self.held_elsewhere(), route)       # the dashboard responds meanwhile
                 self.assertFalse(self.bot.start()[0], route)
-                self.assertFalse(self.post(route)["ok"], route)      # drugi reset naraz
+                self.assertFalse(self.post(route)["ok"], route)      # a second reset at once
                 popen.assert_not_called()
                 release.set()
                 for _ in range(200):
@@ -251,11 +251,11 @@ class HttpTests(Base):
     def test_start_sets_and_stop_clears_desired(self):
         self.assertTrue(self.post("/api/start")["ok"])
         self.assertTrue(self.bot.desired())
-        self.assertFalse(self.post("/api/stop")["ok"])         # bot i tak nie działał
+        self.assertFalse(self.post("/api/stop")["ok"])         # the bot was not running anyway
         self.assertFalse(self.bot.desired())
 
     def test_failed_start_still_sets_desired(self):
-        self.bot.start.return_value = (False, "nie mogę wystartować")
+        self.bot.start.return_value = (False, "I cannot start")
         self.assertFalse(self.post("/api/start")["ok"])
         with open(self.file, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), {"desired": True})

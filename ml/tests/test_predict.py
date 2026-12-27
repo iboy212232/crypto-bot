@@ -32,7 +32,7 @@ class PredictionTests(unittest.TestCase):
         with patch("joblib.load", return_value=artifact) as load:
             result = predict_candidate(self.model, FEATURES)
             predict_candidate(self.model, FEATURES)
-        load.assert_called_once()                       # plik wczytany raz, nie na każdą predykcję
+        load.assert_called_once()                       # the file is loaded once, not on every prediction
         self.assertEqual(result["estimated_net_return_pct"], 1.25)
         self.assertEqual(result["candidate_id"], "candidate_x.joblib")
         self.assertEqual(result["action"], "RESEARCH_ONLY")

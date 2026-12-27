@@ -1,12 +1,12 @@
-"""Blokada jednego piszącego dla ledgera.
+"""A single-writer lock for the ledger.
 
-Plik ``<ledger>.writer.lock`` jest blokowany przez system operacyjny na czas
-życia repozytorium z prawem zapisu. Blokada znika razem z procesem (także po
-``SIGKILL``), więc nie wymaga ręcznego sprzątania. Pliku się nie kasuje.
+File ``<ledger>.writer.lock`` is locked by the operating system for the duration
+the lifetime of a repository with write access. The lock disappears with the process (also after
+``SIGKILL``), so it needs no manual cleanup. The file is not deleted.
 
-Blokada jest doradcza i zakłada lokalny system plików. Drugą warstwą jest
-``writer_epoch`` w bazie (patrz ``trade_repository``): nawet gdy blokada
-zawiedzie, starszy piszący zostaje odcięty.
+The lock is advisory and assumes a local filesystem. The second layer is
+``writer_epoch`` in the database (see ``trade_repository``): even when the lock
+fails, the older writer is cut off.
 """
 
 from __future__ import annotations
@@ -25,11 +25,11 @@ except ImportError:  # pragma: no cover - Windows
 
 
 class LedgerWriterLocked(LedgerError):
-    """Inny piszący trzyma ledger albo ten piszący został odcięty."""
+    """Another writer holds the ledger or this writer was cut off."""
 
 
 def lock_path(ledger_path) -> Path:
-    # resolve(): różne zapisy tej samej ścieżki (także dowiązania) -> jedna blokada.
+    # resolve(): different writes to the same path (also links) -> a single lock.
     resolved = Path(ledger_path).resolve()
     return resolved.with_name(resolved.name + ".writer.lock")
 
@@ -47,14 +47,14 @@ class WriterLock:
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
         except OSError as exc:
-            raise LedgerWriterLocked(f"nie można otworzyć pliku blokady {self.path}: {exc}") from exc
+            raise LedgerWriterLocked(f"cannot open the lock file {self.path}: {exc}") from exc
         try:
             _try_lock(fd)
         except OSError as exc:
             os.close(fd)
             raise LedgerWriterLocked(
-                f"ledger ma już aktywnego piszącego (blokada {self.path})") from exc
-        # Zamknięcie deskryptora zwalnia blokadę; finalizer działa też bez close().
+                f"the ledger already has an active writer (lock {self.path})") from exc
+        # Closing the descriptor releases the lock; the finalizer also works without close().
         self._finalizer = weakref.finalize(self, os.close, fd)
 
     def release(self) -> None:

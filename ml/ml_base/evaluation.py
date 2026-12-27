@@ -8,7 +8,7 @@ mint-disjoint splits, stability, calibration, drift and sample reporting.
 All functions are deterministic given the same inputs and database state.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _now
 # - _to_float
 # - _coerce_list

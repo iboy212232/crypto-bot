@@ -1,6 +1,6 @@
-"""Drabinka etapów LIVE (w SOL). Limit efektywny = min(limit etapu, wartość z .env).
+"""The LIVE stage ladder (in SOL). The effective limit = min(stage limit, value from .env).
 
-Awans jest tylko sugerowany; potwierdza go człowiek. Zły/brakujący plik stanu = etap 1.
+The promotion is only suggested; a human confirms it. A bad/missing state file = stage 1.
 """
 
 import json
@@ -19,7 +19,7 @@ CLEAN_TRADES_FOR_PROMOTION = 20
 
 def effective_limits(stage, env):
     if stage not in STAGES:
-        raise ValueError(f"LIVE_STAGE={stage!r} - dozwolone: {sorted(STAGES)}")
+        raise ValueError(f"LIVE_STAGE={stage!r} - allowed: {sorted(STAGES)}")
 
     def pick(cap, val):
         return cap if val is None or val <= 0 else min(cap, val)

@@ -1,4 +1,4 @@
-"""Trwałość: procesy, blokady, utrata bazy, pełny dysk, zabicie w trakcie zapisu."""
+"""Durability: processes, locks, database loss, full disk, a kill during a write."""
 
 import os
 import random
@@ -33,7 +33,7 @@ PRELUDE = (
 
 
 class Crash(BaseException):
-    """Przerwanie niełapane przez ``except Exception`` (jak KeyboardInterrupt)."""
+    """An interruption not caught by ``except Exception`` (like KeyboardInterrupt)."""
 
 
 class ProcessCase(LedgerTestCase):
@@ -62,7 +62,7 @@ class ProcessCase(LedgerTestCase):
             text = proc.stdout.readline().strip()
         finally:
             timer.cancel()
-        self.assertTrue(text, "proces zakończył się bez odpowiedzi")
+        self.assertTrue(text, "the process ended without a response")
         return text
 
 
@@ -76,7 +76,7 @@ class WriterLockTests(ProcessCase):
             SqliteTradeRepository(self.path)
         self.assertEqual(self.reader().page().total, 0)
 
-    @unittest.skipUnless(POSIX, "dowiązania symboliczne")
+    @unittest.skipUnless(POSIX, "symbolic links")
     def test_other_path_spelling_uses_same_lock(self):
         alias = self.dir / "alias.sqlite3"
         alias.symlink_to(self.path)
@@ -108,8 +108,8 @@ class WriterLockTests(ProcessCase):
         code, _, err = self.run_script("SqliteTradeRepository(path)\n")
         self.assertNotEqual(code, 0)
         self.assertIn("LedgerWriterLocked", err)
-        self.assertEqual(self.reader().page().total, 0)  # czytnik działa obok piszącego
-        holder.kill()                                     # bez sprzątania
+        self.assertEqual(self.reader().page().total, 0)  # the reader works next to the writer
+        holder.kill()                                     # without cleanup
         holder.wait(timeout=30)
         self.writer().open_position(position())
 
@@ -137,7 +137,7 @@ class WriterLockTests(ProcessCase):
     def test_stale_writer_is_fenced_even_if_lock_is_bypassed(self):
         old = self.repo
         if os.name == "nt":
-            # Windows blokuje usunięcie otwartego pliku. Zasymuluj drugi plik blokady.
+            # Windows blocks deleting an open file. Simulate a second lock file.
             with patch("ml.ml_base.ledger_lock.lock_path", return_value=lock_path(self.path).with_suffix(".other")):
                 new = self.writer()
         else:
@@ -148,7 +148,7 @@ class WriterLockTests(ProcessCase):
         new.open_position(position("new"))
         self.assertEqual(self.sql("SELECT position_id FROM position_journal"), [("new",)])
 
-    @unittest.skipUnless(hasattr(os, "fork"), "wymaga fork")
+    @unittest.skipUnless(hasattr(os, "fork"), "requires fork")
     def test_forked_child_cannot_write(self):
         code = ("repo = SqliteTradeRepository(path)\n"
                 "pid = os.fork()\n"
@@ -173,7 +173,7 @@ class WriterLockTests(ProcessCase):
             try:
                 barrier.wait(timeout=30)
                 results.append(self.repo.close_position(closed()))
-            except Exception as exc:  # pragma: no cover - raportowane niżej
+            except Exception as exc:  # pragma: no cover - reported below
                 errors.append(exc)
 
         threads = [threading.Thread(target=worker) for _ in range(8)]
@@ -279,7 +279,7 @@ class FullDiskTests(ProcessCase):
         self.assertEqual(self.repo.check_consistency(), [])
         self.assertTrue(self.repo.close_position(closed(exit_context=self.BIG)).created)
 
-    @unittest.skipUnless(POSIX, "wymaga RLIMIT_FSIZE")
+    @unittest.skipUnless(POSIX, "requires RLIMIT_FSIZE")
     def test_operating_system_refuses_to_grow_files(self):
         self.repo.open_position(position())
         self.repo.close()
@@ -332,7 +332,7 @@ class KilledProcessTests(ProcessCase):
         code, _, err = self.run_script(body, point)
         self.assertEqual(code, -signal.SIGKILL, err)
 
-    @unittest.skipUnless(POSIX, "wymaga SIGKILL")
+    @unittest.skipUnless(POSIX, "requires SIGKILL")
     def test_killed_before_and_after_close_commit(self):
         for point, expected in (("after_trade_insert", 0), ("before_commit", 0),
                                 ("after_commit", 1)):
@@ -348,7 +348,7 @@ class KilledProcessTests(ProcessCase):
         self.assertEqual(self.count("trades"), 3)
         self.assertEqual(self.repo.check_consistency(), [])
 
-    @unittest.skipUnless(POSIX, "wymaga SIGKILL")
+    @unittest.skipUnless(POSIX, "requires SIGKILL")
     def test_killed_around_intent_commit(self):
         for point, expected in (("before_intent_commit", 0), ("after_intent_commit", 1)):
             with self.subTest(point=point):
@@ -357,11 +357,11 @@ class KilledProcessTests(ProcessCase):
                 self.kill_at(point, f"repo.prepare_execution({point!r}, intent({point!r}))")
                 self.repo = self.writer()
                 self.assertEqual(len(self.repo.executions(point)), expected)
-                # Po restarcie wolno wysłać tylko, gdy zamiar nigdy nie został zapisany.
+                # After a restart a send is allowed only when the intent was never recorded.
                 replay = self.repo.prepare_execution(point, intent(point))
                 self.assertEqual(replay.may_submit, expected == 0)
 
-    @unittest.skipUnless(POSIX, "wymaga SIGKILL")
+    @unittest.skipUnless(POSIX, "requires SIGKILL")
     def test_random_kills_during_continuous_writing(self):
         self.repo.close()
         body = ("repo = SqliteTradeRepository(path)\n"
@@ -384,13 +384,13 @@ class KilledProcessTests(ProcessCase):
             time.sleep(rng.uniform(0.0, 0.15))
             proc.kill()
             rest, _ = proc.communicate(timeout=30)
-            # Ostatnia linia mogła zostać urwana w połowie - bierzemy tylko pełne.
+            # The last line may have been cut off midway - we take only full ones.
             acknowledged += rest.split("\n")[:-1]
         repo = self.writer()
         repo.recover_closing()
         self.assertEqual(repo.check_consistency(), [])
         stored = {row[0] for row in self.sql("SELECT position_id FROM trades")}
-        self.assertEqual(set(acknowledged) - stored, set(), "potwierdzona transakcja zginęła")
+        self.assertEqual(set(acknowledged) - stored, set(), "a confirmed transaction was lost")
         self.assertEqual(self.count("trades"), self.count("ledger_outbox"))
         self.assertGreater(len(stored), 6)
 

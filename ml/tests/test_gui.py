@@ -43,7 +43,7 @@ class WebUiTests(unittest.TestCase):
                 "addresses": "Es9vQFrZaZdMHwFcWcr7Pw3F1B3G9w5gL8wL4hP2jK\nbad",
             })
         self.assertFalse(ok)
-        self.assertIn("nieprawidłowy", msg)
+        self.assertIn("invalid", msg)
         self.assertEqual(CopyWatchlist(db_path=db_path).get_entries(), [])
 
     def test_wallet_payload_decodes_saved_holdings(self):
@@ -69,7 +69,7 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("$('c_wallet').textContent", app.HTML)
         self.assertIn("$('c_onchain').textContent", app.HTML)
         self.assertIn("watch_addresses", app.HTML)
-        self.assertIn("Importuj do obserwowanych", app.HTML)
+        self.assertIn("Import to watched", app.HTML)
         self.assertIn("manageWatchlist", app.HTML)
         self.assertIn("s.wallet || {}", app.HTML)
         self.assertIn("s.onchain || {}", app.HTML)

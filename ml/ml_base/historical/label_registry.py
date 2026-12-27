@@ -1,4 +1,4 @@
-"""Label registry (Etap 4: Feature Engineering + Label Generation).
+"""Label registry (Stage 4: Feature Engineering + Label Generation).
 
 Central registry of all label definitions, their horizons, required features,
 censorship rules and versioning. Mirrors the pattern of feature_registry.py.
@@ -53,45 +53,45 @@ def list_labels() -> Dict[str, LabelDef]:
 
 register_label(LabelDef(
     name="max_return_1h",
-    description="Maksymalny zwrot (w procentach) w horyzoncie 1h od snapshot_time.",
+    description="Maximum return (in percent) over a 1h horizon from snapshot_time.",
     horizon="1h",
     required_features=["price_change_1h", "max_price_1h"],
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
     implementation_status="IMPLEMENTED",
-    description_ext="Wymaga wiarygodnych cen USD w oknie 1h.",
+    description_ext="Requires reliable USD prices in the 1h window.",
 ))
 
 register_label(LabelDef(
     name="max_return_6h",
-    description="Maksymalny zwrot (w procentach) w horyzoncie 6h od snapshot_time.",
+    description="Maximum return (in percent) over a 6h horizon from snapshot_time.",
     horizon="6h",
     required_features=["price_change_6h", "max_price_6h"],
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
     implementation_status="IMPLEMENTED",
-    description_ext="Wymaga wiarygodnych cen USD w oknie 6h.",
+    description_ext="Requires reliable USD prices in the 6h window.",
 ))
 
 register_label(LabelDef(
     name="max_return_24h",
-    description="Maksymalny zwrot (w procentach) w horyzoncie 24h od snapshot_time.",
+    description="Maximum return (in percent) over a 24h horizon from snapshot_time.",
     horizon="24h",
     required_features=["price_change_24h", "max_price_24h"],
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
     implementation_status="IMPLEMENTED",
-    description_ext="Wymaga wiarygodnych cen USD w oknie 24h.",
+    description_ext="Requires reliable USD prices in the 24h window.",
 ))
 
 # Binary hit threshold labels
 
 register_label(LabelDef(
     name="hit_+50pct_1h",
-    description="Czy cena osiągnęła +50% względem ceny bazowej w horyzoncie 1h.",
+    description="Whether the price reached +50% relative to the base price over a 1h horizon.",
     horizon="1h",
     required_features=["price_change_1h"],
     label_type="binary",
@@ -100,12 +100,12 @@ register_label(LabelDef(
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
     implementation_status="IMPLEMENTED",
-    description_ext="Cena bazowa: ostatni poprawny punkt <= snapshot_time.",
+    description_ext="Base price: the last valid point <= snapshot_time.",
 ))
 
 register_label(LabelDef(
     name="hit_+50pct_6h",
-    description="Czy cena osiągnęła +50% w horyzoncie 6h.",
+    description="Whether the price reached +50% over a 6h horizon.",
     horizon="6h",
     required_features=["price_change_6h"],
     label_type="binary",
@@ -117,7 +117,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="hit_+50pct_24h",
-    description="Czy cena osiągnęła +50% w horyzoncie 24h.",
+    description="Whether the price reached +50% over a 24h horizon.",
     horizon="24h",
     required_features=["price_change_24h"],
     label_type="binary",
@@ -131,19 +131,19 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="drawdown_6h",
-    description="Maksymalny drawdown (w procentach) w horyzoncie 6h.",
+    description="Maximum drawdown (in percent) over a 6h horizon.",
     horizon="6h",
     required_features=["price_change_6h"],
     label_type="continuous",
     censorship_rule="END_OBSERVATION",
     quality_rule="VALID",
     implementation_status="IMPLEMENTED",
-    description_ext="Drawdown = (running_peak - price) / running_peak, zwracany jako dodatni procent straty.",
+    description_ext="Drawdown = (running_peak - price) / running_peak, returned as a positive percent of loss.",
 ))
 
 register_label(LabelDef(
     name="drawdown_24h",
-    description="Maksymalny drawdown w horyzoncie 24h.",
+    description="Maximum drawdown over a 24h horizon.",
     horizon="24h",
     required_features=["price_change_24h"],
     label_type="continuous",
@@ -155,7 +155,7 @@ register_label(LabelDef(
 
 register_label(LabelDef(
     name="survived_24h",
-    description="Wymaga potwierdzonego ciągłego dowodu survival (interwał + provenance) oraz pełnego pokrycia źródłowego 24h.",
+    description="Requires confirmed continuous survival evidence (interval + provenance) and full 24h source coverage.",
     horizon="24h",
     required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
@@ -166,14 +166,14 @@ register_label(LabelDef(
     implementation_status="SOURCE_BLOCKED",
     required_coverage="confirmed continuous evidence interval + full confirmed source coverage of (T,T+24h]",
     calculator_version="4.2.1",
-    description_ext="Pojedynczy swap/POOL_CREATE/cytat nie jest dowodem. Bez dowodu: SOURCE_BLOCKED/CENSORED, nigdy POSITIVE.",
+    description_ext="A single swap/POOL_CREATE/quote is not proof. Without proof: SOURCE_BLOCKED/CENSORED, never POSITIVE.",
 ))
 
 # Inactivity label
 
 register_label(LabelDef(
     name="inactivity_24h",
-    description="Brak zdarzeń w pełnym oknie 24h przy wystarczającej obserwowalności.",
+    description="No events in the full 24h window with sufficient observability.",
     horizon="24h",
     required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
@@ -187,11 +187,11 @@ register_label(LabelDef(
     description_ext="Inactivity only marked if completeness_24h indicates sufficient coverage.",
 ))
 
-# Migration label (using Etap 2 edge data)
+# Migration label (using Stage 2 edge data)
 
 register_label(LabelDef(
     name="migration_observed_24h",
-    description="Potwierdzona relacja migracji w horyzoncie 24h; INFERRED/pozbawione provenance lub znacznika czasu nie są akceptowane.",
+    description="A confirmed migration relation within a 24h horizon; INFERRED/without provenance or a timestamp are not accepted.",
     horizon="24h",
     required_features=["event_count_24h", "completeness_24h"],
     label_type="binary",
@@ -202,14 +202,14 @@ register_label(LabelDef(
     implementation_status="SOURCE_BLOCKED",
     required_coverage="confirmed edge with provenance and timestamp for POSITIVE; declared protocol_scope fully covered by confirmed intervals for NEGATIVE",
     calculator_version="4.2.1",
-    description_ext="Negatyw wymaga jawnie zadeklarowanego zakresu protokołów i pełnego pokrycia każdego z nich.",
+    description_ext="A negative requires an explicitly declared protocol scope and full coverage of each of them.",
 ))
 
 # Censored label
 
 register_label(LabelDef(
     name="censored",
-    description="Obserwacja zakończyła się przed upływem horyzontu lub dane urywają się.",
+    description="The observation ended before the horizon elapsed or the data breaks off.",
     horizon="variable",
     required_features=[],
     label_type="censored",

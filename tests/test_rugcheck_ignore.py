@@ -1,4 +1,4 @@
-"""RUGCHECK_IGNORE zdejmuje tylko zaznaczone flagi danger."""
+"""RUGCHECK_IGNORE lifts only the selected danger flags."""
 
 from unittest.mock import patch
 

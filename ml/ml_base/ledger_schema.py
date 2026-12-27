@@ -1,15 +1,15 @@
-"""Schemat i jawna inicjalizacja ledgera transakcji (osobny plik SQLite).
+"""The schema and explicit initialisation of the trade ledger (a separate SQLite file).
 
-Specyfikacja v2: ``docs/architecture/TRADE_HISTORY_DB_SPEC.md`` (sekcje 3 i 6).
-Schemat v1 nigdy nie trafił na produkcję, więc nie ma migracji v1 -> v2;
-plik v1 jest odrzucany.
+Specification v2: ``docs/architecture/TRADE_HISTORY_DB_SPEC.md`` (sections 3 and 6).
+Schema v1 never reached production, so there is no v1 migration -> v2;
+a v1 file is rejected.
 
-Ledger celowo NIE korzysta z ``ml.ml_base.db.connect()``: tamta funkcja przy
-każdym połączeniu zakłada tabele ML i może przełączyć się na PostgreSQL.
+The ledger deliberately does NOT use ``ml.ml_base.db.connect()``: that function on
+on every connection creates the ML tables and may switch to PostgreSQL.
 
-Nic nie dzieje się automatycznie: plik powstaje wyłącznie przez
-``initialize_ledger()``. Typy i SQL są przenośne (TEXT/REAL/INTEGER), żeby
-dało się później dodać backend PostgreSQL.
+Nothing happens automatically: the file is created only by
+``initialize_ledger()``. Types and SQL are portable (TEXT/REAL/INTEGER), so that
+a PostgreSQL backend could be added later.
 """
 
 from __future__ import annotations
@@ -24,22 +24,22 @@ UNRESOLVED_STATUSES = ("prepared", "submitted", "unknown")
 
 
 def _digits(column):
-    """Surowa kwota całkowita jako TEXT: pełna precyzja ponad 2**63."""
+    """A raw integer amount as TEXT: full precision above 2**63."""
     return (f"CHECK ({column} IS NULL OR (typeof({column}) = 'text' AND {column} <> '' "
             f"AND {column} NOT GLOB '*[^0-9]*'))")
 BUSY_TIMEOUT_SEC = 10.0
 
 
 class LedgerError(Exception):
-    """Bazowy błąd ledgera."""
+    """The base ledger error."""
 
 
 class LedgerSchemaError(LedgerError):
-    """Plik nie jest ledgerem albo ma nieobsługiwaną wersję schematu."""
+    """The file is not a ledger or has an unsupported schema version."""
 
 
 class LedgerNotInitialized(LedgerSchemaError):
-    """Plik ledgera nie istnieje albo nie został zainicjalizowany."""
+    """The ledger file does not exist or was not initialised."""
 
 
 _TABLES = {
@@ -124,7 +124,7 @@ _TABLES = {
           CHECK ((link_confidence = 'none') = (decision_id IS NULL)),
           CHECK (NOT (mode = 'LIVE' AND source = 'bot') OR closure_json IS NOT NULL)
         )""",
-    # Przypuszczalne powiązania historyczne: osobno, poza eksportem treningowym.
+    # Presumed historical links: separately, outside the training export.
     "trade_link_candidates": """
         CREATE TABLE trade_link_candidates (
           trade_id    TEXT NOT NULL REFERENCES trades(trade_id),
@@ -134,8 +134,8 @@ _TABLES = {
           created_at  REAL NOT NULL,
           PRIMARY KEY (trade_id, decision_id, method)
         )""",
-    # Wykonania LIVE wiszą na pozycji: kupno następuje, zanim istnieje transakcja.
-    # Wiersz 'prepared' to trwały zapis zamiaru, zatwierdzony przed wysłaniem.
+    # LIVE executions hang on a position: the buy happens before a trade exists.
+    # Row 'prepared' is a durable record of the intent, committed before sending.
     "trade_executions": f"""
         CREATE TABLE trade_executions (
           exec_id                 TEXT NOT NULL PRIMARY KEY,
@@ -171,7 +171,7 @@ _TABLES = {
           attempts     INTEGER NOT NULL DEFAULT 0,
           last_error   TEXT
         )""",
-    # Odrzucone zapisy sprzeczne z historią: nic nie ginie po cichu.
+    # Rejected writes that contradict the history: nothing is lost silently.
     "conflicts": """
         CREATE TABLE conflicts (
           conflict_id      TEXT NOT NULL PRIMARY KEY,
@@ -201,15 +201,15 @@ _INDEXES = {
     "ix_trades_arm": "CREATE INDEX ix_trades_arm ON trades(mode, arm, exit_ts DESC, seq)",
     "ix_trades_mint": "CREATE INDEX ix_trades_mint ON trades(mint)",
     "ix_trades_decision": "CREATE INDEX ix_trades_decision ON trades(decision_id)",
-    # PAPER i LIVE mają osobne pliki CSV, więc numery wierszy powtarzają się między trybami.
+    # PAPER and LIVE have separate CSV files, so row numbers repeat between modes.
     "ux_trades_legacy": "CREATE UNIQUE INDEX ux_trades_legacy ON trades(mode, legacy_ordinal) "
                         "WHERE legacy_ordinal IS NOT NULL",
     "ix_journal_state": "CREATE INDEX ix_journal_state ON position_journal(state)",
     "ix_exec_position": "CREATE INDEX ix_exec_position ON trade_executions(position_id)",
     "ix_outbox_pending": "CREATE INDEX ix_outbox_pending ON ledger_outbox(created_at) "
                          "WHERE delivered_at IS NULL",
-    # Na stronę pozycji najwyżej jedno wykonanie, które nie zostało udowodnione jako
-    # nieudane: żadnej drugiej sprzedaży, dopóki pierwsza nie jest rozstrzygnięta.
+    # At most one execution per position side that has not been proven to be
+    # failed: no second sale until the first is resolved.
     "ux_exec_position_side": "CREATE UNIQUE INDEX ux_exec_position_side "
                              "ON trade_executions(position_id, side) WHERE status <> 'failed'",
     "ux_exec_sig": "CREATE UNIQUE INDEX ux_exec_sig ON trade_executions(sig) "
@@ -222,7 +222,7 @@ _INDEXES = {
 def _immutable(name, table, columns):
     changed = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in columns)
     return (f"CREATE TRIGGER {name} BEFORE UPDATE OF {', '.join(columns)} ON {table} "
-            f"WHEN {changed} BEGIN SELECT RAISE(ABORT, 'niezmienne pole w {table}'); END")
+            f"WHEN {changed} BEGIN SELECT RAISE(ABORT, 'immutable field in {table}'); END")
 
 
 _TRIGGERS = {
@@ -239,7 +239,7 @@ _TRIGGERS = {
         "CREATE TRIGGER trg_exec_live_only BEFORE INSERT ON trade_executions "
         "WHEN (SELECT mode FROM position_journal WHERE position_id = NEW.position_id) "
         "IS NOT 'LIVE' "
-        "BEGIN SELECT RAISE(ABORT, 'wykonania tylko dla pozycji LIVE'); END"),
+        "BEGIN SELECT RAISE(ABORT, 'executions for LIVE positions only'); END"),
 }
 
 REQUIRED_TABLES = frozenset(_TABLES)
@@ -248,7 +248,7 @@ REQUIRED_TRIGGERS = frozenset(_TRIGGERS)
 
 
 def default_ledger_path() -> Path:
-    """``DEX_LEDGER_DB`` albo ``trades.sqlite3`` obok bazy ML (ten sam wolumen)."""
+    """``DEX_LEDGER_DB`` or ``trades.sqlite3`` next to the ML database (the same volume)."""
     explicit = (os.getenv("DEX_LEDGER_DB") or "").strip()
     if explicit:
         return Path(explicit)
@@ -258,16 +258,16 @@ def default_ledger_path() -> Path:
 
 
 def open_sqlite(path, mode="rw") -> sqlite3.Connection:
-    """Połączenie z istniejącym plikiem (``rw``/``ro``) albo tworzącym (``rwc``).
+    """A connection to an existing file (``rw``/``ro``) or the creating one (``rwc``).
 
-    ``isolation_level=None``: transakcje otwieramy i zamykamy jawnie.
+    ``isolation_level=None``: we open and close transactions explicitly.
     """
     uri = f"{Path(path).resolve().as_uri()}?mode={mode}"
     con = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_SEC, isolation_level=None)
     try:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys=ON")
-        # FULL: zatwierdzona transakcja przetrwa także zanik zasilania (WAL).
+        # FULL: a committed transaction survives even a power loss (WAL).
         con.execute("PRAGMA synchronous=FULL")
     except BaseException:
         con.close()
@@ -282,33 +282,33 @@ def _objects(con, kind):
 
 
 def verify_schema(con) -> None:
-    """Sprawdza wersję i komplet obiektów. Niczego nie zmienia."""
+    """Checks the version and the full set of objects. Changes nothing."""
     tables = _objects(con, "table")
     if "ledger_meta" not in tables:
-        raise LedgerNotInitialized("brak tabeli ledger_meta - ledger niezainicjalizowany")
+        raise LedgerNotInitialized("no ledger_meta table - the ledger is not initialised")
     row = con.execute("SELECT value FROM ledger_meta WHERE key='schema_version'").fetchone()
     if row is None or row[0] != SCHEMA_VERSION:
         found = None if row is None else row[0]
         raise LedgerSchemaError(
-            f"nieobsługiwana wersja schematu ledgera: {found!r}, oczekiwano {SCHEMA_VERSION}")
+            f"unsupported ledger schema version: {found!r}, expected {SCHEMA_VERSION}")
     missing = (sorted(REQUIRED_TABLES - tables)
                + sorted(REQUIRED_INDEXES - _objects(con, "index"))
                + sorted(REQUIRED_TRIGGERS - _objects(con, "trigger")))
     if missing:
-        raise LedgerSchemaError(f"niekompletny schemat ledgera, brakuje: {', '.join(missing)}")
+        raise LedgerSchemaError(f"incomplete ledger schema, missing: {', '.join(missing)}")
 
 
 def _refuse_foreign_database(tables):
     if tables and "ledger_meta" not in tables:
         raise LedgerSchemaError(
-            "plik zawiera obce tabele i nie jest ledgerem; odmawiam inicjalizacji "
-            "(sprawdź DEX_LEDGER_DB - nie może wskazywać bazy ML)")
+            "the file contains foreign tables and is not a ledger; I refuse to initialise "
+            "(check the DEX_LEDGER_DB - must not point to the ML database)")
 
 
 def initialize_ledger(path) -> bool:
-    """Tworzy schemat w jednej transakcji. Zwraca False, gdy ledger już istnieje.
+    """Creates the schema in a single transaction. Returns False when the ledger already exists.
 
-    Odmawia pracy na obcej bazie, zanim cokolwiek w niej zmieni.
+    Refuses to work on a foreign database before changing anything in it.
     """
     path = Path(path)
     try:
@@ -344,4 +344,4 @@ def initialize_ledger(path) -> bool:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        raise LedgerSchemaError(f"nie można zainicjalizować ledgera {path}: {exc}") from exc
+        raise LedgerSchemaError(f"cannot initialise the ledger {path}: {exc}") from exc

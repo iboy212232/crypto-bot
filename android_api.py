@@ -1,4 +1,4 @@
-"""Dane dla ekranów apki: ten sam snapshot() co panel web, bez serwera HTTP."""
+"""Data for the app screens: the same snapshot() as the web dashboard, without an HTTP server."""
 import json
 import os
 import sqlite3
@@ -10,7 +10,7 @@ import android_settings
 
 
 def _app(data_dir):
-    android_entry.configure(data_dir, trim=False)   # logu nie tniemy, bot może do niego pisać
+    android_entry.configure(data_dir, trim=False)   # we do not trim the log, the bot may be writing to it
     from gui import app
     return app
 
@@ -61,7 +61,7 @@ def replay(data_dir, options_json):
         return json.dumps(dict(ok=False, message=str(exc)))
 
 def log_tail(data_dir):
-    """Pomiń urwaną linię, która może zaczynać się w środku poufnego adresu."""
+    """Skip the truncated line, which may start in the middle of a confidential address."""
     if os.environ.get("ENV_FILE") != os.path.join(data_dir, ".env"):
         android_entry.configure(data_dir, trim=False)
     try:
@@ -82,7 +82,7 @@ def _closes(candles):
 
 
 def _positions(app, shown):
-    """Pozycje ze snapshotu uzupełnione o to, czego potrzebuje ekran pozycji."""
+    """Positions from the snapshot completed with what the position screen needs."""
     raw = (app.read_json(app.STATE_FILE, {}) or {}).get("pos") or {}
     by_pos = {(p.get("pool") or k.split("|", 1)[0], p.get("arm") or k.rsplit("|", 1)[-1]): p
               for k, p in raw.items()}
@@ -103,16 +103,16 @@ def _positions(app, shown):
 
 
 def trade(data_dir, trade_id):
-    """Szczegóły zamkniętej transakcji z wykresem (GeckoTerminal, a gdy zawiedzie, ceny bota)."""
+    """Details of a closed trade with a chart (GeckoTerminal, and when it fails, bot prices)."""
     d = _app(data_dir)._trade_chart_payload(trade_id=trade_id)
     if not d.get("available"):
-        return json.dumps({"error": d.get("msg") or "brak transakcji"})
+        return json.dumps({"error": d.get("msg") or "no trades"})
     import android_metrics
     paired = android_metrics.paired(data_dir, trade_id)
     t = d["trade"]
     candles = (d["chart"] or {}).get("candles") or []
     start, end, entry = t["entry_time"], t["exit_time"], t["entry_price"]
-    # świece minutowe: ta z wejściem zaczyna się przed samym wejściem
+    # minute candles: the one with the entry starts right before the entry
     held = [c[2] for c in candles if start and end and start - 60 < c[0] <= end]
     levels = d["levels"] or {}
     return json.dumps({
@@ -127,7 +127,7 @@ def trade(data_dir, trade_id):
 
 KEYS = {"jupiter": "JUPITER_API_KEY", "dexscreener_api_key": "DEXSCREENER_API_KEY",
         "rugcheck_api_key": "RUGCHECK_API_KEY", "x_bearer_token": "X_BEARER_TOKEN", "ai_key": "AI_ADVISOR_KEY"}
-# pole formularza -> (zmienna .env, domyślna)
+# form field -> (an .env variable, default)
 FIELDS = {
     "max_age_h": ("MAX_AGE_H", "6"), "max_open_arm": ("MAX_OPEN_PER_ARM", "10"),
     "trade_usd": ("TRADE_USD", "10"), "demo_start": ("DEMO_START_USD", "1000"),
@@ -144,7 +144,7 @@ def _current_rpc(app):
 
 
 def config(data_dir):
-    """Wartości formularzy. Sekretów nie zwracamy, tylko informację, że są zapisane."""
+    """Form values. We do not return secrets, only the information that they are saved."""
     app = _app(data_dir)
     out = {field: app.config_get(env, default) for field, (env, default) in FIELDS.items()}
     out.update(android_settings.config(app))
@@ -156,11 +156,11 @@ def config(data_dir):
 
 
 def save(data_dir, changes):
-    """Zapis przez kreator panelu (ta sama walidacja). ``changes``: JSON tylko ze zmienionymi polami."""
+    """Saved through the dashboard wizard (the same validation). ``changes``: JSON with the changed fields only."""
     app = _app(data_dir)
     changes = json.loads(changes)
     if any(isinstance(value, str) and any(c in value for c in "\r\n\0") for value in changes.values()):
-        return json.dumps({"ok": False, "message": "Ustawienie musi mieścić się w jednym wierszu."})
+        return json.dumps({"ok": False, "message": "A setting must fit on one line."})
     data = json.loads(config(data_dir))
     data.update(changes)
     for field in ("trade_usd", "demo_start", "max_position", "min_age", "min_liq", "scan_sec", "risk_mult"):
@@ -173,14 +173,14 @@ def save(data_dir, changes):
         if key in changes:
             text = str(changes[key]).strip()
             if not text.isascii() or not text.isdigit() or len(text) > 5 or not 1 <= int(text) <= maximum:
-                return json.dumps({"ok": False, "message": f"{key} wymaga liczby od 1 do {maximum}"})
+                return json.dumps({"ok": False, "message": f"{key} requires a number from 1 to {maximum}"})
             advanced[FIELDS[key][0]] = text
     if "max_age_h" in changes or "min_age" in changes:
         try:
             if float(data["min_age"]) > 60 * float(data["max_age_h"]):
                 raise ValueError
         except ValueError:
-            return json.dumps({"ok": False, "message": "Sprawdź zakres wieku tokena"})
+            return json.dumps({"ok": False, "message": "Check the token age range"})
     rpc = (changes.get("rpc_url") or "").strip()
     if not changes.get("public_rpc"):
         rpc = rpc or _current_rpc(app)
@@ -188,7 +188,7 @@ def save(data_dir, changes):
         rpc = ""
     data.update(mode="quote", rpc_mode="custom" if rpc else "public", rpc_url=rpc)
     if not os.path.exists(app.ENV_FILE):
-        open(app.ENV_FILE, "a").close()   # bez pliku zapis szukałby .env.example, którego nie ma w APK
+        open(app.ENV_FILE, "a").close()   # without the file, saving would look for .env.example, which is not in the APK
     ok, message, extra = app.save_setup(data)
     if ok:
         if advanced:
@@ -197,7 +197,7 @@ def save(data_dir, changes):
         app.SETUP.write_env({"DEMO_WALLET_NAME": str(data["wallet_name"]).strip()[:40] or "Demo"})
         os.environ["DEMO_WALLET_NAME"] = str(data["wallet_name"]).strip()[:40] or "Demo"
         android_entry.settings_changed()
-        message = extra.get("warning") or "Zapisano"
+        message = extra.get("warning") or "Saved"
     return json.dumps({"ok": ok, "message": message})
 
 
@@ -206,7 +206,7 @@ def save_switches(data_dir, changes):
     changes = json.loads(changes)
     allowed = {"adaptive", *("use_" + arm for arm in android_settings.ARMS)}
     if not isinstance(changes, dict) or not changes or not changes.keys() <= allowed:
-        return json.dumps({"ok": False, "message": "Nieznany przełącznik"})
+        return json.dumps({"ok": False, "message": "Unknown switch"})
     fields = android_settings.config(app)
     fields.update(changes)
     try:
@@ -257,23 +257,23 @@ def check_rpc(data_dir, url):
     started = time.monotonic()
     ok, why = app.SETUP.valid_rpc(url)
     ms = round((time.monotonic() - started) * 1000)
-    return json.dumps({"ok": ok, "message": f"Połączono, odpowiedź w {ms} ms" if ok else android_entry.redact(why.replace(url, "[ukryto]"))})
+    return json.dumps({"ok": ok, "message": f"Connected, response in {ms} ms" if ok else android_entry.redact(why.replace(url, "[hidden]"))})
 
 
 def portfolio(data_dir):
-    """Portfel demo: saldo, zawartość, operacje i krzywa wartości."""
+    """Demo wallet: balance, contents, operations and value curve."""
     app = _app(data_dir)
     s = app.snapshot(include_copy=False)
     paper = s["paper"]
     positions = _positions(app, s["positions"])
     me = android_wallet.identity(data_dir)
     added = android_wallet.deposits(app.paper_wallet.wallet_file(app.path(app.STATE_FILE)))
-    own = [t for t in paper["trades"] if t.get("source") != "transfer"]   # import nie zmienia salda
+    own = [t for t in paper["trades"] if t.get("source") != "transfer"]   # the import does not change the balance
     ops, curve = android_wallet.ledger(paper["start_usd"], me["created"], own, positions, added)
     total = paper["cash_usd"] + android_wallet.open_value(positions)
     app.fx.refresh()
     rate = app.fx.get_rates()["sol_usd"]
-    held = [{"name": "USD wolne", "qty": None, "usd": paper["cash_usd"]}]
+    held = [{"name": "USD free", "qty": None, "usd": paper["cash_usd"]}]
     held += [{"name": p["name"], "qty": p["usd"] / p["entry"] if p["entry"] else None,
               "usd": android_wallet.open_value([p]), "open": f"pos:{p['id']}"} for p in positions]
     return json.dumps({
@@ -302,9 +302,9 @@ def watch_list(data_dir):
 def watch_add(data_dir, address, name):
     app = _app(data_dir)
     address = address.strip()
-    # klucz prywatny (87-88 znaków) i fraza seed nie przejdą; niczego z nich nie zapisujemy
+    # a private key (87-88 characters) and a seed phrase will not pass; we save nothing from them
     if not app._valid_solana_address(address):
-        return json.dumps({"ok": False, "message": "To nie jest publiczny adres Solany (32-44 znaki)."})
+        return json.dumps({"ok": False, "message": "This is not a public Solana address (32-44 characters)."})
     android_wallet.add(data_dir, address, name)
     return json.dumps({"ok": True, "message": ""})
 
@@ -312,14 +312,14 @@ def watch_add(data_dir, address, name):
 def watch_view(data_dir, address, force):
     app = _app(data_dir)
     if address not in android_wallet.watched(data_dir):
-        return json.dumps({"error": "nie ma takiego portfela"})
+        return json.dumps({"error": "there is no such wallet"})
     error = None
     try:
         entry = android_wallet.refresh(
             data_dir, app.config_get("SOLANA_RPC", app.SETUP.PUBLIC_RPC), address, force == "1")
     except Exception as e:
-        # treść wyjątku requests zawiera adres RPC z kluczem, więc jej nie pokazujemy
-        error = str(e) if str(e).startswith("RPC:") else f"Brak odpowiedzi ({type(e).__name__})"
+        # the requests exception text contains the RPC address with the key, so we do not show it
+        error = str(e) if str(e).startswith("RPC:") else f"No response ({type(e).__name__})"
         entry = android_wallet.watched(data_dir)[address]
     shown = [h for h in entry["holdings"] if (h["usd"] or 0) >= android_wallet.MIN_SHOWN_USD]
     rest = [h for h in entry["holdings"] if h not in shown]
@@ -360,7 +360,7 @@ def import_apply(data_dir, path, categories):
         added = data_transfer.apply(path, json.loads(categories))
     except ValueError as e:
         return json.dumps({"ok": False, "message": str(e)})
-    if added.get("model"):                  # obcy model nigdy nie wchodzi od razu do działania
+    if added.get("model"):                  # a foreign model never goes into operation right away
         _set_ml_mode(app, "shadow")
     return json.dumps({"ok": True, "added": added})
 
@@ -391,7 +391,7 @@ def model(data_dir):
 
 def model_mode(data_dir, mode):
     if mode not in ("off", "shadow", "active"):
-        return json.dumps({"ok": False, "message": "nieznany tryb"})
+        return json.dumps({"ok": False, "message": "unknown mode"})
     _set_ml_mode(_app(data_dir), mode)
     return json.dumps({"ok": True, "message": ""})
 
@@ -403,10 +403,10 @@ def model_train(data_dir):
         result = learner.retrain()
     except (FileNotFoundError, KeyError, ValueError, sqlite3.OperationalError):
         return json.dumps({"ok": False, "message":
-                           f"Za mało danych. Potrzeba ok. {learner.MIN_TRAIN + learner.MIN_OOS} zamkniętych transakcji."})
-    status = {"PROPOSED": "Jest nowa propozycja mnożników.",
-              "NO_EDGE": "Model nie znalazł przewagi poza próbą. Nic się nie zmienia.",
-              "INSUFFICIENT_DATA": f"Za mało danych. Potrzeba ok. {learner.MIN_TRAIN + learner.MIN_OOS} transakcji."}
+                           f"Too little data. About this many are needed: {learner.MIN_TRAIN + learner.MIN_OOS} closed trades."})
+    status = {"PROPOSED": "There is a new multiplier proposal.",
+              "NO_EDGE": "The model found no out-of-sample edge. Nothing changes.",
+              "INSUFFICIENT_DATA": f"Too little data. About this many are needed: {learner.MIN_TRAIN + learner.MIN_OOS} trades."}
     return json.dumps({"ok": True, "message": status.get(result["status"], result["status"])})
 
 
@@ -426,7 +426,7 @@ def state(data_dir):
         "today_wins": sum(t["pnl_usd"] > 0 for t in today),
         "equity_usd": paper["cash_usd"] + android_wallet.open_value(positions),
         "positions": positions,
-        # shortcut: tylko 300 najnowszych, stronicowanie gdy historia urośnie
+        # shortcut: only the 300 newest, paging when the history grows
         "configured": bool(app.SETUP.read_env(app.ENV_FILE)),
         "wallet_name": app.config_get("DEMO_WALLET_NAME", "Demo"),
         "trades": [{k: t.get(k) for k in ("trade_id", "ts", "name", "reason", "pnl_usd", "pnl_pct", "arm")}

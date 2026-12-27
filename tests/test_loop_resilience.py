@@ -35,7 +35,7 @@ class LoopResilienceTests(unittest.TestCase):
         for file in (root / "dex_bot.py", *(root / "settings_admin").glob("*.py"), root / "gui" / "app.py"):
             names |= set(re.findall(r'(?:_notify|\bemit)\(\s*"(\w+)"', file.read_text(encoding="utf-8")))
         self.assertIn("loop_error", names)
-        self.assertEqual(names - set(notify.EVENTS) - {"candidate"}, set())     # candidate: tylko Android
+        self.assertEqual(names - set(notify.EVENTS) - {"candidate"}, set())     # candidate: Android only
 
 
 if __name__ == "__main__":

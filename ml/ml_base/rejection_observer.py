@@ -9,7 +9,7 @@ outcomes for later filter-quality review.
 All scheduling is persisted in SQLite so it survives restarts.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _ensure_table
 # - schedule_observations
 # - get_pending_observations
@@ -35,7 +35,7 @@ import requests
 from .store import connect, DEFAULT_DB
 from .market_cache import SourceBackoff, TTLCache
 
-# E3: obserwator pyta najpierw DexScreenera (mniej 429), GeckoTerminal tylko jako uzupełnienie.
+# E3: the observer asks DexScreener first (fewer 429s), GeckoTerminal only as a supplement.
 DEXSCREENER_PAIR_URL = "https://api.dexscreener.com/latest/dex/pairs/solana/"
 GECKO_POOL_URL = "https://api.geckoterminal.com/api/v2/networks/solana/pools/"
 POOL_CACHE_TTL_SEC = 30.0
@@ -428,7 +428,7 @@ class RejectionObserver:
         self._backoff = SourceBackoff()
 
     def _fetch_dexscreener(self, pool):
-        """Znormalizowany wynik DexScreenera: (price, liquidity) albo None."""
+        """The normalised DexScreener result: (price, liquidity) or None."""
         try:
             response = requests.get(DEXSCREENER_PAIR_URL + str(pool),
                                     timeout=DEFAULT_FETCH_TIMEOUT_SEC)

@@ -1,4 +1,4 @@
-"""Wspólne atrapy testów LIVE. Bez sieci, bez portfela, pliki tylko tymczasowe."""
+"""Shared fakes for the LIVE tests. No network, no wallet, only temporary files."""
 
 import json
 import tempfile
@@ -21,7 +21,7 @@ def fake_executor(sol=1.0, tokens=1000):
     executor.check_entry.return_value = {"ok": True}
     executor.sol_balance.return_value = int(sol * 1e9)
     executor.token_balance.return_value = tokens
-    executor.quote.return_value = {"out_amount": 1_000_000}   # głęboko pod stopem
+    executor.quote.return_value = {"out_amount": 1_000_000}   # deep under the stop
     executor.buy_sol.return_value = dict(BUY_OK)
     executor.sell_all.return_value = dict(SELL_OK)
     return executor
@@ -37,7 +37,7 @@ def live_position(**changes):
 
 
 class LiveTestCase(unittest.TestCase):
-    """Tryb live na plikach tymczasowych; bramka L0 otwarta WYŁĄCZNIE w teście."""
+    """Live mode on temporary files; the L0 gate is open ONLY in the test."""
 
     GATE_OPEN = True
 
@@ -72,7 +72,7 @@ class LiveTestCase(unittest.TestCase):
         self.engine = self.start()
 
     def start(self):
-        """Nowy proces bota na tych samych plikach."""
+        """A new bot process on the same files."""
         engine = dex_bot.Engine(now=lambda: self.clock, executor=self.executor)
         for name, value in (("_risk_mult", 1.0), ("_is_live_arm", True),
                             ("_adaptive_allocation_for_arm", 1.0),
@@ -101,7 +101,7 @@ class LiveTestCase(unittest.TestCase):
         return json.loads((self.dir / "state.json").read_text(encoding="utf-8"))
 
     def hold(self, **changes):
-        """Istniejąca pozycja LIVE zapisana na dysku."""
+        """An existing LIVE position saved on disk."""
         self.engine.pos[KEY] = live_position(**changes)
         self.assertTrue(self.engine._save())
         return self.engine.pos[KEY]

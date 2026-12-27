@@ -15,7 +15,7 @@ class LiveBuySafetyTests(unittest.TestCase):
 
         engine = dex_bot.Engine(persist=False, executor=Executor())
         candidate = {"sol_target": 0.01, "name": "token", "real": False}
-        # Bramka L0 otwarta w teście, żeby sprawdzić dalszą ścieżkę _live_buy.
+        # The L0 gate is open in the test to check the later path _live_buy.
         with patch.object(dex_bot, "record_execution") as telemetry, \
              patch.object(dex_bot.live_gate, "LIVE_ENTRIES_APPROVED", True):
             status, _ = engine._live_buy(candidate, {"mint": "mint", "name": "token"})

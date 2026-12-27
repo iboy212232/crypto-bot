@@ -15,7 +15,7 @@ class LedgerTest(unittest.TestCase):
         positions = [{"id": "p|a", "name": "BBB", "t0": 250, "usd": 10, "pnl_pct": 50}]
         ops, curve = android_wallet.ledger(1000, 50, trades, positions, [(150, 100, "x")])
         self.assertEqual(curve, [[50, 1000], [150, 1100], [200, 1102]])
-        self.assertEqual([o["title"] for o in ops], ["Kupno BBB", "Sprzedaż AAA", "Dopłata: x", "Kupno AAA", "Wpłata startowa"])
+        self.assertEqual([o["title"] for o in ops], ["Buy BBB", "Sell AAA", "Top-up: x", "Buy AAA", "Initial deposit"])
         self.assertEqual(android_wallet.open_value(positions), 15)
 
 
@@ -38,12 +38,12 @@ class WatchTest(unittest.TestCase):
                 return {android_wallet.SOL_MINT: {"usdPrice": 100}, "MintAAAAAAAA": {"usdPrice": 5}}
             return {"pairs": [{"baseToken": {"address": "MintAAAAAAAA", "symbol": "AAA"}}]}
 
-        android_wallet.add(self.dir, ADDRESS, "  Mój  ")
+        android_wallet.add(self.dir, ADDRESS, "  My  ")
         with mock.patch.object(android_wallet, "rpc_post", rpc), mock.patch.object(android_wallet, "get_json", get):
             entry = android_wallet.refresh(self.dir, "http://rpc", ADDRESS)
         self.assertEqual([(h["name"], h["usd"]) for h in entry["holdings"]], [("SOL", 200), ("AAA", 20)])
         self.assertEqual(entry["snaps"][-1][1], 220)
-        with mock.patch.object(android_wallet, "rpc_post", side_effect=AssertionError("sieć")):
+        with mock.patch.object(android_wallet, "rpc_post", side_effect=AssertionError("network")):
             self.assertEqual(len(android_wallet.refresh(self.dir, "http://rpc", ADDRESS)["snaps"]), 1)
         android_wallet.remove(self.dir, ADDRESS)
         self.assertEqual(android_wallet.watched(self.dir), {})

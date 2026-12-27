@@ -1,4 +1,4 @@
-"""ntfy: kolejka, ponowienia, deduplikacja, cisza nocna, brak wycieku tokenu."""
+"""ntfy: queue, retries, deduplication, quiet hours, no token leak."""
 import tempfile
 import time
 import unittest
@@ -48,7 +48,7 @@ class NotifyTests(unittest.TestCase):
         self.assertFalse(self.emit("position_closed"))
         self.assertTrue(self.emit("needs_review"))
         self.assertTrue(notify.emit("test", "t1", "T", "B", self.path))
-        sa.update({"NTFY_MUTE": ""}, "owner", self.path)             # odciszenie z panelu
+        sa.update({"NTFY_MUTE": ""}, "owner", self.path)             # unmute from the dashboard
         self.assertTrue(self.emit("position_closed", "k2"))
 
     def test_status_hides_token_and_userinfo(self):
@@ -67,7 +67,7 @@ class NotifyTests(unittest.TestCase):
         self.assertEqual(kw["json"]["topic"], "bot")
         self.assertTrue(post.call_args.args[0].startswith("https://"))
         self.assertFalse(kw["allow_redirects"])
-        self.assertNotIn("verify", kw)             # TLS zostaje domyślnie weryfikowany
+        self.assertNotIn("verify", kw)             # TLS stays verified by default
         self.assertEqual(self.status(), [("sent", 1)])
 
     def test_token_is_not_sent_over_http_or_with_userinfo(self):
@@ -119,7 +119,7 @@ class NotifyTests(unittest.TestCase):
 
     def test_queue_survives_restart(self):
         self.emit()
-        self.assertEqual(self.status(), [("queued", 0)])      # nowe połączenie czyta ten sam wiersz
+        self.assertEqual(self.status(), [("queued", 0)])      # a new connection reads the same row
 
     def test_quiet_window_across_midnight(self):
         self.assertTrue(notify.in_quiet("22:00-07:00", NIGHT))

@@ -57,16 +57,16 @@ class XVerifyTests(unittest.TestCase):
              patch.object(x_verify.requests, "get", return_value=response):
             ok, reason = x_verify.verify_handle("project", now=now)
         self.assertFalse(ok)
-        self.assertIn("konto prywatne", reason)
-        self.assertIn("wiek", reason)
-        self.assertIn("obserwujący", reason)
-        self.assertIn("posty", reason)
+        self.assertIn("private account", reason)
+        self.assertIn("age", reason)
+        self.assertIn("followers", reason)
+        self.assertIn("posts", reason)
 
     def test_missing_social_profile_fails_closed(self):
         with patch.object(x_verify, "token_handle", return_value=None):
             ok, reason = x_verify.verify_token("mint")
         self.assertFalse(ok)
-        self.assertIn("brak powiązanego profilu", reason)
+        self.assertIn("no linked profile", reason)
 
 
 if __name__ == "__main__":

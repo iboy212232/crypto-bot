@@ -66,7 +66,7 @@ def progress():
             "updated": int(path.stat().st_mtime),
         }
     except (OSError, sqlite3.Error):
-        return {"ok": False, "msg": "Brak dostępu do bazy świec. Spróbuj ponownie."}
+        return {"ok": False, "msg": "No access to the candle database. Try again."}
 
 
 CONTROL = Path("/app/data/micro/control.sock")
@@ -74,7 +74,7 @@ CONTROL = Path("/app/data/micro/control.sock")
 
 def control(action):
     if action not in ("status", "start", "stop", "auto", "gmgn", "hybrid", "gecko"):
-        return {"ok": False, "msg": "Nieznana akcja"}
+        return {"ok": False, "msg": "Unknown action"}
     try:
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(30)
@@ -83,7 +83,7 @@ def control(action):
             with client.makefile("rb") as stream:
                 return json.loads(stream.readline(65536))
     except (OSError, ValueError, AttributeError):
-        return {"ok": False, "msg": "Sterowanie pobieraczem niedostępne"}
+        return {"ok": False, "msg": "Fetcher control unavailable"}
 
 
 def payload(query):
@@ -103,14 +103,14 @@ def payload(query):
     except (OSError, ValueError):
         return {
             "ok": False,
-            "msg": "Brak raportu mikro AI. Wygeneruj panel.json z analizy portfeli.",
+            "msg": "No micro AI report. Generate panel.json from the wallet analysis.",
         }
     if "wallet" in query:
         w = next(
             (x for x in data["wallets"] if x["wallet"] == query["wallet"][0]), None
         )
         if not w:
-            return {"ok": False, "msg": "Nieznany portfel."}
+            return {"ok": False, "msg": "Unknown wallet."}
         if query.get("part") == ["details"]:
             return {"ok": True, "rows": data["examples"].get(w["wallet"], [])}
         try:
@@ -126,7 +126,7 @@ def payload(query):
         except (ValueError, KeyError, OverflowError):
             return {
                 "ok": False,
-                "msg": "Sprawdź kwotę, godzinę UTC i liczbę wcześniejszych portfeli.",
+                "msg": "Check the amount, the UTC hour and the number of earlier wallets.",
             }
         prior = w["entries"]
         rate = (w["fast"] + 1) / (prior + 2)

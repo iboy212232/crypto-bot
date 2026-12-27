@@ -41,14 +41,14 @@ class FeeSampler:
         def read():
             value = nonnegative(self.fetch("getMinimumBalanceForRentExemption", [165]))
             if not value:
-                raise ValueError("Brak wartości depozytu")
+                raise ValueError("No deposit value")
             return value
         return self.sample("rent", 3600, read)
 
 
 def nonnegative(value):
     if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= 2**53 or int(value) != value:
-        raise ValueError("Niepoprawna wartość opłaty")
+        raise ValueError("Invalid fee value")
     return int(value)
 
 
@@ -59,7 +59,7 @@ def side(q, cfg, sampler, opening=False):
     if not priority:
         price = sampler.priority() if sampler else None
         if price is None:
-            source = "stała"
+            source = "constant"
             priority = max(0, cfg["fee"] - base)
         else:
             source = "RPC"
@@ -69,7 +69,7 @@ def side(q, cfg, sampler, opening=False):
     if opening and cfg["ata"]:
         rent = nonnegative(q.get("rent_fee_lamports") or 0) or (sampler.rent() if sampler else None)
         if not rent:
-            raise ValueError("Brak depozytu ATA")
+            raise ValueError("No ATA deposit")
     return dict(base=base, priority=priority, source=source, rent=rent, tip=cfg["tip"],
                 route_bps=q.get("fee_bps"), total=base+priority+cfg["tip"])
 

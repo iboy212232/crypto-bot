@@ -31,7 +31,7 @@ class EnvPathTest(unittest.TestCase):
             envfile.load()
             self.assertTrue(os.path.exists(new))
             open(new, "w").write("ENVFILE_TEST_KEY=2\n")
-            envfile.load()                                  # nie nadpisuje istniejącego
+            envfile.load()                                  # does not overwrite an existing one
             self.assertEqual(open(new).read(), "ENVFILE_TEST_KEY=2\n")
         os.environ.pop("ENVFILE_TEST_KEY", None)
 

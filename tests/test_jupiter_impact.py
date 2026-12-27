@@ -43,7 +43,7 @@ class JupiterImpactTests(unittest.TestCase):
             result = executor.check_entry("mint", 1.0)
 
         self.assertFalse(result["ok"])
-        self.assertIn("brak price impact", result["reason"])
+        self.assertIn("no price impact", result["reason"])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ only logged next to what the bot actually did.
 Safety limits: multiplier range, max step per proposal, min trades per
 feature level and overall, every change logged, rollback to parent.
 
-Extra features (e.g. from Etap C logging): add a categorical column to the
+Extra features (e.g. from Stage C logging): add a categorical column to the
 frame and pass its name in `cat_features`.
 """
 

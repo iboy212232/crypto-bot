@@ -1,6 +1,6 @@
 """Build an ML row only from values observed at the decision timestamp."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - features_from_pool
 
 

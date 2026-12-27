@@ -48,7 +48,7 @@ class EntryCashTests(unittest.TestCase):
     def test_never_spends_more_than_wallet(self):
         engine = self._run(start=250.0)
         spent = sum(p["usd"] for p in engine.pos.values())
-        self.assertAlmostEqual(spent, 250.0)          # 100 + 100 + 50, trzeci wpis przycięty
+        self.assertAlmostEqual(spent, 250.0)          # 100 + 100 + 50, the third entry trimmed
         self.assertEqual(len(engine.pos), 3)
 
     def test_no_entry_when_empty_and_deposit_unlocks(self):

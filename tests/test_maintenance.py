@@ -1,4 +1,4 @@
-"""Kopie: ledger przez repo.backup, manifest, weryfikacja, retencja, plan odtworzenia."""
+"""Backups: the ledger through repo.backup, manifest, verification, retention, restore plan."""
 import os
 import sqlite3
 import tempfile
@@ -121,7 +121,7 @@ class BackupTests(LedgerTestCase):
         folder = self.root / m.create(self.root, self.srcs)["name"]
         with open(folder / "ml_events.sqlite3", "ab") as fh:
             fh.write(b"x")
-        self.assertIn("ml_events.sqlite3: suma SHA-256 się nie zgadza", m.verify(folder))
+        self.assertIn("ml_events.sqlite3: the SHA-256 sum does not match", m.verify(folder))
 
     def test_failed_backup_leaves_no_partial_set(self):
         bad = dict(self.srcs, **{"ml_events.sqlite3": self.dir / "missing.db"})
@@ -138,11 +138,11 @@ class BackupTests(LedgerTestCase):
 
     def test_retention_keeps_newest_and_ignores_foreign_dirs(self):
         (self.root).mkdir()
-        (self.root / "moje-notatki").mkdir()
+        (self.root / "my-notes").mkdir()
         names = [m.create(self.root, self.srcs, keep=2)["name"] for _ in range(4)]
         left = [b["name"] for b in m.list_backups(self.root)]
         self.assertEqual(sorted(left), sorted(names[-2:]))
-        self.assertTrue((self.root / "moje-notatki").is_dir())
+        self.assertTrue((self.root / "my-notes").is_dir())
 
     def test_restore_plan_describes_but_changes_nothing(self):
         name = m.create(self.root, self.srcs)["name"]
@@ -170,8 +170,8 @@ class ResetPaperTests(LedgerTestCase):
         from tests.ledger_helpers import position
         self.repo.open_position(position("P1"))
         self.repo.close_position(closed("P1"))
-        self.repo.open_position(position("P2"))                 # otwarta PAPER zostaje
-        self.repo.open_position(live("L1"))                     # LIVE zostaje
+        self.repo.open_position(position("P2"))                 # open PAPER stays
+        self.repo.open_position(live("L1"))                     # LIVE stays
         self.repo.mark_closing("L1")
         self.repo.close_position(closed("L1", exit_price=None, pnl_usd=None, pnl_pct=None,
                                         pnl_sol=0.01,
@@ -312,7 +312,7 @@ class ResetMlEventsTests(unittest.TestCase):
         prev = m.reset_ml_events(scope="adaptive", **self.kw)
         self.assertEqual(prev["will_delete"], {"adaptive_recommendations": 1, "adaptive_switches": 1,
                                                "adaptive_profiles": 1})
-        with self.assertRaises(PermissionError):         # fraza innego zakresu nie działa
+        with self.assertRaises(PermissionError):         # a phrase of a different scope does not work
             m.reset_ml_events(apply=True, confirm="RESET ML EVENTS", scope="adaptive", **self.kw)
         m.reset_ml_events(apply=True, confirm="RESET ML ADAPTIVE", scope="adaptive", **self.kw)
         m.reset_ml_events(apply=True, confirm="RESET ML EVALUATIONS", scope="evaluations", **self.kw)
@@ -342,7 +342,7 @@ class FixOutliersTests(LedgerTestCase):
         self.repo.open_position(position("bad"))
         self.repo.close_position(closed("bad", pnl_usd=-9e7, pnl_pct=-6.1e11))
         self.repo.close()
-        self.assertEqual(f.main(["--ledger", str(self.path)]), 0)          # podgląd: nic nie zmienia
+        self.assertEqual(f.main(["--ledger", str(self.path)]), 0)          # preview: changes nothing
         con = sqlite3.connect(self.path)
         self.assertEqual(con.execute("SELECT COUNT(*) FROM trade_corrections").fetchone()[0], 0)
         con.close()
@@ -350,7 +350,7 @@ class FixOutliersTests(LedgerTestCase):
         from unittest.mock import patch
         with patch.dict(os.environ, {"BACKUP_DIR": str(self.dir / "bk"), "SETTINGS_DB": str(self.dir / "s.db")}):
             f.main(["--ledger", str(self.path), "--apply"])
-            f.main(["--ledger", str(self.path), "--apply"])                  # powtórka nic nie robi
+            f.main(["--ledger", str(self.path), "--apply"])                  # a repeat does nothing
         con = sqlite3.connect(self.path)
         rows = con.execute("SELECT pnl_pct FROM trades ORDER BY exit_ts, trade_id").fetchall()
         self.assertEqual(sorted(r[0] for r in rows), [-100.0, -30.0])

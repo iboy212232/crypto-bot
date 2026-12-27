@@ -1,4 +1,4 @@
-"""Błąd RPC: przyczyna w logu (bez kluczy) i jedno zapytanie na tick."""
+"""RPC error: the cause in the log (without keys) and one query per tick."""
 import unittest
 from unittest.mock import patch
 
@@ -29,7 +29,7 @@ class RpcFailureTest(unittest.TestCase):
             self.assertEqual(rpc.post.call_count, 1)
             self.assertFalse(ok)
             self.assertIn("RPC", why)
-            src.prefetch(["M"])          # następny tick pyta od nowa
+            src.prefetch(["M"])          # the next tick asks again
             self.assertEqual(rpc.post.call_count, 2)
 
 

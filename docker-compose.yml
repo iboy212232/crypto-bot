@@ -7,16 +7,16 @@ services:
     restart: unless-stopped
     environment:
       TZ: Europe/Warsaw
-      # ten sam port w kontenerze i na hoście; bot łączy się przez http://ntfy:7777
+      # the same port in the container and on the host; the bot connects through http://ntfy:7777
       NTFY_LISTEN_HTTP: :7777
       NTFY_BASE_URL: http://192.168.1.10:7777
       NTFY_BEHIND_PROXY: "false"
       NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
     volumes:
-      # cache ntfy obok danych bota (stary katalog /opt/stacks/ntfy usunięto)
+      # ntfy cache next to the bot data (the old /opt/stacks/ntfy directory was removed)
       - /DATA/AppData/cryptobot/data/ntfy:/var/cache/ntfy
     ports:
-      # Bez uwierzytelniania. Domyślnie LAN (telefon); NTFY_BIND_ADDRESS=127.0.0.1 zawęża do hosta.
+      # Without authentication. LAN by default (phone); NTFY_BIND_ADDRESS=127.0.0.1 narrows it to the host.
       - "${NTFY_BIND_ADDRESS:-0.0.0.0}:7777:7777"
     healthcheck:
       test:
@@ -40,17 +40,17 @@ services:
     init: true
     environment:
       LIVE_MODE: off
-      # Ustaw GUI_AUTH_TOKEN w .env: bez niego każdy w LAN/Tailscale steruje panelem.
+      # Ustaw GUI_AUTH_TOKEN in .env: without it anyone on the LAN/Tailscale controls the dashboard.
       GUI_AUTH_TOKEN: ${GUI_AUTH_TOKEN:-}
       GUI_ALLOWED_HOSTS: ${GUI_ALLOWED_HOSTS:-}
       TZ: Europe/Warsaw
       NTFY_URL: http://ntfy:7777
-      # ML/pamięć: puste = lokalny SQLite. NIGDY nie wskazuj tu bazy Market Data
-      # (ml/ml_base/db.py wywołuje init_schema() przy każdym connect()).
+      # ML/memory: empty = local SQLite. NEVER point the Market Data database here
+      # (ml/ml_base/db.py calls init_schema() on every connect()).
       DATABASE_URL: ${DATABASE_URL:-}
       MARKET_DATA_DATABASE_URL: ${MARKET_DATA_DATABASE_URL:-}
-      # Istniejąca baza ML (~6,28 GB) musi pozostać tą samą bazą SQLite.
-      # Wartość jawna (nie z .env), aby nie zginęła w kontenerze.
+      # The existing ML database (~6.28 GB) must stay the same SQLite database.
+      # An explicit value (not from .env), so that it is not lost in the container.
       CRYPTBOT_DB_PATH: /app/db/ml_events.sqlite3
       DEX_STATE_FILE: /app/data/dex_state.json
       DEX_TRADES_FILE: /app/data/dex_trades.csv
@@ -58,13 +58,13 @@ services:
       DEX_MEMORY_STATE: /app/data/dex_memory.json
       DEX_MEMORY_LOG: /app/data/dex_memory.jsonl
       DEX_EXECUTION_FILE: /app/data/dex_execution.jsonl
-      # 0.0.0.0 wewnątrz kontenera jest celowe; adres hosta kontroluje GUI_BIND_ADDRESS.
+      # 0.0.0.0 inside the container is intentional; the host address is controlled by GUI_BIND_ADDRESS.
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
     volumes:
       - /DATA/AppData/cryptobot/data:/app/data
       - /mnt/storage/cryptobot-db:/app/db
-      # modele trenowane przez bota przeżywają odtworzenie kontenera
+      # models trained by the bot survive container recreation
       - /DATA/AppData/cryptobot/data/models:/app/ml/models
     ports:
       - "${GUI_BIND_ADDRESS:-0.0.0.0}:8765:8765"

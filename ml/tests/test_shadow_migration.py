@@ -7,7 +7,7 @@ from ml.ml_base import db, store
 
 
 class ShadowPredictionMigrationTests(unittest.TestCase):
-    """Starsza baza (shadow_predictions bez nowych kolumn) ma działać po zwykłym connect()."""
+    """An older database (shadow_predictions without the new columns) should work after a plain connect()."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -20,7 +20,7 @@ class ShadowPredictionMigrationTests(unittest.TestCase):
             estimated_return_pct REAL NOT NULL)""")
         conn.commit()
         conn.close()
-        db._SCHEMA_READY.clear()   # nowy proces: schemat (i migracje) idą od nowa
+        db._SCHEMA_READY.clear()   # a new process: the schema (and migrations) run from scratch
 
     def columns(self):
         raw = sqlite3.connect(self.path)

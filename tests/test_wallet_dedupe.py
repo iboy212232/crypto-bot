@@ -1,4 +1,4 @@
-"""Deduplikacja i retencja wallet_snapshots: idempotencja, sygnały, restart, współbieżność."""
+"""Deduplication and retention of wallet_snapshots: idempotence, signals, restart, concurrency."""
 
 import json
 import os
@@ -203,8 +203,8 @@ class CompatibilityTests(DedupeCase):
         self.assertEqual((self.count(), self.latest()["ts"]), (2, T0 + 180))
 
     def test_old_reader_sees_stale_row_and_emits_nothing(self):
-        """Po cofnięciu kodu stary odczyt widzi stary czas i odrzuca bazę jako
-        nieaktualną: żadnych zmyślonych sygnałów."""
+        """After the code is rolled back the old read sees the old time and rejects the database as
+        stale: no made-up signals."""
         self.record(T0, {"x": 1})
         for i in range(1, 20):
             self.record(T0 + i * 60, {"x": 1})
@@ -220,19 +220,19 @@ class CompatibilityTests(DedupeCase):
 
 
 class SignalEquivalenceTests(DedupeCase):
-    """Strategia kopiowania musi widzieć dokładnie to samo z deduplikacją i bez."""
+    """The copy strategy must see exactly the same with deduplication and without."""
 
     SEQUENCE = (
-        # (sekundy, tokeny, tx_count, podpis)
-        [(i * 60, {"x": 10}, 1, "a") for i in range(15)]        # 14 min bez zmian
-        + [(900, {"x": 10, "y": 5}, 2, "b")]                    # kupno
+        # (seconds, tokens, tx_count, signature)
+        [(i * 60, {"x": 10}, 1, "a") for i in range(15)]        # 14 min unchanged
+        + [(900, {"x": 10, "y": 5}, 2, "b")]                    # buy
         + [(960, {"x": 10, "y": 5}, 2, "b")]
-        + [(1020, {"x": 10, "y": 5}, 4, "c")]                   # tylko aktywność
+        + [(1020, {"x": 10, "y": 5}, 4, "c")]                   # activity only
         + [(1080, {"x": 10, "y": 5}, 4, "c")]
-        + [(1140, {"x": 4, "y": 5}, 5, "d")]                    # redukcja
+        + [(1140, {"x": 4, "y": 5}, 5, "d")]                    # reduction
         + [(1200 + i * 60, {"x": 4, "y": 5}, 5, "d") for i in range(10)]
-        + [(1800, {"y": 5}, 6, "e")]                            # zamknięcie
-        + [(1860, {"y": 5}, 3, "e")]                            # stare tx wypadają
+        + [(1800, {"y": 5}, 6, "e")]                            # close
+        + [(1860, {"y": 5}, 3, "e")]                            # old txs drop out
         + [(1920, {"y": 5}, 4, "f")]
     )
 
@@ -261,7 +261,7 @@ class SignalEquivalenceTests(DedupeCase):
         self.assertEqual(deduped, plain)
         actions = [(s[0], s[1], s[2]) for s in deduped if s[2]]
         self.assertEqual(actions, [(900, "buy", "y"), (1140, "sell", "x"), (1800, "sell", "x")])
-        self.assertEqual(sum(1 for s in deduped if s[4]), 5)   # aktywność bez powtórek
+        self.assertEqual(sum(1 for s in deduped if s[4]), 5)   # activity without repeats
         self.assertEqual(self.count(), 4)
         self.assertEqual(
             sqlite3.connect(self.db + ".plain")
@@ -319,7 +319,7 @@ class RestartAndConcurrencyTests(DedupeCase):
             try:
                 barrier.wait(timeout=30)
                 job()
-            except Exception as exc:  # pragma: no cover - raportowane niżej
+            except Exception as exc:  # pragma: no cover - reported below
                 errors.append(exc)
 
         threads = [threading.Thread(target=run, args=(w,)) for w in workers]
@@ -330,7 +330,7 @@ class RestartAndConcurrencyTests(DedupeCase):
         self.assertEqual(errors, [])
 
     def test_parallel_identical_writers_create_one_row(self):
-        self.record(T0, {"seed": 1}, address=B)          # schemat istnieje
+        self.record(T0, {"seed": 1}, address=B)          # the schema exists
         self.parallel([lambda i=i: self.record(T0 + i, {"x": 1}) for i in range(12)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM wallet_snapshots WHERE address=?", (A,)),
                          [(1,)])
@@ -351,7 +351,7 @@ class RetentionTests(DedupeCase):
 
     def setUp(self):
         super().setUp()
-        for i in range(8):                                    # 8 zmian, co dzień
+        for i in range(8):                                    # 8 changes, every day
             self.record(T0 + i * self.DAY, {"x": i}, tx=i, sig=f"s{i}")
             self.record(T0 + i * self.DAY + 60, {"x": i}, tx=i + 100, sig=f"t{i}")
         self.now = T0 + 8 * self.DAY

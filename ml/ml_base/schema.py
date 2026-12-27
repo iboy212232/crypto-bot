@@ -1,6 +1,6 @@
 """Decision-time feature schema. Values are captured before outcomes are known."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - validate_features
 
 

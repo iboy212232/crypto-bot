@@ -25,7 +25,7 @@ class ClosedTradeFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             f = os.path.join(d, "t.jsonl")
             price_trail.save_trail(f, "p1", [[60, 1.0], [90, 1.2], [130, 0.9]])
-            price_trail.save_trail(f, "", [[1, 1]])          # bez position_id: pomijane
+            price_trail.save_trail(f, "", [[1, 1]])          # without position_id: skipped
             row = dict(trade_id="t1", position_id="p1", ts=140, entry_ts=60, mint="m", pool="",
                        arm="a", name="n", entry_price=1.0, exit_price=0.9, usd=10,
                        pnl_usd=-1, pnl_pct=-10, reason="sl", hold_min=1)
@@ -41,4 +41,4 @@ class ClosedTradeFallbackTests(unittest.TestCase):
                   patch.object(gui_app, "read_paper_rows", return_value=([row2], [])),
                   patch.object(gui_app, "fetch_ohlcv", return_value={"candles": [], "error": "HTTP 429"})):
                 out2 = gui_app._trade_chart_payload(trade_id="t2")
-            self.assertEqual(out2["chart"]["error"], "HTTP 429")   # brak śladu: błąd zostaje
+            self.assertEqual(out2["chart"]["error"], "HTTP 429")   # no trace: the error stays

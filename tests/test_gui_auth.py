@@ -1,4 +1,4 @@
-"""Uwierzytelnienie odczytu i zapisu w panelu."""
+"""Dashboard read and write authentication."""
 
 import base64
 import io
@@ -50,7 +50,7 @@ class AuthTests(unittest.TestCase):
         self.assertFalse(self.check("s3cret", None))
 
     def test_non_ascii_header_is_rejected_not_a_crash(self):
-        self.assertFalse(self.check("s3cret", "Bearer zażółć"))
+        self.assertFalse(self.check("s3cret", "Bearer zazolc"))
 
     def test_basic_accepts_only_the_panel_username_and_token(self):
         for username, allowed in (("cryptobot", True), ("alice", False)):

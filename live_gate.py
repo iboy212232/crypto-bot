@@ -1,11 +1,11 @@
-"""Blokada NOWYCH wejść LIVE (etap L0).
+"""Lock on NEW LIVE entries (stage L0).
 
-Obowiązuje do ukończenia i zatwierdzenia etapu L3. Celowo nie da się jej
-zdjąć zmienną środowiskową ani przez .env: zmiana wymaga edycji tego pliku
-i przeglądu kodu.
+Applies until stage L3 is completed and approved. It deliberately cannot be
+lifted by an environment variable or by .env: a change requires editing this file
+and the code review.
 
-Blokada dotyczy wyłącznie kupna. Zarządzanie istniejącymi pozycjami LIVE
-(wycena, uzgadnianie, próby sprzedaży, limity strat) działa jak dotąd.
+The lock concerns buying only. Managing existing LIVE positions
+(quoting, reconciliation, sell attempts, loss limits) works as before.
 """
 
 import os
@@ -13,7 +13,7 @@ from pathlib import Path
 
 LIVE_ENTRIES_APPROVED = False
 
-BLOCK_REASON = ("nowe wejścia LIVE są zablokowane do ukończenia i zatwierdzenia etapu L3 "
+BLOCK_REASON = ("new LIVE entries are locked until stage L3 is completed and approved "
                 "(live_gate.py)")
 
 

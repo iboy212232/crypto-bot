@@ -1,4 +1,4 @@
-"""Ustawienia: walidacja, atomowość, historia, brak sekretów."""
+"""Settings: validation, atomicity, history, no secrets."""
 import tempfile
 import threading
 import unittest
@@ -25,10 +25,10 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((preview["applied"], preview["would_clear"]), (False, ["MIN_LIQ", "SCAN_SEC"]))
         with self.assertRaises(ValueError):
             sa.reset_config(apply=True, confirm="yes", path=self.path)
-        self.assertIn("value", sa.get_all(self.path)["MIN_LIQ"])          # nic nie skasowane
+        self.assertIn("value", sa.get_all(self.path)["MIN_LIQ"])          # nothing deleted
         self.assertTrue(sa.reset_config(True, sa.CONFIG_CONFIRM, path=self.path)["applied"])
         self.assertNotIn("value", sa.get_all(self.path)["MIN_LIQ"])
-        self.assertEqual(sa.history(path=self.path)[0]["outcome"], "cleared")   # stara wartość do odzysku
+        self.assertEqual(sa.history(path=self.path)[0]["outcome"], "cleared")   # old value to recover
 
     def test_bad_value_rejects_whole_batch_and_is_audited(self):
         with self.assertRaises(sa.SettingsError):

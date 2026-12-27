@@ -47,7 +47,7 @@ class CopyThreadTests(unittest.TestCase):
             with hb.timed("copy"):
                 t[0] += 181
                 self.assertTrue(hb.check())
-        self.assertIn("etap: copy", logs.output[0])
+        self.assertIn("stage: copy", logs.output[0])
 
 
 class AuthorizeFromAnotherThreadTests(unittest.TestCase):

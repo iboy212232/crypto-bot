@@ -1,4 +1,4 @@
-"""Etap 2 i bezpieczeństwo sprzedaży: saldo, opłaty, restart, niejednoznaczne wyniki."""
+"""Stage 2 and sale safety: balance, fees, restart, ambiguous results."""
 
 import os
 import sqlite3
@@ -17,26 +17,26 @@ class StartupTests(LiveTestCase):
         return "\n".join(logs.output)
 
     def test_sufficient_balance(self):
-        self.assertNotIn("za mało", self.readiness())
+        self.assertNotIn("too little", self.readiness())
 
     def test_balance_below_entry_minimum(self):
         self.executor.sol_balance.return_value = int(0.01e9)
         text = self.readiness()
-        self.assertIn("za mało SOL na nowe wejścia", text)
-        self.assertNotIn("opłaty sprzedaży", text)
+        self.assertIn("not enough SOL for new entries", text)
+        self.assertNotIn("sale fees", text)
 
     def test_balance_below_fees(self):
         self.executor.sol_balance.return_value = int(0.001e9)
-        self.assertIn("opłaty sprzedaży", self.readiness())
+        self.assertIn("sell fees", self.readiness())
 
     def test_unreadable_balance(self):
         self.executor.sol_balance.side_effect = RuntimeError("RPC")
-        self.assertIn("nie mogę odczytać salda", self.readiness())
+        self.assertIn("I cannot read the balance", self.readiness())
 
     def run_main(self, executor):
         engine = MagicMock()
         engine.scan.return_value = None
-        engine.report.side_effect = KeyboardInterrupt      # koniec po jednym obiegu
+        engine.report.side_effect = KeyboardInterrupt      # ends after one pass
         with patch.object(jupiter_exec, "load_keypair", return_value=object()), \
              patch.object(jupiter_exec, "Jupiter", return_value=executor), \
              patch.object(dex_bot, "Engine", return_value=engine), \
@@ -75,7 +75,7 @@ class StartupTests(LiveTestCase):
 class FeeBalanceTests(LiveTestCase):
     def test_entry_minimum_does_not_block_exit(self):
         self.hold()
-        self.executor.sol_balance.return_value = int(0.01e9)     # za mało na wejście
+        self.executor.sol_balance.return_value = int(0.01e9)     # not enough for the entry
         self.engine.live_tick()
         self.executor.sell_all.assert_called_once()
         self.assertNotIn(KEY, self.engine.pos)
@@ -89,17 +89,17 @@ class FeeBalanceTests(LiveTestCase):
         self.executor.sell_all.assert_not_called()
         self.assertNotIn("sell_tries", position)
         self.assertNotIn("sell_unresolved", position)
-        self.assertEqual(position["sol_value"], 0.001)           # wycena działa
+        self.assertEqual(position["sol_value"], 0.001)           # quoting works
         self.assertEqual(position["exit_blocked"]["reason"], "insufficient_fee_balance")
-        self.assertEqual(self.statuses(), ["EXIT_BLOCKED"])      # jeden wpis, bez spamu
-        self.assertLessEqual(self.executor.sol_balance.call_count, 3)  # raz na 60 s
+        self.assertEqual(self.statuses(), ["EXIT_BLOCKED"])      # one entry, no spam
+        self.assertLessEqual(self.executor.sol_balance.call_count, 3)  # once per 60 s
 
     def test_resumes_after_top_up(self):
         position = self.hold()
         self.executor.sol_balance.return_value = 0
         self.engine.live_tick()
         self.executor.sol_balance.return_value = 10**9
-        self.engine.live_tick()                                   # przed terminem
+        self.engine.live_tick()                                   # before the deadline
         self.executor.sell_all.assert_not_called()
         self.clock += 61
         self.engine.live_tick()
@@ -217,7 +217,7 @@ class SaleOutcomeTests(LiveTestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.ticks(count=1)
         self.executor.sell_all.reset_mock(side_effect=True)
-        self.executor.token_balance.return_value = 0     # sprzedaż jednak przeszła
+        self.executor.token_balance.return_value = 0     # the sale went through after all
         restarted = self.start()
         self.assertEqual(restarted.pos[KEY]["sell_unresolved"]["status"], "needs_review")
         restarted.reconcile()
@@ -241,7 +241,7 @@ class SaleOutcomeTests(LiveTestCase):
 
 
 class RealExecutorSaleTests(LiveTestCase):
-    """Regresja B0: z prawdziwą klasą Jupiter sprzedaż dochodzi do swapa dokładnie raz."""
+    """Regression B0: with the real Jupiter class a sale reaches the swap exactly once."""
 
     def test_real_executor_sale_reaches_swap_once(self):
         executor = jupiter_exec.Jupiter(None)
@@ -271,13 +271,13 @@ class RealExecutorSaleTests(LiveTestCase):
 class UnreadableStateTests(LiveTestCase):
     def test_corrupt_state_is_preserved_and_blocks_entries(self):
         path = self.dir / "state.json"
-        path.write_text("{ uszkodzony", encoding="utf-8")
+        path.write_text("{ corrupted", encoding="utf-8")
         engine = self.start()
         self.assertTrue(engine.halted and engine.recovery_required)
         self.assertFalse(engine._save())
         self.enter(engine=engine)
         self.executor.buy_sol.assert_not_called()
-        self.assertEqual(path.read_text(encoding="utf-8"), "{ uszkodzony")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{ corrupted")
 
     def test_old_state_without_new_fields_loads(self):
         (self.dir / "state.json").write_text(
@@ -292,7 +292,7 @@ if __name__ == "__main__":
 
 
 class LedgerRetryTests(LiveTestCase):
-    """Pozycja z prawdziwym wpisem w ledgerze (hold() go pomija i ukrywał błąd)."""
+    """A position with a real ledger entry (hold() skips it and hid the error)."""
 
     def ticks(self, count):
         for _ in range(count):
@@ -319,7 +319,7 @@ class LedgerRetryTests(LiveTestCase):
         self.assertIn(KEY, self.engine.pos)
         self.executor.sell_all.side_effect = [error, dict(SELL_OK)]
         self.ticks(4)
-        # druga próba musi dojść do giełdy, a pozycja zostać zamknięta
+        # the second attempt must reach the exchange and the position must be closed
         self.assertEqual(self.executor.sell_all.call_count, 2)
         self.assertNotIn(KEY, self.engine.pos)
         self.assertEqual(self.ledger_executions("SELL"), ["failed", "confirmed"])
@@ -353,22 +353,22 @@ class LedgerRetryTests(LiveTestCase):
         with patch.object(self.engine.ledger, "close_position", side_effect=RuntimeError("disk")),                 patch.object(self.engine, "_live_audit") as audit:
             self.executor.sell_all.return_value = dict(SELL_OK)
             self.ticks(4)
-        self.assertEqual(self.executor.sell_all.call_count, 1)    # sprzedaż nie jest cofana ani powtarzana
+        self.assertEqual(self.executor.sell_all.call_count, 1)    # the sale is neither undone nor repeated
         self.assertIn("NEEDS_REVIEW", [c.args[0] for c in audit.call_args_list])
-        self.assertNotEqual(self.engine.live_net, 0.0)            # sprzedaż zaksięgowana mimo błędu księgi
+        self.assertNotEqual(self.engine.live_net, 0.0)            # the sale booked despite a ledger error
 
     def test_balance_reconciled_sale_without_signature_needs_review(self):
         self.enter()
         sol = [int(1e9)]
 
-        def sell(*args, **kwargs):          # sprzedaż doszła, klient dostał timeout
+        def sell(*args, **kwargs):          # the sale went through, the client got a timeout
             self.executor.token_balance.return_value = 0
             sol[0] = int(1.009e9)
             raise jupiter_exec.JupiterError("timeout")
         self.executor.sell_all.side_effect = sell
         self.executor.sol_balance.side_effect = lambda: sol[0]
         self.ticks(1)
-        # księga nie przyjmie sprzedaży bez sygnatury: zero wpisów i zero zaksięgowanego PnL
+        # the ledger will not accept a sale without a signature: zero entries and zero booked PnL
         self.assertEqual(self.engine.pos[KEY]["sell_unresolved"]["status"], "needs_review")
         self.assertEqual(self.ledger_trades(), [])
         self.assertEqual(self.engine.live_net, 0.0)

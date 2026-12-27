@@ -7,15 +7,15 @@ const replay = new Function(js.slice(js.indexOf('function replayWallet('),
 const row = (entry, exit, pct) => ({arm: 'test', entry_ts: entry, exit_ts: exit, pnl_pct: pct});
 const run = (rows, initial=50000000, cost=0) => replay(rows, 'test', initial, 20000000, 5000000, cost);
 const win = row(10,20,10);
-assert.equal(run([win],24999999).history[0].skip, 'Brak wolnych SOL');
+assert.equal(run([win],24999999).history[0].skip, 'No free SOL');
 assert.equal(run([win],25000000,2).balance,25400000);
 assert.equal(run([row(15,25,100),win]).balance,50500000);
 assert.equal(run([row(10,20,-100),row(30,40,50)]).balance,45000000);
-assert.equal(run([row(10,20,-100)]).stop,'Limit spadku od szczytu');
+assert.equal(run([row(10,20,-100)]).stop,'Drawdown limit');
 assert.equal(run([row(10,20,-150)]).balance,45000000);
 assert.equal(run([{...win,arm:'other'}]).history.length,0);
 const days=run([row(1,2,-60),row(3,4,50),row(5,6,-40),win,row(86401,86402,5)]);
-assert.equal(days.history[3].skip,'Limit dzienny');
+assert.equal(days.history[3].skip,'Daily limit');
 assert.equal(days.history[4].pnl,250000);
 assert.equal(days.balance,47750000);
 console.log('Wallet replay OK');

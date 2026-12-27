@@ -1,4 +1,4 @@
-"""Zbiór danych do backtestu strategii: trades.csv + bucket z dex_memory + dokładna płynność z ai_asks."""
+"""The dataset for strategy backtesting: trades.csv + bucket z dex_memory + exact liquidity from ai_asks."""
 import csv
 import json
 from bisect import bisect_right
@@ -38,7 +38,7 @@ def load_dataset(export_dir):
         row = dict(arm=t["arm"], pool=t["pool"], mint=t["mint"], name=t["name"], entry_ts=entry,
                    pnl_pct=float(t["pnl_pct"]), pnl_usd=float(t["pnl_usd"]), size=float(t["size_usd"]),
                    reason=t["reason"], hold=float(t["hold_min"] or 0), liq=None, age=None, bucket=None)
-        # bucket: wpis pamięci z najbliższym czasem wyjścia
+        # bucket: the memory entry with the closest exit time
         best = min(mem.get((t["mint"], t["arm"]), []), key=lambda r: abs(r["ts"] - exit_), default=None)
         if best and abs(best["ts"] - exit_) < 120:
             row["bucket"] = best["key"]

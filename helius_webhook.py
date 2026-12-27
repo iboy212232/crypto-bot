@@ -40,7 +40,7 @@ def api_key(rpc_url: str) -> str | None:
 def ensure_active(webhook_id: str, key: str) -> str:
     """Re-enable the webhook if Helius disabled it: "active", "enabled", "unknown" or "error"."""
     if not re.fullmatch(r"[A-Za-z0-9-]+", webhook_id):  # it becomes part of the URL path
-        log.warning("webhook: niepoprawny HELIUS_WEBHOOK_ID")
+        log.warning("webhook: invalid HELIUS_WEBHOOK_ID")
         return "error"
     url = f"https://mainnet.helius-rpc.com/v0/webhooks/{webhook_id}"
     # No redirects: the key travels in the query string.
@@ -53,15 +53,15 @@ def ensure_active(webhook_id: str, key: str) -> str:
             if active is True:
                 return "active"
             if active is not False:
-                log.warning("webhook: stan unknown, brak pola active w odpowiedzi")
+                log.warning("webhook: state unknown, no active field in the response")
                 return "unknown"
             response = requests.patch(url, json={"active": True}, **options)
             if response.status_code == 200:
-                log.info("webhook: włączony ponownie")
+                log.info("webhook: re-enabled")
                 return "enabled"
-        log.warning(f"webhook: sprawdzenie nieudane, HTTP {response.status_code}")
+        log.warning(f"webhook: check failed, HTTP {response.status_code}")
     except (requests.RequestException, ValueError) as e:  # type only: the message carries the URL and key
-        log.warning(f"webhook: sprawdzenie nieudane: {type(e).__name__}")
+        log.warning(f"webhook: check failed: {type(e).__name__}")
     return "error"
 
 
@@ -130,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.events.put_nowait(item)
                 self.server.received += 1
             except queue.Full:
-                log.warning(f"webhook: kolejka pełna, pominięte transakcje: {len(items) - n}")
+                log.warning(f"webhook: queue full, skipped transactions: {len(items) - n}")
                 break
         return 200
 
@@ -178,7 +178,7 @@ def serve(port: int, secret: str, handle: Callable[[dict], None], host: str = "0
             try:
                 server.signals += len(handle(item) or ())
             except Exception as e:  # type only: the message may carry payload
-                log.error(f"webhook: błąd obsługi transakcji: {type(e).__name__}")
+                log.error(f"webhook: transaction handling error: {type(e).__name__}")
 
     threading.Thread(target=consume, daemon=True, name="webhook-consumer").start()
     threading.Thread(target=server.serve_forever, daemon=True, name="webhook-http").start()
@@ -197,9 +197,9 @@ def report(server, interval: float = 600.0) -> None:
         ages = _ages[:]
         del _ages[:len(ages)]
         ages.sort()
-        age = f"wiek zdarzenia mediana {ages[len(ages) // 2]:.0f} s, max {ages[-1]:.0f} s" if ages else "brak zmian"
-        log.info("webhook: ostatnie %d min: transakcji %d, odrzuconych (401) %d, sygnałów %d; "
-                 "zmian portfela %d, %s", interval // 60, *(a - b for a, b in zip(now, last)), len(ages), age)
+        age = f"event age median {ages[len(ages) // 2]:.0f} s, max {ages[-1]:.0f} s" if ages else "no changes"
+        log.info("webhook: last %d min: transactions %d, rejected (401) %d, signals %d; "
+                 "wallet changes %d, %s", interval // 60, *(a - b for a, b in zip(now, last)), len(ages), age)
         last = now
 
 
@@ -241,7 +241,7 @@ def snapshots(tx: dict, watched: set[str]) -> list[tuple[dict, dict]]:
                            "latest_slot": tx.get("slot"), "block_time": block_time}))
         return pairs
     except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError) as e:  # never the payload
-        log.warning(f"webhook: nie można sparsować transakcji: {type(e).__name__}")
+        log.warning(f"webhook: cannot parse the transaction: {type(e).__name__}")
         return []
 
 

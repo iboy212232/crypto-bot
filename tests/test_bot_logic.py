@@ -107,7 +107,7 @@ class ExitRuleTests(unittest.TestCase):
             engine._manage("pool-1|momentum_fast", pool(price=0.5, liq=50_000.0))
             self.assertEqual(engine._close_position.call_args.args[3], "stop")
             engine._manage("pool-1|momentum_fast", pool(price=1.0, liq=50_000.0))
-        self.assertEqual(engine._close_position.call_args.args[3], "czas")
+        self.assertEqual(engine._close_position.call_args.args[3], "time")
 
     def test_liquidity_collapse_fires_before_stop(self):
         engine = dex_bot.Engine(persist=False)
@@ -150,7 +150,7 @@ class ExitRuleTests(unittest.TestCase):
         engine._close_position.assert_not_called()
 
     def _without_price(self, alive, minutes, tick=None):
-        """Pozycja bez użytecznej ceny przez podany czas; zwraca silnik."""
+        """A position without a usable price for the given time; the engine returns."""
         engine = dex_bot.Engine(persist=False)
         engine._close_position = MagicMock()
         with patch.object(engine, "now", return_value=0.0) as clock:
@@ -163,9 +163,9 @@ class ExitRuleTests(unittest.TestCase):
 
     def test_position_without_price_is_closed_as_a_loss_after_the_limit(self):
         self._without_price(True, 50)._close_position.assert_not_called()
-        for tick in (None, pool(price=1000.0)):             # brak ceny i odrzucony skok
+        for tick in (None, pool(price=1000.0)):             # no price and a rejected jump
             args = self._without_price(True, 60, tick)._close_position.call_args.args
-            self.assertEqual((args[3], args[2]["liq"], args[2]["liq_reported"]), ("brak-danych", 0, True))
+            self.assertEqual((args[3], args[2]["liq"], args[2]["liq_reported"]), ("no-data", 0, True))
             self.assertLessEqual(args[2]["price"], 1.0)
 
     def test_close_without_price_books_almost_the_whole_stake_as_lost(self):
@@ -575,7 +575,7 @@ class LiveRiskGateTests(unittest.TestCase):
                 ):
                     engine._entries("pool-1", pool())
                 live_buy.assert_not_called()
-                # Zablokowane wejście LIVE nie tworzy pozycji PAPER.
+                # A blocked LIVE entry does not create a PAPER position.
                 self.assertEqual(engine.pos, {})
                 self.assertEqual({c.args[0] for c in audit.call_args_list}, {"BLOCKED"})
                 self.assertEqual({c.args[3] for c in audit.call_args_list},

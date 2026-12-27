@@ -1,6 +1,6 @@
 """Optional X account checks for token-linked social profiles."""
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _handle
 # - token_handle
 # - verify_handle
@@ -54,9 +54,9 @@ def verify_handle(handle, now=None):
     """Return a fail-closed account legitimacy verdict using X API v2."""
     handle = _handle(handle)
     if not handle:
-        return False, "X: brak poprawnego profilu"
+        return False, "X: no valid profile"
     if not X_BEARER_TOKEN:
-        return False, "X: brak X_BEARER_TOKEN"
+        return False, "X: no X_BEARER_TOKEN"
     now = time.time() if now is None else now
     cached = _CACHE.get(handle.lower())
     if cached and cached[0] > now:
@@ -73,7 +73,7 @@ def verify_handle(handle, now=None):
         metrics = user.get("public_metrics") or {}
         created = user.get("created_at")
         if not user or not created:
-            result = (False, "X: konto lub data utworzenia niedostępna")
+            result = (False, "X: account or creation date unavailable")
         else:
             from datetime import datetime, timezone
             created_at = datetime.fromisoformat(created.replace("Z", "+00:00"))
@@ -82,17 +82,17 @@ def verify_handle(handle, now=None):
             posts = int(metrics.get("tweet_count") or 0)
             failed = []
             if user.get("protected"):
-                failed.append("konto prywatne")
+                failed.append("private account")
             if age_days < X_MIN_AGE_DAYS:
-                failed.append(f"wiek {age_days}d < {X_MIN_AGE_DAYS}d")
+                failed.append(f"age {age_days}d < {X_MIN_AGE_DAYS}d")
             if followers < X_MIN_FOLLOWERS:
-                failed.append(f"obserwujący {followers} < {X_MIN_FOLLOWERS}")
+                failed.append(f"followers {followers} < {X_MIN_FOLLOWERS}")
             if posts < X_MIN_POSTS:
-                failed.append(f"posty {posts} < {X_MIN_POSTS}")
+                failed.append(f"posts {posts} < {X_MIN_POSTS}")
             result = (not failed, "X: " + (", ".join(failed) if failed else
-                      f"ok @{handle} ({age_days}d, {followers} obserwujących, {posts} postów)"))
+                      f"ok @{handle} ({age_days}d, {followers} followers, {posts} posts)"))
     except Exception as exc:
-        result = (False, f"X: API niedostępne ({exc})")
+        result = (False, f"X: API unavailable ({exc})")
     _CACHE[handle.lower()] = (now + 600, result)
     return result
 
@@ -100,5 +100,5 @@ def verify_handle(handle, now=None):
 def verify_token(mint):
     handle = token_handle(mint)
     if not handle:
-        return False, "X: brak powiązanego profilu w metadanych tokena"
+        return False, "X: no linked profile in the token metadata"
     return verify_handle(handle)

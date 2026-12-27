@@ -9,7 +9,7 @@ Deterministic given the same inputs.  Insufficient data, UNKNOWN regime, or
 an active kill switch all fall back to the baseline ranking.
 """
 
-# Spis treści (główne elementy):
+# Table of contents (main elements):
 # - _AdaptiveVersion
 # - _now
 # - _to_float
@@ -956,7 +956,7 @@ def compute_adaptive_ranking(
                 % (len(sufficient_strats), int(min_strategies))
             )
         elif allow_wait and not has_any_trades:
-            # Brak danych historycznych: gramy wszystkimi ramionami, żeby zebrać próbki.
+            # No historical data: we play all arms to collect samples.
             baseline_used = True
             status = STATUS_BASELINE
             recommended = list(baseline_ranking)

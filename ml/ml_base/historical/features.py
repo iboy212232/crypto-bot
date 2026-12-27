@@ -1,4 +1,4 @@
-"""Feature engineering calculators (Etap 4: Feature Engineering + Label Generation).
+"""Feature engineering calculators (Stage 4: Feature Engineering + Label Generation).
 
 Provides deterministic, idempotent feature snapshot calculation based on
 canonical events from Etaps 1-3. All features respect point-in-time correctness:
@@ -33,7 +33,7 @@ from .label_registry import (
 from .time_utils import parse_utc, window_to_minutes
 
 
-# Calculator version: ETAP 4.2.1 changed mint confirmation and coverage
+# Calculator version: STAGE 4.2.1 changed mint confirmation and coverage
 # accounting. Snapshot ids and provenance carry this version so 4.2 snapshots
 # cannot be mistaken for 4.2.1 snapshots (see migration note in the report).
 FEATURE_CALCULATOR_VERSION = "4.2.1"

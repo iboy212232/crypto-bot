@@ -149,8 +149,8 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn(KEY, "".join(logs.output))
 
     def test_failed_decision_is_retried_on_redelivery(self):
-        del self.engine._copy_act                        # prawdziwa metoda
-        self.engine._copy_paper_positions = None         # domyślna baza projektu
+        del self.engine._copy_act                        # a real method
+        self.engine._copy_paper_positions = None         # the default project database
         self.engine._copy_paper = None
         decider = self.engine._copy_decider = MagicMock(db_path=self.db)
         decider.decide_signals.side_effect = [OSError("database is locked"), []]
@@ -235,8 +235,8 @@ class ReceiverTests(unittest.TestCase):
         with patch.object(hw.time, "sleep", side_effect=[None, StopIteration]), \
                 self.assertLogs("dexbot", "INFO") as logs, self.assertRaises(StopIteration):
             hw.report(self.server, 600)
-        self.assertIn("transakcji 2, odrzuconych (401) 1, sygnałów 0", logs.output[0])
-        self.assertIn("zmian portfela 0, brak zmian", logs.output[0])
+        self.assertIn("transactions 2, rejected (401) 1, signals 0", logs.output[0])
+        self.assertIn("wallet changes 0, no changes", logs.output[0])
 
     def test_full_queue_warns_and_still_answers(self):
         entered, release = threading.Event(), threading.Event()

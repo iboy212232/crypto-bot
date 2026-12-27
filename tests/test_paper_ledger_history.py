@@ -1,4 +1,4 @@
-"""Historia PAPER w ledgerze: import z CSV, odczyt w kształcie CSV, retencja z archiwum."""
+"""PAPER history in the ledger: CSV import, reading in the CSV shape, retention with an archive."""
 
 import gzip
 import json
@@ -38,7 +38,7 @@ class ImportTests(LedgerTestCase):
         self.assertEqual([h["name"] for h in history], ["A", "B"])
         self.assertEqual(history[0]["ts"], 1000)
         self.assertEqual(history[0]["pnl_pct"], -15.0)
-        self.assertIsNone(history[0]["entry_price"])          # brak w źródle = None, nie 0
+        self.assertIsNone(history[0]["entry_price"])          # missing in the source = None, not 0
         for key in ("arm", "mint", "pnl_usd", "reason", "hold_min", "usd"):
             self.assertIn(key, history[0])
 

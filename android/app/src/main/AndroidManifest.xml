@@ -28,7 +28,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Bot działający w tle, uruchamiany i zatrzymywany przez użytkownika" />
+                android:value="A bot running in the background, started and stopped by the user" />
         </service>
     </application>
 </manifest>

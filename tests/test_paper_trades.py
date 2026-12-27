@@ -1,7 +1,7 @@
-"""Stały kontrakt paper CSV i bezpieczna migracja dex_trades.csv.
+"""A fixed paper CSV contract and a safe migration of dex_trades.csv.
 
-Testy używają wyłącznie plików tymczasowych. Prawdziwy dex_trades.csv
-i dex_live_trades.csv nie są nigdy otwierane do zapisu.
+The tests use temporary files only. The real dex_trades.csv
+i dex_live_trades.csv are never opened for writing.
 """
 
 import csv
@@ -96,7 +96,7 @@ class PaperWriterTests(unittest.TestCase):
         before = self.path.read_bytes()
         with self.assertRaises(PaperTradeSchemaError) as ctx:
             append_paper_trade(self.path, paper_row())
-        self.assertIn("nieobsługiwany nagłówek", str(ctx.exception))
+        self.assertIn("unsupported paper header", str(ctx.exception))
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_missing_required_field_is_rejected_before_write(self):
@@ -104,7 +104,7 @@ class PaperWriterTests(unittest.TestCase):
         del row["pnl_usd"]
         with self.assertRaises(PaperTradeSchemaError) as ctx:
             append_paper_trade(self.path, row)
-        self.assertIn("brak wymaganych pól", str(ctx.exception))
+        self.assertIn("missing required paper fields", str(ctx.exception))
         self.assertFalse(self.path.exists())
 
     def test_unknown_field_cannot_change_schema(self):
@@ -112,7 +112,7 @@ class PaperWriterTests(unittest.TestCase):
         before = self.path.read_bytes()
         with self.assertRaises(PaperTradeSchemaError) as ctx:
             append_paper_trade(self.path, paper_row(surprise="x"))
-        self.assertIn("nieznane pola", str(ctx.exception))
+        self.assertIn("unknown paper fields", str(ctx.exception))
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_optional_none_values_are_written_as_empty(self):
@@ -137,7 +137,7 @@ class MigrationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "dex_trades.csv"
         write_csv(self.path, LEGACY_PAPER_TRADE_FIELDS,
-                  [legacy_row(), legacy_row(ts="1001", reason="czas")])
+                  [legacy_row(), legacy_row(ts="1001", reason="time")])
 
     def test_legacy_header_is_recognised_with_explicit_defaults(self):
         report = migrate_paper_trades(self.path)
@@ -184,7 +184,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(rows[0]["ts"], "1000")
         self.assertEqual(rows[0]["pnl_usd"], "-17.8487")
         self.assertEqual(rows[0]["reason"], "stop")
-        self.assertEqual(rows[1]["reason"], "czas")
+        self.assertEqual(rows[1]["reason"], "time")
         for name in set(PAPER_TRADE_FIELDS) - set(LEGACY_PAPER_TRADE_FIELDS):
             self.assertEqual(rows[0][name], "", f"{name} must not be invented")
 
@@ -211,12 +211,12 @@ class MigrationTests(unittest.TestCase):
 
     def test_broken_row_aborts_without_silent_shift(self):
         with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write("1002,momentum_fast,TOK,mint-1,-1.0\n")  # 5 zamiast 8 kolumn
+            fh.write("1002,momentum_fast,TOK,mint-1,-1.0\n")  # 5 instead of 8 columns
         before = self.path.read_bytes()
         report = migrate_paper_trades(self.path, apply=True)
         self.assertEqual(report.status, "aborted")
         self.assertEqual(report.rows_migrated, 0)
-        self.assertTrue(any("wiersz 4" in err for err in report.errors))
+        self.assertTrue(any("row 4" in err for err in report.errors))
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(backups(self.path), [])
 
@@ -269,7 +269,7 @@ class MigrationTests(unittest.TestCase):
 
 
 class CompatibilityTests(unittest.TestCase):
-    """Stary CSV trafia do ledgera przez import; silnik i panel czytają już ledger."""
+    """The old CSV goes to the ledger through the import; the engine and the dashboard already read the ledger."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

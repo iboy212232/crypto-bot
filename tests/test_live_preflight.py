@@ -22,7 +22,7 @@ def test_no_trade_on_blocker(reason, monkeypatch, tmp_path):
     if reason == "gate":
         monkeypatch.setattr(check.live_gate, "LIVE_ENTRIES_APPROVED", False)
         check.check_config()
-        assert "zgoda na nowe zakupy" in check.fails
+        assert "consent for new buys" in check.fails
     elif reason == "quote":
         monkeypatch.setenv("LIVE_MODE", "quote")
     elif reason == "confirmation":

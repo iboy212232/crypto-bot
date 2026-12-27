@@ -81,14 +81,14 @@ def entries(start):
 
 def variants(rows):
     checks = [
-        ('Bez zmian', lambda r: True), ('Płynność ≥ 10 tys. USD', lambda r:r['liq']>=10000),
-        ('Poślizg ≤ 4%', lambda r:r['slip']<=4), ('Oba filtry', lambda r:r['liq']>=10000 and r['slip']<=4),
-        ('Mniejsza pozycja', lambda r: True),
-        ('Tempo wolumenu ≥ 2×', lambda r: None if r['accel'] is None else r['accel']>=2),
-        ('Więcej kupujących', lambda r: None if r['growth'] is None else r['growth']>0),
+        ('Unchanged', lambda r: True), ('Liquidity ≥ 10k USD', lambda r:r['liq']>=10000),
+        ('Slippage ≤ 4%', lambda r:r['slip']<=4), ('Both filters', lambda r:r['liq']>=10000 and r['slip']<=4),
+        ('Smaller position', lambda r: True),
+        ('Volume pace ≥ 2×', lambda r: None if r['accel'] is None else r['accel']>=2),
+        ('More buyers', lambda r: None if r['growth'] is None else r['growth']>0),
         ('Zakupy ≥ 60%', lambda r: None if r['pressure'] is None else r['pressure']>=.6),
-        ('Płynność ≥ 20 tys. USD', lambda r:r['liq']>=20000),
-        ('Pozycja < 1% płynności', lambda r:r['size']<.01*r['liq'])]
+        ('Liquidity ≥ 20k USD', lambda r:r['liq']>=20000),
+        ('Position < 1% of liquidity', lambda r:r['size']<.01*r['liq'])]
     results = []
     for i,(name, test) in enumerate(checks):
         curve, kept, omitted, comparable, reference = [0], [], [], [], [0]
@@ -116,14 +116,14 @@ def variants(rows):
 
 def buckets(rows):
     groups = []
-    for field,title,cuts in [('liq','Płynność USD',[5000,10000,20000]),('age','Wiek w min',[5,30,120]),('vol','Wolumen 5 min USD',[1000,10000,50000])]:
+    for field,title,cuts in [('liq','Liquidity USD',[5000,10000,20000]),('age','Age in min',[5,30,120]),('vol','Wolumen 5 min USD',[1000,10000,50000])]:
         by = defaultdict(list)
         for r in rows:
             v = r[field]
             k = -1 if v is None or (field=='age' and v>=1e8) else sum(v>=a for a in cuts)
             by[k].append(r)
         for k in sorted(by):
-            label = 'Brak danych' if k<0 else ('< '+str(cuts[0]) if not k else
+            label = 'No data' if k<0 else ('< '+str(cuts[0]) if not k else
                     ('≥ '+str(cuts[-1]) if k==len(cuts) else f'{cuts[k-1]} – < {cuts[k]}'))
             data=by[k]
             groups.append([title,label,len(data),sum(r['usd']>0 for r in data),mean(r['ret'] for r in data),sum(r['usd'] for r in data)])

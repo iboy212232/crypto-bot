@@ -1,4 +1,4 @@
-"""Pauza kopiowania i ponawianie skopiowanych sprzedaży. Bez sieci."""
+"""Copy pause and retrying copied sales. No network."""
 import tempfile
 import time
 import unittest
@@ -56,7 +56,7 @@ class CopyExitTests(unittest.TestCase):
     def test_partial_sell_keeps_its_size_and_runs_once(self):
         self.send(ct.EVENT_BUY, "buy")
         self.quotes_ok = False
-        self.send(ct.EVENT_REDUCE, "half")              # 10 z 20 tokenów portfela
+        self.send(ct.EVENT_REDUCE, "half")              # 10 of 20 wallet tokens
         self.quotes_ok = True
         self.engine.copy_retry_exits()
         self.engine.copy_retry_exits()
@@ -74,7 +74,7 @@ class CopyExitTests(unittest.TestCase):
         self.assertEqual(self.qty(), 10**7)
 
     def test_pause_and_emergency_stop_buys_but_not_sells(self):
-        self.send(ct.EVENT_BUY, "buy")                  # brak wpisu o stanie = działa
+        self.send(ct.EVENT_BUY, "buy")                  # no state entry = works
         self.assertEqual(self.qty(), 10**7)
         for status in ("PAUSED", "EMERGENCY"):
             ct.set_copy_module_status(status, db_path=self.db)
@@ -95,7 +95,7 @@ class CopyExitTests(unittest.TestCase):
             ct.record_copy_signal(make_signal(event_id=f"s{i}", signal_id=f"s{i}", ts=ts), db_path=self.db)
         ct.prune_copy_history(30 * 86400, self.db, batch_size=1, now=now + 31 * 86400)
         self.assertEqual([d["event_id"] for d in ct.list_copy_decisions(db_path=self.db)], ["open"])
-        self.assertEqual(len(ct.list_copy_signals(db_path=self.db)), 2)       # uczy się z nich meme_wallets.py
+        self.assertEqual(len(ct.list_copy_signals(db_path=self.db)), 2)       # learns from them meme_wallets.py
 
     def test_consensus_counts_only_the_window(self):
         now = time.time()

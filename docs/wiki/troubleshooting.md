@@ -13,7 +13,7 @@ The bot's log output is currently in Polish; the English meaning is in the secon
 | `PAMIĘĆ blokuje` | memory blocks: a similar setup produced losses |
 | `[SIZING-REDUCE]` / `[SIZING-REJECT]` | position reduced or rejected |
 | `[GAP]` | exit worse than the stop level |
-| `[czas] etap: N s` | a loop stage took at least a second |
+| `[time] stage: N s` | a loop stage took at least a second |
 | `[WATCHDOG]` | no progress for 180 s, with the thread stack next to it |
 | `Timeout (` | one loop iteration takes over 15 min, dump of all threads |
 | `429` | provider rate limit |

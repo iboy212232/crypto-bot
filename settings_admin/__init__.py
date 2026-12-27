@@ -1,8 +1,8 @@
-"""Ustawienia panelu: typowany schemat, wersje i historia zmian (Faza 1).
+"""Dashboard settings: a typed schema, versions and change history (Phase 1).
 
-Tylko klucze ze SCHEMA da się zapisać. Sekretów i twardych limitów ryzyka tu nie ma
-celowo: trafiają do ``.env``/kodu, a nie do tabeli edytowalnej z panelu. Wartości
-zapisane tutaj NIE zmieniają jeszcze działania bota (Faza 2 podłącza resolver).
+Only keys from SCHEMA can be saved. Secrets and hard risk limits are not here
+deliberately: they go to ``.env``/code, and not to a table editable from the dashboard. The values
+saved here do NOT yet change the bot behaviour (Phase 2 connects the resolver).
 """
 
 import os
@@ -13,9 +13,9 @@ from pathlib import Path
 
 from ml.ml_base.ledger_schema import default_ledger_path
 
-# restart: bot czyta .env przy starcie, więc każda zmiana wymaga restartu (Faza 1).
-# default: wartość bota, gdy ani panel, ani .env jej nie ustawia (musi zgadzać się z dex_bot/
-# ai_advisor; pilnuje tego test). Panel ją tylko pokazuje, nic jej nie zapisuje.
+# restart: the bot reads .env at startup, so every change requires a restart (Phase 1).
+# default: the bot value when neither the dashboard nor .env sets it (must match dex_bot/
+# ai_advisor; a test guards this). The dashboard only shows it, it writes nothing.
 SCHEMA = {
     "TRADE_RETENTION_DAYS": dict(type=int, min=0, max=36500, restart=True, default="0"),
     "MAX_POSITION_USD": dict(type=float, min=0, max=100_000, restart=True, default="0"),
@@ -23,23 +23,23 @@ SCHEMA = {
     "MIN_LIQ": dict(type=float, min=0, max=1e9, restart=True, default="15000"),
     "SCAN_SEC": dict(type=float, min=1, max=3600, restart=True, default="150"),
     "MAX_RISK_MULT": dict(type=float, min=0.1, max=10, restart=True, default="2.0"),
-    # skąd bot bierze kandydatów (lista po przecinku, min. jedno); pumpportal_* domyślnie wyłączone
+    # where the bot gets candidates (comma-separated list, at least one); pumpportal_* disabled by default
     "SCAN_SOURCES": dict(type=str, restart=True, default="geckoterminal,gmgn,dexscreener_boosts",
                          regex=r"(wallets|gmgn|geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token)"
                                r"(,(wallets|gmgn|geckoterminal|dexscreener_boosts|pumpportal_migration|pumpportal_new_token))*"),
-    # przełączniki z tabelki „Inteligencja strategii”; bot czyta je co kilka sekund. "none" = żadna wyłączona.
+    # toggles from the table „Strategy intelligence”; the bot reads them every few seconds. "none" = none disabled.
     "PAPER_ADAPTIVE_MODE": dict(type=str, choices=("true", "false"), restart=False, default="true"),
     "PAPER_DISABLED_ARMS": dict(type=str, restart=False, regex=r"[a-z0-9_]+(,[a-z0-9_]+)*"),
-    # flagi "danger" z RugCheck, których bot ma nie traktować jako powodu odrzucenia; puste = blokują wszystkie
+    # "danger" flags from RugCheck, which the bot should not treat as a reason for rejection; empty = block all
     "RUGCHECK_IGNORE": dict(type=str, restart=True, default="",
                             regex=r"|(top10|single_holder|high_ownership|lp_unlocked|low_liquidity|creator_history|symbol_mismatch|missing_metadata)(,(top10|single_holder|high_ownership|lp_unlocked|low_liquidity|creator_history|symbol_mismatch|missing_metadata))*"),
     "AI_MODE": dict(type=str, choices=("off", "shadow", "veto", "helper"), restart=True,
                     default="off"),
-    # ntfy: czytane na bieżąco przez settings_admin.notify, bez restartu. Token i adres serwera
-    # (NTFY_TOKEN, NTFY_URL) są tylko w środowisku: zmieniony z panelu adres wysłałby token obcemu hostowi.
+    # ntfy: read live by settings_admin.notify, without a restart. The token and server address
+    # (NTFY_TOKEN, NTFY_URL) exist only in the environment: an address changed from the dashboard would send the token to a foreign host.
     "NTFY_ENABLED": dict(type=str, choices=("off", "on"), restart=False, default="off"),
     "NTFY_TOPIC": dict(type=str, regex=r"[A-Za-z0-9_-]{1,64}", restart=False),
-    # zdarzenia wyciszone z panelu (lista po przecinku); puste = wszystkie wysyłane
+    # events muted from the dashboard (comma-separated list); empty = all sent
     "NTFY_MUTE": dict(type=str, regex=r"[a-z_,]{0,200}", restart=False),
     "NTFY_QUIET": dict(type=str, regex=r"|([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d",
                        restart=False),
@@ -47,7 +47,7 @@ SCHEMA = {
 
 
 class SettingsError(ValueError):
-    """Odrzucona zmiana; nic nie zapisano."""
+    """Rejected change; nothing was written."""
 
 
 def settings_path():
@@ -69,25 +69,25 @@ def _connect(path=None):
 
 
 def validate(key, raw):
-    """Zwraca wartość w postaci tekstowej albo zgłasza SettingsError z podpowiedzią."""
+    """Returns the value as text or raises SettingsError with a hint."""
     spec = SCHEMA.get(key)
     if spec is None:
-        raise SettingsError(f"{key}: nieznane ustawienie (sekrety i limity ryzyka nie są edytowalne)")
+        raise SettingsError(f"{key}: unknown setting (secrets and risk limits are not editable)")
     if spec["type"] is str:
         if "regex" in spec:
             if not isinstance(raw, str) or not re.fullmatch(spec["regex"], raw):
-                raise SettingsError(f"{key}: zły format")
+                raise SettingsError(f"{key}: bad format")
         elif raw not in spec["choices"]:
             raise SettingsError(f"{key}: dozwolone {', '.join(spec['choices'])}")
         return raw
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        raise SettingsError(f"{key}: musi być liczbą") from None
+        raise SettingsError(f"{key}: must be a number") from None
     if value != value or not spec["min"] <= value <= spec["max"]:
-        raise SettingsError(f"{key}: zakres {spec['min']}..{spec['max']}")
+        raise SettingsError(f"{key}: range {spec['min']}..{spec['max']}")
     if spec["type"] is int and (not value.is_integer() or isinstance(raw, bool)):
-        raise SettingsError(f"{key}: wymagana liczba całkowita")
+        raise SettingsError(f"{key}: an integer is required")
     return f"{value:g}"
 
 
@@ -110,9 +110,9 @@ def spec_info(key):
 
 
 def update(changes, actor, path=None):
-    """Atomowo zapisuje wszystkie zmiany albo żadnej. Zwraca klucze wymagające restartu."""
+    """Atomically writes all changes or none. Returns the keys that need a restart."""
     if not isinstance(changes, dict) or not changes:
-        raise SettingsError("brak zmian")
+        raise SettingsError("no changes")
     con = _connect(path)
     try:
         try:
@@ -146,7 +146,7 @@ def update(changes, actor, path=None):
 
 
 def clear(key, actor, path=None):
-    """Usuwa zapisane nadpisanie, żeby znów obowiązywało środowisko (.env/compose)."""
+    """Removes a saved override so that the environment (.env/compose) applies again."""
     con = _connect(path)
     try:
         row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -162,31 +162,31 @@ CONFIG_CONFIRM = "RESET CONFIG"
 
 
 def reset_config(apply=False, confirm="", actor="owner", path=None):
-    """Kasuje wszystkie zapisane nadpisania (znów .env/compose/domyślne bota).
+    """Deletes all saved overrides (.env/compose/bot defaults apply again).
 
-    Nie dotyka .env, sekretów ani LIVE_MODE (nie ma ich w SCHEMA). Poprzednie wartości
-    zostają w settings_history, więc to jest też ścieżka odzysku.
+    Does not touch .env, secrets or LIVE_MODE (they are not in SCHEMA). The previous values
+    stay in settings_history, so this is also the recovery path.
     """
     keys = sorted(k for k, v in get_all(path).items() if "value" in v)
     out = dict(applied=False, would_clear=keys, confirm_phrase=CONFIG_CONFIRM)
     if not apply:
         return out
     if confirm != CONFIG_CONFIRM:
-        raise ValueError(f"wpisz dokładnie: {CONFIG_CONFIRM}")
+        raise ValueError(f"type exactly: {CONFIG_CONFIRM}")
     for key in keys:
         clear(key, actor, path)
     return dict(out, applied=True)
 
 
 def apply_to_environ(path=None):
-    """Zapisane ustawienia wygrywają z .env i compose (dla kluczy ze SCHEMA).
+    """Saved settings win over .env and compose (for keys from SCHEMA).
 
-    Wołane raz, przed odczytem stałych bota. Uszkodzona baza ustawień nie może
-    zatrzymać bota: wtedy zostają wartości z środowiska.
+    Called once, before the bot constants are read. A damaged settings database must not
+    stop the bot: then the environment values stay.
     """
     try:
         if not Path(path or settings_path()).is_file():
-            return {}               # brak pliku = brak nadpisań; nie tworzymy go przy starcie
+            return {}               # no file = no overrides; we do not create it at startup
         values = export(path)
     except Exception:
         return {}
@@ -206,5 +206,5 @@ def history(limit=100, path=None):
 
 
 def export(path=None):
-    """Tylko zapisane wartości; sekretów w schemacie nie ma, więc nie ma ich i tu."""
+    """Only saved values; there are no secrets in the schema, so there are none here either."""
     return {k: v["value"] for k, v in get_all(path).items() if "value" in v}

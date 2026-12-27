@@ -1,46 +1,46 @@
 """
-Wykonanie transakcji przez Jupiter Swap API V2 (Meta-Aggregator: /order + /execute).
-Używane przez dex_bot.py.
+Transaction execution through the Jupiter Swap API V2 (Meta-Aggregator: /order + /execute).
+Used by dex_bot.py.
 
-Przepływ (wg dokumentacji developers.jup.ag):
-  GET  /swap/v2/order    - wycena; z parametrem taker zwraca też gotową transakcję do podpisu
-  POST /swap/v2/execute  - wysyłasz podpisaną transakcję + requestId, Jupiter ją wysyła i potwierdza
-Nie potrzeba własnego RPC do wysyłania (RPC służy tylko do odczytu sald).
-Slippage dobiera Jupiter (RTSE), chyba że ustawisz ORDER_SLIPPAGE_BPS.
+Flow (per developers.jup.ag documentation):
+  GET  /swap/v2/order    - quote; with the taker parameter it also returns a ready transaction to sign
+  POST /swap/v2/execute  - you send the signed transaction + requestId, Jupiter sends it and confirms
+You do not need your own RPC for sending (RPC is used only to read balances).
+Slippage is chosen by Jupiter (RTSE) unless you set ORDER_SLIPPAGE_BPS.
 
-Tryby (LIVE_MODE w dex_bot.py): quote (wyceny bez transakcji, bez portfela) | live
+Modes (LIVE_MODE in dex_bot.py): quote (quotes without transactions, without a wallet) | live
 
-Zmienne środowiskowe:
-  JUPITER_API_KEY      klucz z Jupiter Portal (bez klucza 0.5 zapytania/s, darmowy 1/s)
-  SOLANA_KEYPAIR_PATH  plik JSON z solana-keygen  ALBO  WALLET_PRIVATE_KEY (base58)
-  SOLANA_RPC           tylko odczyt sald; publiczny wystarczy, własny jest stabilniejszy
-  JUPITER_RPS          limit zapytań do /order (domyślnie 1.0 z kluczem, 0.5 bez)
-  ORDER_SLIPPAGE_BPS   puste = automatyczny RTSE; liczba = sztywny slippage
-  PRIORITY_FEE_LAMPORTS  puste = dobiera Jupiter; liczba = górny limit priority fee na transakcję
-  ROUNDTRIP_MIN        min. zwrot z natychmiastowego kup+sprzedaj (anty-honeypot)
+Environment variables:
+  JUPITER_API_KEY      key from the Jupiter Portal (without a key 0.5 requests/s, free 1/s)
+  SOLANA_KEYPAIR_PATH  JSON file from solana-keygen  OR  WALLET_PRIVATE_KEY (base58)
+  SOLANA_RPC           balance reads only; a public one is enough, your own is more stable
+  JUPITER_RPS          request limit for /order (default 1.0 with a key, 0.5 without)
+  ORDER_SLIPPAGE_BPS   empty = automatic RTSE; a number = fixed slippage
+  PRIORITY_FEE_LAMPORTS  empty = Jupiter picks; a number = upper limit of the priority fee per transaction
+  ROUNDTRIP_MIN        min. return from an immediate buy+sell (anti-honeypot)
 
-Używaj OSOBNEGO portfela z małą kwotą. Klucza nie wpisuj w kod.
+Use a SEPARATE wallet with a small amount. Do not put the key in the code.
 """
 
 
-# Spis treści (sekcje):
-# 1. Konfiguracja i zmienne środowiskowe
-# 2. Klasa Jupiter: wyceny, swap, potwierdzenia
-# 3. Odczyt sald i RPC (sol_balance, token_balance, slot)
+# Table of contents (sections):
+# 1. Configuration and environment variables
+# 2. The Jupiter class: quotes, swap, confirmations
+# 3. Reading balances and RPC (sol_balance, token_balance, slot)
 import os, json, base64, time, random, stat, logging
 import requests
 
 try:
     from dotenv import load_dotenv
     load_dotenv()
-except ImportError:  # python-dotenv nie jest wymagany, .env można też exportować w shellu
+except ImportError:  # python-dotenv is not required, .env can also be exported in the shell
     pass
 
 try:
     from solders.keypair import Keypair
     from solders.message import to_bytes_versioned
     from solders.transaction import VersionedTransaction
-except ImportError:  # Android: brak solders; potrzebny tylko do LIVE (podpisywanie)
+except ImportError:  # Android: no solders; needed only for LIVE (signing)
     Keypair = to_bytes_versioned = VersionedTransaction = None
 
 import live_gate
@@ -61,17 +61,17 @@ MAX_RETRIES = int(os.getenv("JUPITER_RETRIES", "3"))
 MAX_POSITIVE_SLIPPAGE_BPS = int(os.getenv("MAX_EXIT_SLIPPAGE_BPS", "1500"))
 
 
-# Poniżej LIVE_MIN_EXIT_SOL (0.005 SOL): literówka nie może zjeść rezerwy na sprzedaż.
+# Below LIVE_MIN_EXIT_SOL (0.005 SOL): a typo must not eat the sell reserve.
 MAX_PRIORITY_FEE_LAMPORTS = 4_000_000
 
 
 def _priority_fee(raw):
-    """Limit priority fee w lamportach; None = dobiera Jupiter."""
+    """Priority fee limit in lamports; None = Jupiter picks."""
     raw = (raw or "").strip()
     if not raw:
         return None
     if not (raw.isascii() and raw.isdigit()) or not 0 < int(raw) <= MAX_PRIORITY_FEE_LAMPORTS:
-        log.error("PRIORITY_FEE_LAMPORTS musi być liczbą całkowitą 1-%d; opłatę dobiera Jupiter",
+        log.error("PRIORITY_FEE_LAMPORTS must be an integer 1-%d; the fee is chosen by Jupiter",
                   MAX_PRIORITY_FEE_LAMPORTS)
         return None
     return int(raw)
@@ -81,22 +81,22 @@ PRIORITY_FEE_LAMPORTS = _priority_fee(os.getenv("PRIORITY_FEE_LAMPORTS"))
 
 
 class JupiterError(RuntimeError):
-    """Błąd Jupitera/RPC. Nigdy nie zawiera klucza ani podpisu.
+    """A Jupiter/RPC error. It never contains the key or the signature.
 
-    ``outcome`` mówi, co wiadomo o transakcji. Domyślnie "unknown": mogła dojść.
+    ``outcome`` says what is known about the transaction. Default "unknown": it may have landed.
     """
 
     outcome = "unknown"
 
 
 class JupiterNotSent(JupiterError):
-    """Błąd przed jakimkolwiek wysłaniem: transakcja na pewno nie powstała w sieci."""
+    """An error before anything was sent: the transaction certainly did not exist on the network."""
 
     outcome = "not_sent"
 
 
 class JupiterTxFailed(JupiterError):
-    """Łańcuch potwierdził (confirmed/finalized), że transakcja się nie powiodła."""
+    """The chain confirmed (confirmed/finalized) that the transaction failed."""
 
     outcome = "onchain_failed"
 
@@ -107,24 +107,24 @@ def load_keypair():
         try:
             mode = stat.S_IMODE(os.stat(path).st_mode)
         except OSError as e:
-            raise JupiterError(f"nie mogę odczytać pliku klucza: {e}")
+            raise JupiterError(f"I cannot read the key file: {e}")
         if mode & 0o077:
-            log.warning("Plik %s ma uprawnienia %o - ustaw chmod 600", path, mode)
+            log.warning("File %s has permissions %o - set chmod 600", path, mode)
         try:
             with open(path, encoding="utf-8") as fh:
                 raw = json.load(fh)
         except (OSError, ValueError) as e:
-            raise JupiterError(f"nie mogę sparsować pliku klucza: {e}")
+            raise JupiterError(f"I cannot parse the key file: {e}")
         if not isinstance(raw, list) or len(raw) != 64:
-            raise JupiterError("plik klucza musi być tablicą 64 bajtów (format solana-keygen)")
+            raise JupiterError("the key file must be a 64-byte array (solana-keygen format)")
         return Keypair.from_bytes(bytes(raw))
     b58 = os.getenv("WALLET_PRIVATE_KEY", "").strip()
     if not b58:
-        raise JupiterError("brak SOLANA_KEYPAIR_PATH lub WALLET_PRIVATE_KEY")
+        raise JupiterError("no SOLANA_KEYPAIR_PATH or WALLET_PRIVATE_KEY")
     try:
         return Keypair.from_base58_string(b58)
     except Exception as e:
-        raise JupiterError(f"WALLET_PRIVATE_KEY nie jest poprawnym base58: {e}")
+        raise JupiterError(f"WALLET_PRIVATE_KEY is not valid base58: {e}")
 
 
 def _pct(v):
@@ -148,7 +148,7 @@ class Jupiter:
         self._reset_at = 0.0
         self._cache = {}
 
-    # --- pomocnicze
+    # --- helpers
     def _throttle(self):
         wait = max(self._last + 1.0 / RPS - time.time(), self._reset_at - time.time())
         if wait > 0:
@@ -159,7 +159,7 @@ class Jupiter:
         reset = resp.headers.get("x-ratelimit-reset")
         if reset:
             try:
-                # reset to moment zwolnienia jednego slotu w oknie 60 s
+                # reset is the moment one slot frees up in the 60 s window
                 self._reset_at = min(time.time() + 30.0, float(reset) + 0.05)
             except ValueError:
                 pass
@@ -191,28 +191,28 @@ class Jupiter:
                 try:
                     return r.json()
                 except ValueError:
-                    raise JupiterError(f"{path}: odpowiedź nie jest JSON")
+                    raise JupiterError(f"{path}: the response is not JSON")
             if r.status_code == 401:
-                raise JupiterError("JUPITER_API_KEY odrzucony (401) - sprawdź klucz")
+                raise JupiterError("JUPITER_API_KEY rejected (401) - check the key")
             if r.status_code == 429 or 500 <= r.status_code < 600:
                 last = f"{r.status_code} {r.text[:200]}"
                 if attempt + 1 < tries:
                     time.sleep(self._retry_delay(r, attempt))
                     continue
             raise JupiterError(f"{path} {r.status_code}: {r.text[:300]}")
-        raise JupiterError(f"{path}: nie udało się po {tries} próbach ({last})")
+        raise JupiterError(f"{path}: failed after {tries} attempts ({last})")
 
-    # --- Jupiter V2: wycena / transakcja
+    # --- Jupiter V2: quote / transaction
     def order(self, inp, out, amount, taker=None, slippage_bps=None):
         amount = int(amount)
         if amount <= 0:
-            raise JupiterError("amount musi być > 0")
+            raise JupiterError("amount must be > 0")
         if inp == out:
             raise JupiterError("inputMint == outputMint")
         params = {"inputMint": inp, "outputMint": out, "amount": str(amount)}
         if taker:
             params["taker"] = taker
-            if PRIORITY_FEE_LAMPORTS:  # same wyceny (bez taker) zostają bez zmian
+            if PRIORITY_FEE_LAMPORTS:  # plain quotes (without taker) stay unchanged
                 params["priorityFeeLamports"] = str(PRIORITY_FEE_LAMPORTS)
                 params["broadcastFeeType"] = "maxCap"
         slip = slippage_bps if slippage_bps is not None else ORDER_SLIPPAGE_BPS
@@ -221,11 +221,11 @@ class Jupiter:
         o = self._request("GET", "/order", params=params)
         for k, v in (("inputMint", inp), ("outputMint", out)):
             if o.get(k) and o[k] != v:
-                raise JupiterError(f"/order zwrócił inny {k} niż zamówiono")
+                raise JupiterError(f"/order returned a different {k} than ordered")
         try:
             o["_in"], o["_out"] = int(o["inAmount"]), int(o["outAmount"])
         except (KeyError, TypeError, ValueError):
-            raise JupiterError(f"/order: brak inAmount/outAmount ({str(o)[:200]})")
+            raise JupiterError(f"/order: no inAmount/outAmount ({str(o)[:200]})")
         o["_fee_bps"] = int(o.get("feeBps") or 0)
         o["_router"] = o.get("router") or "?"
         # V2 priceImpact is already in percentage points; priceImpactPct is a
@@ -234,7 +234,7 @@ class Jupiter:
         return o
 
     def quote(self, inp, out, amount, slippage_bps=None):
-        """Wycena bez podpisu: ile dokładnie wyjdzie i jakim routerem."""
+        """A quote without a signature: exactly how much comes out and through which router."""
         o = self.order(inp, out, amount, slippage_bps=slippage_bps)
         return dict(in_amount=o["_in"], out_amount=o["_out"], router=o["_router"],
                     fee_bps=o["_fee_bps"], impact_pct=o["_impact"],
@@ -242,9 +242,9 @@ class Jupiter:
                     out_per_in=(o["_out"] / o["_in"] if o["_in"] else 0.0))
 
     def check_entry(self, mint, sol_amount):
-        """Anty-honeypot na prawdziwych wycenach: czy da się kupić i od razu sprzedać
-        i ile się traci (opłaty Jupitera, w tym 50 bps dla tokenów młodszych niż 24h).
-        Wyceny bez taker nie zużywają transakcji ani portfela."""
+        """Anti-honeypot on real quotes: whether it is possible to buy and immediately sell
+        and how much is lost (Jupiter fees, including 50 bps for tokens younger than 24h).
+        Quotes without a taker consume neither a transaction nor the wallet."""
         lamports = int(sol_amount * 1e9)
         key = (mint, lamports)
         c = self._cache.get(key)
@@ -253,7 +253,7 @@ class Jupiter:
         try:
             buy = self.quote(SOL, mint, lamports)
             if buy["out_amount"] <= 0:
-                raise JupiterError("wycena kupna = 0")
+                raise JupiterError("buy quote = 0")
             back = self.quote(mint, SOL, buy["out_amount"])
             rt = back["out_amount"] / lamports
             impact = buy["impact_pct"]
@@ -273,7 +273,7 @@ class Jupiter:
             if rt < ROUNDTRIP_MIN:
                 reason = f"round-trip {rt:.1%} < {ROUNDTRIP_MIN:.0%}"
             elif impact is None:
-                reason = "brak price impact w wycenie Jupitera"
+                reason = "no price impact in the Jupiter quote"
             elif not impact_ok:
                 reason = (
                     f"Jupiter price impact {impact_pct:.1f}% "
@@ -285,21 +285,21 @@ class Jupiter:
                        router=buy["router"], fee_bps=buy["fee_bps"], impact=buy["impact_pct"],
                        reason=reason)
         except Exception as e:
-            res = dict(ok=False, round_trip=0.0, retryable=True, reason=f"brak trasy kup/sprzedaj: {e}")
-        # nieudaną wycenę trzymamy krótko, żeby chwilowa awaria nie blokowała tokena
+            res = dict(ok=False, round_trip=0.0, retryable=True, reason=f"no buy/sell route: {e}")
+        # a failed quote is kept short, so that a transient failure does not block the token
         self._cache[key] = (time.time() if res["ok"] else time.time() - CHECK_TTL + 30, res)
         return res
 
     def _sign(self, tx):
-        """Częściowy podpis: przy JupiterZ drugi podpis (market makera) dodaje /execute."""
+        """A partial signature: with JupiterZ the second signature (the market maker) is added by /execute."""
         msg = tx.message
         n = msg.header.num_required_signatures
         if n < 1 or n > len(tx.signatures):
-            raise JupiterError("transakcja ma niepoprawną liczbę podpisów")
+            raise JupiterError("the transaction has an invalid number of signatures")
         me = self.kp.pubkey()
         keys = list(msg.account_keys)[:n]
         if me not in keys:
-            raise JupiterError("mój portfel nie jest podpisującym tej transakcji, odrzucam")
+            raise JupiterError("my wallet is not a signer of this transaction, rejecting")
         sigs = list(tx.signatures)
         sigs[keys.index(me)] = self.kp.sign_message(to_bytes_versioned(msg))
         return VersionedTransaction.populate(msg, sigs)
@@ -311,8 +311,8 @@ class Jupiter:
                 res = self._rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
                 vals = (res or {}).get("value") or []
                 st = vals[0] if vals else None
-                # Błąd widziany tylko jako "processed" może zniknąć z forkiem,
-                # więc rozstrzygamy dopiero po confirmed/finalized.
+                # An error seen only as "processed" may disappear with the fork,
+                # so we decide only after confirmed/finalized.
                 if st and st.get("confirmationStatus") in ("confirmed", "finalized"):
                     if st.get("err"):
                         raise JupiterTxFailed(f"tx failed on-chain: {st['err']}")
@@ -325,24 +325,24 @@ class Jupiter:
         return False
 
     def swap(self, inp, out, amount, slippage_bps=None):
-        # Ostatnia zapora: żadne kupno (SOL na wejściu), niezależnie od wywołującego.
-        # Sprzedaż (token -> SOL) przechodzi.
+        # The last safeguard: no buy (SOL on entry), regardless of the caller.
+        # Sell (token -> SOL) passes.
         if inp == SOL and not live_gate.live_entries_allowed():
             raise JupiterNotSent(live_gate.BLOCK_REASON)
         if not self.kp:
-            raise JupiterNotSent("brak portfela (tryb quote)")
+            raise JupiterNotSent("no wallet (quote mode)")
         started = time.perf_counter()
-        # Do tego miejsca włącznie nic nie trafia do sieci: każdy błąd to "not_sent".
+        # Up to and including this point nothing reaches the network: every error is "not_sent".
         try:
             o = self.order(inp, out, amount, taker=self.pub, slippage_bps=slippage_bps)
             tx_b64 = o.get("transaction")
             if not tx_b64:
-                raise JupiterNotSent(f"/order nie zbudował transakcji [{o['_router']}] "
+                raise JupiterNotSent(f"/order did not build a transaction [{o['_router']}] "
                                      f"kod {o.get('errorCode')}: {o.get('errorMessage')}")
             try:
                 tx = VersionedTransaction.from_bytes(base64.b64decode(tx_b64))
             except Exception as e:
-                raise JupiterNotSent(f"nie mogę zdekodować transakcji: {e}")
+                raise JupiterNotSent(f"I cannot decode the transaction: {e}")
             signed = self._sign(tx)
             signed_b64 = base64.b64encode(bytes(signed)).decode()
         except JupiterNotSent:
@@ -351,20 +351,20 @@ class Jupiter:
             raise JupiterNotSent(str(e)) from e
         rid = o.get("requestId")
 
-        # --- ścieżka standardowa /execute ---
+        # --- the standard /execute path ---
         if not rid:
-            raise JupiterNotSent(f"/order nie zwrócił requestId [{o['_router']}]")
-        # /execute ma własny bucket limitów i liczy się czas życia kwotingu -
-        # nie dodajemy tu throttle, żeby nie postarzać transakcji.
-        # retries=1: ponowienie po timeoucie/5xx mogłoby wysłać transakcję drugi raz.
+            raise JupiterNotSent(f"/order did not return a requestId [{o['_router']}]")
+        # /execute has its own limit bucket and the quote lifetime counts -
+        # we add no throttle here, so as not to age the transaction.
+        # retries=1: a retry after a timeout/5xx could send the transaction a second time.
         if inp == SOL and not live_gate.live_entries_allowed():
-            raise JupiterNotSent("Zakupy LIVE zatrzymane podczas wyceny")
+            raise JupiterNotSent("LIVE buys stopped during quoting")
         e = self._request("POST", "/execute", throttle=False, retries=1, json={
             "signedTransaction": signed_b64,
             "requestId": rid,
         })
         if e.get("status") != "Success" or int(e.get("code") or 0) != 0:
-            raise JupiterError(f"/execute kod {e.get('code')}: "
+            raise JupiterError(f"/execute code {e.get('code')}: "
                               f"{e.get('error') or e.get('status')} (sig {e.get('signature')})")
         actual_in, actual_out = int(e["totalInputAmount"]), int(e["totalOutputAmount"])
         quote_out = int(o["_out"])
@@ -380,28 +380,28 @@ class Jupiter:
                     output_delta_pct=round((actual_out / quote_out - 1) * 100, 4)
                     if quote_out else None)
 
-    # --- Wygodne wrappery używane przez dex_bot.py (LIVE).
-    # Nie dodają podpisywania ani nowego mechanizmu kluczy: wywołują wyłącznie
-    # istniejący ``swap`` po uprzedniej autoryzacji ryzyka w Engine.
+    # --- Convenient wrappers used by dex_bot.py (LIVE).
+    # They add no signing and no new key mechanism: they call only
+    # existing ``swap`` after prior risk authorisation in the Engine.
     def buy_sol(self, mint, sol_amount, slippage_bps=None):
-        """Kup token za dokładną kwotę SOL (lamporty z raw units)."""
+        """Buy a token for an exact SOL amount (lamports from raw units)."""
         try:
             lamports = int(float(sol_amount) * 1e9)
         except (TypeError, ValueError):
-            raise JupiterNotSent("sol_amount nie jest liczbą")
+            raise JupiterNotSent("sol_amount is not a number")
         if lamports <= 0:
-            raise JupiterNotSent("sol_amount musi być > 0")
+            raise JupiterNotSent("sol_amount must be > 0")
         return self.swap(SOL, mint, lamports, slippage_bps=slippage_bps)
 
     def sell_all(self, mint, amount=None, slippage_bps=None):
-        """Sprzedaj ``amount`` tokena (domyślnie całe saldo); brak salda = jawny błąd."""
+        """Sell ``amount`` of the token (default the whole balance); no balance = an explicit error."""
         if amount is None:
             amount = self.token_balance(mint)
         if amount <= 0:
-            raise JupiterNotSent(f"brak salda {mint} do sprzedaży")
+            raise JupiterNotSent(f"no balance {mint} to sell")
         return self.swap(mint, SOL, int(amount), slippage_bps=slippage_bps)
 
-    # --- RPC (tylko odczyt)
+    # --- RPC (read-only)
     def _rpc(self, method, params):
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         last = ""
@@ -415,7 +415,7 @@ class Jupiter:
                         continue
                 j = r.json()
                 if "error" in j:
-                    raise JupiterError(f"RPC {method}: dostawca zwrócił błąd")
+                    raise JupiterError(f"RPC {method}: the provider returned an error")
                 return j["result"]
             except requests.RequestException as e:
                 last = type(e).__name__
@@ -423,17 +423,17 @@ class Jupiter:
                     time.sleep(min(10.0, 0.5 * 2 ** attempt))
                     continue
             except ValueError:
-                raise JupiterError(f"RPC {method}: odpowiedź nie jest JSON") from None
-        raise JupiterError(f"RPC {method}: nie udało się po {MAX_RETRIES} próbach ({last})")
+                raise JupiterError(f"RPC {method}: the response is not JSON") from None
+        raise JupiterError(f"RPC {method}: failed after {MAX_RETRIES} attempts ({last})")
 
     def sol_balance(self):
-        """Saldo SOL w lamportach. Zwraca 0 jeśli brakuje adresu."""
+        """SOL balance in lamports. Returns 0 if the address is missing."""
         if not self.pub:
             return 0
         return self._rpc("getBalance", [self.pub, {"commitment": "confirmed"}])["value"]
 
     def token_balance(self, mint):
-        """Saldo danego mint w jednostkach raw (SPL i Token-2022)."""
+        """The balance of a given mint in raw units (SPL and Token-2022)."""
         r = self._rpc("getTokenAccountsByOwner", [self.pub, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}])
         total = 0
         for a in r["value"]:

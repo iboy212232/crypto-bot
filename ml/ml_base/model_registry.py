@@ -4,7 +4,7 @@ Advisory only.  ML never authorizes trades.  Promotion is atomic and
 requires explicit gates; rollback restores the previous champion exactly.
 """
 
-# Spis treści:
+# Table of contents:
 # - register_model
 # - get_model
 # - list_models

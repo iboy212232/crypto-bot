@@ -101,7 +101,7 @@ class ObserverSourceOrderTests(unittest.TestCase):
             obs = ro.RejectionObserver(db_path=":memory:")
             self.assertEqual(obs._fetch_price("m", "pool1")[:2], (0.5, 12345.0))
             obs._fetch_price("m", "pool1")
-        self.assertEqual(get.call_count, 1)  # druga odpowiedź z cache
+        self.assertEqual(get.call_count, 1)  # a second response from the cache
         self.assertIn("dexscreener", get.call_args[0][0])
 
     def test_gecko_fallback_and_backoff_after_429(self):
@@ -115,6 +115,6 @@ class ObserverSourceOrderTests(unittest.TestCase):
         with mock.patch.object(ro.requests, "get", return_value=self._resp(429)) as get:
             obs = ro.RejectionObserver(db_path=":memory:")
             obs._fetch_price("m", "pa")
-            obs._fetch_price("m", "pb")  # GT w backoffie, DS pusty -> bez kolejnych zapytań GT
+            obs._fetch_price("m", "pb")  # GT in backoff, DS empty -> without further GT queries
             urls = [c[0][0] for c in get.call_args_list]
         self.assertEqual(sum("geckoterminal" in u for u in urls), 1)

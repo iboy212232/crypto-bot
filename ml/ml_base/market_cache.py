@@ -1,8 +1,8 @@
-"""Wspólny cache TTL z łączeniem równoległych zapytań i licznikami (etap E2).
+"""A shared TTL cache with merging of parallel queries and counters (stage E2).
 
-Cel: kilka modułów pytających o ten sam pool/mint w krótkim czasie robi jedno
-zapytanie HTTP zamiast kilku. Moduł nie zna żadnego API, więc można go
-testować offline (zegar jest wstrzykiwany).
+Goal: several modules asking about the same pool/mint in a short time make one
+HTTP request instead of several. The module knows no API, so it can be
+test offline (the clock is injected).
 """
 import threading
 import time
@@ -20,9 +20,9 @@ class TTLCache:
 
     def get_or_fetch(self, key: Any, ttl_sec: float, fetch: Callable[[], Any],
                      cache_none: bool = False) -> Any:
-        """Zwróć wartość z cache albo wywołaj fetch() (jeden naraz na klucz).
+        """Return the value from the cache or call fetch() (one at a time per key).
 
-        None (błąd źródła) nie jest cache'owane, chyba że cache_none=True.
+        None (a source error) is not cached'ed, unless the cache_none=True.
         """
         while True:
             with self._lock:
@@ -45,7 +45,7 @@ class TTLCache:
                     entry = self._data.get(key)
                     if entry and entry[0] > float(self._now()):
                         return entry[1]
-                return None   # właściciel zawiódł; nie powtarzamy zapytania w pętli
+                return None   # the owner failed; we do not repeat the query in a loop
             self.stats["miss"] += 1
             value: Optional[Any] = None
             try:
@@ -71,7 +71,7 @@ class TTLCache:
 
 
 class SourceBackoff:
-    """Pauza źródła po 429/błędzie: dopóki trwa, wołający pomija to źródło."""
+    """Source pause after a 429/error: while it lasts, callers skip this source."""
 
     def __init__(self, now: Callable[[], float] = time.time) -> None:
         self._now = now

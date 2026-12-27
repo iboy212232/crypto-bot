@@ -19,7 +19,7 @@ def execute(action):
         tmp.replace(SOURCE)
         return {"ok": True, "source": action}
     if action not in ("start", "stop", "status"):
-        return {"ok": False, "msg": "Nieznana akcja"}
+        return {"ok": False, "msg": "Unknown action"}
     if action != "status":
         subprocess.run(["docker", action, "cryptobot-gecko"], check=True, timeout=20)
     state = subprocess.check_output(
@@ -32,7 +32,7 @@ def execute(action):
         result["source"] = SOURCE.read_text().strip() if SOURCE.exists() else "auto"
         return result
     if (action == "start" and state != "running") or (action == "stop" and state != "exited"):
-        return {"ok": False, "msg": "Nie potwierdzono zmiany stanu pobieracza"}
+        return {"ok": False, "msg": "The change of the fetcher state was not confirmed"}
     return {"ok": True, "collector": state}
 
 
@@ -42,7 +42,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             result = execute(self.rfile.readline(16).decode("ascii").strip())
         except (ValueError, OSError, subprocess.SubprocessError):
-            result = {"ok": False, "msg": "Sprawdź usługę cryptobot-gecko"}
+            result = {"ok": False, "msg": "Check the cryptobot-gecko service"}
         self.wfile.write(json.dumps(result).encode() + b"\n")
 
 

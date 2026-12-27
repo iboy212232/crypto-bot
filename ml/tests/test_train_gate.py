@@ -1,4 +1,4 @@
-"""Bramka treningu: model przechodzi tylko przy realnej przewadze nad medianą."""
+"""The training gate: the model passes only with a real edge over the median."""
 
 import tempfile
 import unittest
@@ -9,7 +9,7 @@ try:
     import numpy as np
     import pandas as pd
     import sklearn  # noqa: F401
-except ImportError:  # obraz produkcyjny nie ma zależności ML
+except ImportError:  # the production image has no ML dependencies
     np = pd = None
 
 from ml.ml_base import train as T
@@ -17,7 +17,7 @@ from ml.ml_base.schema import CATEGORICAL_COLUMNS, FEATURE_COLUMNS
 
 ML_DEPS = np is not None
 requires_estimator = unittest.skipUnless(
-    find_spec("sklearn") and find_spec("joblib"), "wymaga scikit-learn i joblib (ml/requirements-ml.txt)"
+    find_spec("sklearn") and find_spec("joblib"), "requires scikit-learn and joblib (ml/requirements-ml.txt)"
 )
 
 
@@ -36,7 +36,7 @@ def frame(n_mints=80, per_mint=4, signal=True, seed=0):
     return pd.DataFrame(rows)
 
 
-@unittest.skipUnless(ML_DEPS, "wymaga numpy i pandas (requirements-ml.txt)")
+@unittest.skipUnless(ML_DEPS, "requires numpy and pandas (requirements-ml.txt)")
 class TrainGateTests(unittest.TestCase):
     def run_train(self, data):
         directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

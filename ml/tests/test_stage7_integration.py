@@ -109,9 +109,9 @@ class Stage7IntegrationTests(unittest.TestCase):
     def test_rejection_provider_vs_risk_distinction(self):
         db = self._db()
         record_rejection("m", "p", "src", "safety", "PROVIDER_UNAVAILABLE",
-                         "GMGN: brak danych", "gmgn", {}, db_path=db)
+                         "GMGN: no data", "gmgn", {}, db_path=db)
         record_rejection("m2", "p2", "src", "safety", "RISK_FLAG",
-                         "flagi ryzyka", "gmgn", {}, db_path=db)
+                         "risk flags", "gmgn", {}, db_path=db)
         s = rejections_summary(db_path=db)
         self.assertEqual(s["by_code"].get("PROVIDER_UNAVAILABLE"), 1)
         self.assertEqual(s["by_code"].get("RISK_FLAG"), 1)

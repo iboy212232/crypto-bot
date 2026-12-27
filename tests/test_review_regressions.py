@@ -1,4 +1,4 @@
-"""Regresje odtworzone bez sieci na tymczasowych danych."""
+"""Regressions reproduced without a network on temporary data."""
 import io
 import json
 import sqlite3
