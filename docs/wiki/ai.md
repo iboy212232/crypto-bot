@@ -1,31 +1,31 @@
-# Doradca AI
+# AI advisor
 
 [← wiki](README.md)
 
-Opcjonalny. Działa z każdym endpointem zgodnym z OpenAI `/chat/completions`. Nie dotyka portfela.
+Optional. Works with any endpoint compatible with OpenAI `/chat/completions`. It never touches the wallet.
 
-| `AI_MODE` | Działanie |
+| `AI_MODE` | Behaviour |
 |---|---|
-| `off` | domyślnie |
-| `shadow` | pyta model, gdy ramię chce wejść, i tylko zapisuje werdykt |
-| `veto` | model może zablokować wejście LIVE i powiększyć pozycję przy pewnym „allow” |
-| `helper` | tylko odpowiada na pytania w panelu |
+| `off` | default |
+| `shadow` | asks the model when an arm wants to enter, and only records the verdict |
+| `veto` | the model can block a LIVE entry and enlarge a position on a confident "allow" |
+| `helper` | only answers questions in the dashboard |
 
-Ustawienia: `AI_ADVISOR_URL`, `AI_ADVISOR_KEY`, `AI_ADVISOR_MODEL`, `AI_TIMEOUT` (20 s),
-`AI_FAIL_MODE` (`open` = brak werdyktu wpuszcza, `closed` = blokuje),
+Settings: `AI_ADVISOR_URL`, `AI_ADVISOR_KEY`, `AI_ADVISOR_MODEL`, `AI_TIMEOUT` (20 s),
+`AI_FAIL_MODE` (`open` = a missing verdict lets the entry through, `closed` = blocks it),
 `AI_MAX_INPUT_CHARS` (6000).
 
-Model dostaje tylko metryki rynku i nazwę tokena (oczyszczoną ze znaków sterujących, do 40
-znaków), oznaczone jako niezaufane dane.
+The model gets only market metrics and the token name (stripped of control characters, up to 40
+characters), marked as untrusted data.
 
-## Test shadow
+## The shadow test
 
-Pytanie: czy wejścia, które model chciał odrzucić, wypadają gorzej od reszty?
+Question: do entries the model wanted to reject perform worse than the rest?
 
-1. Ustaw `AI_MODE=shadow` i dane endpointu.
-2. Werdykty trafiają do `ai_verdicts.jsonl`.
-3. Raport (potrzebuje co najmniej 30 transakcji w każdej grupie):
+1. Set `AI_MODE=shadow` and the endpoint details.
+2. Verdicts go to `ai_verdicts.jsonl`.
+3. The report (needs at least 30 trades in each group):
    `docker compose exec webui python tools/ai_shadow_report.py`
 
-`ai_asks.jsonl` liczy, ile zapytań bot by wysłał, także przy `AI_MODE=off`. Warto to sprawdzić
-przed wyborem dostawcy, bo darmowe plany mają niskie limity dzienne.
+`ai_asks.jsonl` counts how many queries the bot would have sent, also with `AI_MODE=off`. Check it
+before choosing a provider, because free plans have low daily limits.

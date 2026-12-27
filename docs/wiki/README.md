@@ -1,17 +1,17 @@
-# Wiki cryptobota
+# Crypto Bot wiki
 
-| Strona | Kiedy czytać |
+| Page | When to read |
 |---|---|
-| [Uruchomienie i administracja](uruchomienie.md) | instalacja, aktualizacja, dane, kopie, testy |
-| [Jak działa bot](jak-dziala.md) | filtry, strategie, wyjścia, rozmiar pozycji, pamięć |
-| [Konfiguracja](konfiguracja.md) | które ustawienie wygrywa i co robi |
-| [Panel WWW](panel.md) | widoki, logowanie, wykres, powiadomienia |
-| [Rozwiązywanie problemów](problemy.md) | logi, zawieszenia, typowe błędy |
-| [LIVE](live.md) | prawdziwe pieniądze: blokada, etapy, limity |
-| [Doradca AI](ai.md) | tryby i test „shadow” |
-| [Kod](kod.md) | który plik za co odpowiada |
-| [Słownik](slownik.md) | pojęcia dla początkujących |
+| [Running and administration](running.md) | install, update, data, backups, tests |
+| [How the bot works](how-it-works.md) | filters, strategies, exits, position size, memory |
+| [Configuration](configuration.md) | which setting wins and what it does |
+| [Web dashboard](dashboard.md) | views, login, charts, notifications |
+| [Troubleshooting](troubleshooting.md) | logs, hangs, common errors |
+| [LIVE](live.md) | real money: lock, stages, limits |
+| [AI advisor](ai.md) | modes and the "shadow" test |
+| [Code](code.md) | which file does what |
+| [Glossary](glossary.md) | terms for beginners |
 
-Osobne dokumenty: [analityka i on-chain](../ANALYTICS.md), [pakiet ML](../../ml/README.md),
-[schemat CSV](../PAPER_TRADES_CSV_SCHEMA.md), [Docker i bazy danych](../DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
-Pozostałe pliki w `docs/` to historyczne plany i raporty, nie opis obecnego stanu.
+Separate documents: [analytics and on-chain](../ANALYTICS.md), [ML package](../../ml/README.md),
+[CSV schema](../PAPER_TRADES_CSV_SCHEMA.md), [Docker and databases](../DOCKER_POSTGRES_REDIS_DEPLOYMENT.md).
+The other files in `docs/` are historical plans and reports, not a description of the current state.

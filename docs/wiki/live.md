@@ -1,65 +1,65 @@
-# LIVE — prawdziwe pieniądze
+# LIVE — real money
 
 [← wiki](README.md)
 
-Możesz stracić wszystko, co jest na portfelu bota.
+You can lose everything that is in the bot's wallet.
 
-## Blokada
+## The lock
 
-Nowe wejścia LIVE są **zablokowane w kodzie** (`live_gate.LIVE_ENTRIES_APPROVED = False`). Nie da
-się tego zmienić przez `.env`. `main()` ostrzega też o znanym błędzie automatycznej sprzedaży,
-więc istniejące pozycje trzeba nadzorować ręcznie.
+New LIVE entries are **locked in code** (`live_gate.LIVE_ENTRIES_APPROVED = False`). It cannot be
+changed through `.env`. `main()` also warns about a known automatic-sell bug, so existing positions
+must be supervised by hand.
 
-## Kolejność wdrożenia
+## Rollout order
 
-Pełny opis: [runbook](../LIVE_ROLLOUT_RUNBOOK.md).
+Full description: [runbook](../LIVE_ROLLOUT_RUNBOOK.md).
 
-1. Co najmniej tydzień w `quote`. Raport shadow porównuje papier z prawdziwymi wycenami:
-   `docker compose exec webui python tools/shadow_report.py`. Gdy ponad połowa wycen jest gorsza
-   niż papier, papierowi nie można ufać.
-2. Osobny portfel z małą kwotą, klucz Jupitera i najlepiej własny RPC.
-3. `docker compose exec webui python live_check.py` — popraw wszystko, co czerwone.
-4. `LIVE_MODE=live` (w `docker-compose.yml`), `LIVE_CONFIRM=YES`, `LIVE_STAGE=1`, `LIVE_ARM`.
-5. Dopiero potem świadomie otwórz blokadę w `live_gate.py` i przebuduj obraz.
+1. At least a week in `quote`. The shadow report compares paper with real quotes:
+   `docker compose exec webui python tools/shadow_report.py`. When more than half of the quotes are
+   worse than paper, paper cannot be trusted.
+2. A separate wallet with a small amount, a Jupiter key and preferably your own RPC.
+3. `docker compose exec webui python live_check.py` — fix everything that is red.
+4. `LIVE_MODE=live` (in `docker-compose.yml`), `LIVE_CONFIRM=YES`, `LIVE_STAGE=1`, `LIVE_ARM`.
+5. Only then, deliberately, open the lock in `live_gate.py` and rebuild the image.
 
-## Etapy
+## Stages
 
-`LIVE_STAGE` włącza drabinę limitów w SOL (etap 1: 0.02 na pozycję, 1 otwarta, strata 0.05).
-`.env` może limity tylko zaostrzyć. Po 20 czystych transakcjach bot proponuje awans, a Ty
-potwierdzasz go w panelu. Przekroczony limit albo nieudana sprzedaż cofa o etap.
+`LIVE_STAGE` enables a ladder of limits in SOL (stage 1: 0.02 per position, 1 open, loss 0.05).
+`.env` can only tighten the limits. After 20 clean trades the bot proposes a promotion, and you
+confirm it in the dashboard. An exceeded limit or a failed sell moves you back a stage.
 
-## Limity
+## Limits
 
-| Zmienna | Domyślnie | Co robi |
+| Variable | Default | What it does |
 |---|---|---|
-| `TRADE_SOL` | 0.05 | rozmiar pozycji |
-| `LIVE_MAX_OPEN` | 2 | otwartych pozycji |
-| `MAX_LIVE_LOSS_SOL` | 0.15 | łączna strata netto |
-| `MAX_DAILY_LOSS_SOL` | 0.10 | strata dzienna (zeruje się o północy) |
-| `MAX_LIVE_DRAWDOWN_SOL` | 0.10 | spadek od szczytu |
-| `MAX_POS_LOSS_SOL` | 0.05 | strata jednej pozycji |
-| `HARD_LIMIT_CLOSE_ALL` | true | przy limicie zamknij wszystko |
-| `LIVE_MIN_SOL` | 0.02 | bufor na opłaty |
-| `MAX_EXIT_SLIPPAGE_BPS` | 1500 | sufit poślizgu przy ponawianiu sprzedaży |
-| `ORDER_SLIPPAGE_BPS` | puste | puste = automatyczny |
-| `PRIORITY_FEE_LAMPORTS` | puste | górny limit priority fee na transakcję (maks. 4000000 = 0.004 SOL); puste = dobiera Jupiter |
+| `TRADE_SOL` | 0.05 | position size |
+| `LIVE_MAX_OPEN` | 2 | open positions |
+| `MAX_LIVE_LOSS_SOL` | 0.15 | total net loss |
+| `MAX_DAILY_LOSS_SOL` | 0.10 | daily loss (resets at midnight) |
+| `MAX_LIVE_DRAWDOWN_SOL` | 0.10 | drawdown from the peak |
+| `MAX_POS_LOSS_SOL` | 0.05 | loss of a single position |
+| `HARD_LIMIT_CLOSE_ALL` | true | close everything when a limit is hit |
+| `LIVE_MIN_SOL` | 0.02 | fee buffer |
+| `MAX_EXIT_SLIPPAGE_BPS` | 1500 | slippage ceiling when retrying a sell |
+| `ORDER_SLIPPAGE_BPS` | empty | empty = automatic |
+| `PRIORITY_FEE_LAMPORTS` | empty | upper limit of the priority fee per transaction (max 4000000 = 0.004 SOL); empty = Jupiter chooses |
 
-Portfel: `SOLANA_KEYPAIR_PATH` (plik JSON, `chmod 600`) albo `WALLET_PRIVATE_KEY`.
+Wallet: `SOLANA_KEYPAIR_PATH` (a JSON file, `chmod 600`) or `WALLET_PRIVATE_KEY`.
 
-## Wyjścia LIVE
+## LIVE exits
 
-Co 5 s na wycenie Jupitera: czas, zawalenie płynności, stop, trailing, target, twardy stop kwotowy.
-Halt blokuje tylko nowe wejścia; otwarte pozycje są dalej pilnowane.
+Every 5 s on the Jupiter quote: time, liquidity collapse, stop, trailing, target, hard amount stop.
+A halt blocks only new entries; open positions are still watched.
 
-## Zasady, których nie wolno łamać
+## Rules that must not be broken
 
-- Po błędzie kupna bot nie ponawia transakcji (mogła dojść), tylko sprawdza saldo.
-- `POST /execute` nigdy nie jest ponawiany.
-- Sprzedawane są tylko tokeny kupione przez bota.
-- Papier i LIVE nie mieszają się.
+- After a buy error the bot does not retry the transaction (it may have landed); it checks the balance.
+- `POST /execute` is never retried.
+- Only tokens bought by the bot are sold.
+- Paper and LIVE never mix.
 
-## Reset kill switcha
+## Resetting the kill switch
 
-Liczniki `live_net`, `live_peak`, `day_loss`, `halted`, `halt_reasons` siedzą w `dex_state.json`
-i przetrwają restart. Po analizie strat zatrzymaj bota, zrób kopię pliku i wyzeruj je (`0`,
-`false`, `[]`). Nie usuwaj reszty pliku.
+The counters `live_net`, `live_peak`, `day_loss`, `halted`, `halt_reasons` live in `dex_state.json`
+and survive a restart. After analysing the losses, stop the bot, back up the file and zero them
+(`0`, `false`, `[]`). Do not delete the rest of the file.

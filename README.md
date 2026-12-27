@@ -1,89 +1,84 @@
-# cryptobot
+# Crypto Bot
 
-Bot edukacyjny do memecoinów na Solanie. Skanuje nowe pule, odsiewa podejrzane tokeny i testuje
-cztery strategie **na papierze**, a potem raportuje, która faktycznie zarabia.
+An educational memecoin bot for Solana. It scans new pools, filters out suspicious tokens and
+tests four strategies **on paper**, then reports which of them actually makes money.
 
-> **To nie jest maszyna do zarabiania.** Memecoiny potrafią stracić całą wartość w kilka minut,
-> a żaden filtr nie chroni kapitału. Domyślny tryb `quote` nie wydaje prawdziwych pieniędzy;
-> nowe wejścia LIVE są dodatkowo zablokowane w kodzie.
+> **This is not a money machine.** Memecoins can lose all their value within minutes,
+> and no filter protects your capital. The default `quote` mode spends no real money;
+> new LIVE entries are additionally blocked in code.
 
-## Start
+## Quick start
 
-Potrzebujesz tylko Dockera z Compose v2. Bez portfela i kluczy API.
+All you need is Docker with Compose v2. No wallet and no API keys required.
 
 ```bash
-git clone <adres-repozytorium> cryptobot
-cd cryptobot
-cp .env.example .env      # opcjonalnie: GUI_AUTH_TOKEN i klucze API
+git clone <repository-url> crypto-bot
+cd crypto-bot
+cp .env.example .env      # optional: GUI_AUTH_TOKEN and API keys
 docker compose up -d --build
 ```
 
-Panel: <http://127.0.0.1:8765>. Bot startuje razem z nim, a jego logi są w widoku „Logi”.
+Dashboard: <http://127.0.0.1:8765>. The bot starts together with it and its logs are in the "Logs" view.
 
 ```bash
-docker compose down       # stop; dane zostają na dysku
+docker compose down       # stop; data stays on disk
 ```
 
-Dane trafiają do `/DATA/AppData/cryptobot/` (inny układ dysków: sekcja `volumes:`
-w `docker-compose.yml`).
+Data is stored in `/DATA/AppData/cryptobot/` (for a different disk layout, edit the `volumes:`
+section in `docker-compose.yml`).
 
-## Jak to działa
+## How it works
 
 ```text
-nowe pule → filtry (płynność, wiek, sprzedaże) → bezpieczeństwo (mint, RugCheck, Jupiter)
-          → 4 strategie → wyjście (stop / target / trailing / czas / płynność) → raport i pamięć
+new pools → filters (liquidity, age, sells) → safety (mint, RugCheck, Jupiter)
+          → 4 strategies → exit (stop / target / trailing / time / liquidity) → report and memory
 ```
 
-Do tego panel WWW, powiadomienia ntfy, papierowy copy trading, opcjonalny doradca AI i analityka ML.
+It also ships with a web dashboard, ntfy notifications, paper copy trading, an optional AI advisor
+and ML analytics.
 
-## Dokumentacja
+## Documentation
 
-Wszystko szczegółowo: **[wiki](docs/wiki/README.md)**
+Full details: **[wiki](docs/wiki/README.md)**
 
-- [Jak działa bot](docs/wiki/jak-dziala.md)
-- [Konfiguracja](docs/wiki/konfiguracja.md)
-- [Uruchomienie i administracja](docs/wiki/uruchomienie.md)
-- [Rozwiązywanie problemów](docs/wiki/problemy.md)
-- [LIVE (prawdziwe pieniądze)](docs/wiki/live.md)
+- [How the bot works](docs/wiki/how-it-works.md)
+- [Configuration](docs/wiki/configuration.md)
+- [Running and administration](docs/wiki/running.md)
+- [Troubleshooting](docs/wiki/troubleshooting.md)
+- [LIVE (real money)](docs/wiki/live.md)
 
-## Bezpieczeństwo
+## Security
 
-- Nie wystawiaj panelu do internetu. Tymczasowo każdy w LAN/Tailscale może nim sterować bez hasła;
-  ustaw `GUI_AUTH_TOKEN`, aby to zablokować.
-- Nie commituj `.env` ani pliku portfela.
-- Wyniki z papieru nie przenoszą się automatycznie na LIVE.
+- Do not expose the dashboard to the internet. By default anyone on your LAN/VPN can control it
+  without a password; set `GUI_AUTH_TOKEN` to lock it down.
+- Never commit `.env` or a wallet file.
+- Paper results do not automatically carry over to LIVE.
 
-## GMGN w trybie odczytu
+## GMGN in read-only mode
 
-W kreatorze WWW lub na Androidzie w sekcji **Klucze API** domyślnie działa
-współdzielone demo. Aby użyć własnego dostępu, wpisz **klucz API** z
-[GMGN](https://gmgn.ai/ai) i zapisz. Puste pole zachowuje poprzednią wartość.
-Przełącznik powrotu do demo usuwa własny klucz z aktywnego pliku.
-Kopie zapasowe konfiguracji mogą zawierać wcześniejsze wartości.
-Nie wpisuj seeda ani klucza portfela. Używaj zaufanego połączenia z panelem.
+In the web wizard, or on Android under **API keys**, a shared demo key is used by default.
+To use your own access, enter your **API key** from [GMGN](https://gmgn.ai/ai) and save.
+An empty field keeps the previous value. The switch back to demo removes your own key from the active file.
+Configuration backups may contain earlier values.
+Never enter a seed phrase or wallet key. Use a trusted connection to the dashboard.
 
-W pliku `.env` ustaw `GMGN_API_KEY` lub pozostaw pusty dla demo.
-`GMGN_ENABLED=false` wyłącza połączenia z GMGN. Po ręcznej edycji
-zrestartuj odpowiedni proces. Kreator `python tools/setup.py` pozwala
-też wpisać własny klucz lub znak `-`, aby wrócić do demo.
+In `.env`, set `GMGN_API_KEY`, or leave it empty for the demo. `GMGN_ENABLED=false` disables
+GMGN connections. After editing by hand, restart the relevant process. The
+`python tools/setup.py` wizard also lets you enter your own key, or `-` to go back to the demo.
 
-Wykresy minutowe z adresem tokena korzystają z GMGN i mają zapasowe źródło
-GeckoTerminal. Opcjonalne źródło skanera `gmgn` w `SCAN_SOURCES`
-pobiera trendy 1h. DexScreener dostarcza metryki par do standardowych filtrów.
-Domyślny zestaw źródeł skanu pozostaje bez zmian. Dane GMGN są dostępne
-także dla analizy tokenów ML i [pobieracza historii](ml/GECKO_HISTORY.md).
-Każda instalacja ma własną konfigurację.
+Minute charts for a token address use GMGN with GeckoTerminal as a fallback source. The optional
+`gmgn` scanner source in `SCAN_SOURCES` fetches 1h trends. DexScreener supplies pair metrics for the
+standard filters. The default set of scan sources is unchanged. GMGN data is also available to ML
+token analysis and to the [history fetcher](ml/GECKO_HISTORY.md). Every installation has its own configuration.
 
+## Micro AI in the web UI
 
-## Mikro AI w WebUI
+Open the **Micro AI** tab or the `/#micro` address. The panel shows chronological test results,
+sell scenarios up to 60 s, wallet history, pairs and the candle queue status. The model scores the
+behaviour of an observed wallet. It does not forecast returns and does not place orders.
 
-Otwórz zakładkę **Mikro AI** lub adres `/#micro`. Panel pokazuje wyniki testu
-chronologicznego, scenariusze sprzedaży do 60 s, historię portfeli, pary oraz
-stan kolejki świec. Model ocenia zachowanie obserwowanego portfela. Nie daje
-prognozy zwrotu i nie wysyła zleceń.
-
-Na komputerze analitycznym, z własnym zaufanym modelem i zainstalowanymi
-zależnościami ML, przygotuj raport w katalogu ignorowanym przez Git.
+On an analytics machine, with your own trusted model and the ML dependencies installed, prepare the
+report in a Git-ignored directory.
 
 ```bash
 python -m ml.wallet_history ml/data/wallets/history.sqlite3 --train
@@ -91,25 +86,20 @@ python -m ml.wallet_pairs
 python -m ml.micro_export
 ```
 
-Eksporter sprawdza każdą predykcję testową. Do WebUI przekaż wyłącznie
-`ml/data/wallets/analysis/panel.json` w katalogu `MICRO_AI_DIR`.
-Kontener może otrzymać ten katalog i plik SQLite kolektora
-(`MICRO_AI_CANDLES`) jako wolumeny tylko do odczytu. Plik JSON zawiera adresy
-portfeli. Ogranicz dostęp do panelu. Aktualizacja raportu następuje po ponownym
-eksporcie, a licznik świec czyta bazę na bieżąco.
+The exporter checks every test prediction. Pass only `ml/data/wallets/analysis/panel.json`
+to the web UI, in the `MICRO_AI_DIR` directory. The container can receive that directory and the
+collector's SQLite file (`MICRO_AI_CANDLES`) as read-only volumes. The JSON file contains wallet
+addresses, so restrict access to the dashboard. The report updates after a new export, and the
+candle counter reads the database live.
 
-### Trwały panel Mikro AI na serwerze
-WebUI korzysta z istniejącego wolumenu /app/data. Umieść eksport w
-/DATA/AppData/cryptobot/data/micro/panel.json i pozostaw MICRO_AI_DIR nieustawione.
-Przy aktualizacji buduj obraz z main, zachowaj wolumen danych i używaj podstawowego
-compose.yaml bez starego overlay.yml. Raport wymienia się niezależnie od obrazu.
-Na hoście użytkownik agent uruchamia cryptobot-candles.service przez systemd --user
-(z włączonym linger). W ~/cryptobot-candles/gui umieść candle_control.py i micro_ai.py.
-Katalog micro należy do agent, UID 10001 ma prawo przejścia i odczytu raportu.
-Usługa udostępnia control.sock do statusu i start/stop wyłącznie cryptobot-gecko.
-Po zmianie usługi skopiuj pliki i wykonaj systemctl --user daemon-reload oraz
-systemctl --user restart cryptobot-candles. WebUI wymaga zaufanej sieci lub autoryzacji.
+### Persistent Micro AI panel on a server
 
-## Licencja
+The web UI uses the existing `/app/data` volume. Put the export in
+`/DATA/AppData/cryptobot/data/micro/panel.json` and leave `MICRO_AI_DIR` unset.
+When updating, build the image from `main`, keep the data volume and use the base
+`compose.yaml` without the old `overlay.yml`. The report is replaced independently of the image.
+The web UI requires a trusted network or authentication.
 
-MITNC-1.1 (MIT + No Capture), zob. [LICENSE](LICENSE).
+## License
+
+MITNC-1.1 (MIT + No Capture), see [LICENSE](LICENSE).

@@ -1,67 +1,64 @@
-# CryptoBot na Androida: start na nowym komputerze
+# Crypto Bot for Android: setup on a new machine
 
-## 1. Co zainstalować
+## 1. What to install
 
-| | Uwagi |
+| | Notes |
 |---|---|
 | Git | |
-| Tailscale | Gitea stoi pod adresem Tailscale (`tailscale-ip`), bez tego klon nie przejdzie |
-| Android Studio | w SDK Manager: Android 15 (API 35), Build-Tools, Platform-Tools |
-| Python 3.10 (64-bit) | z python.org; Chaquopy szuka go przez `py -3.10` |
+| Android Studio | in SDK Manager: Android 15 (API 35), Build-Tools, Platform-Tools |
+| Python 3.10 (64-bit) | from python.org; Chaquopy looks for it via `py -3.10` |
 
-NDK i Rust nie są potrzebne.
+NDK and Rust are not needed.
 
-## 2. Pobranie kodu
+## 2. Get the code
 
-```powershell
-git clone -b android-port http://tailscale-ip:3000/vibecoding/cryptobot.git
+```bash
+git clone <repository-url> crypto-bot
 ```
 
-## 3. Telefon
+## 3. Phone
 
-Android 8 lub nowszy, 64-bit. Ustawienia → Informacje o telefonie → 7 razy w "Numer kompilacji", potem Opcje programisty → **Debugowanie USB**. Po podpięciu kablem zaakceptuj komunikat na telefonie.
+Android 8 or newer, 64-bit. Settings → About phone → tap "Build number" 7 times, then Developer options → **USB debugging**. After connecting the cable, accept the prompt on the phone.
 
-## 4. Build i instalacja
+## 4. Build and install
 
-1. Android Studio → Open → folder `android` (nie katalog główny repo).
-2. Poczekaj na synchronizację Gradle (pierwsza pobiera Gradle, biblioteki i Pythona). Propozycję aktualizacji AGP odrzuć.
-3. Wybierz telefon na górnym pasku i naciśnij Run.
+1. Android Studio → Open → the `android` folder (not the repo root).
+2. Wait for the Gradle sync (the first one downloads Gradle, libraries and Python). Decline the AGP upgrade suggestion.
+3. Pick your phone in the top bar and press Run.
 
-`gradlew` i jego `.jar` nie są w repo. Do builda z terminala uruchom raz zadanie `wrapper` w oknie Gradle.
+`gradlew` and its `.jar` are not in the repo. To build from a terminal, run the `wrapper` task once in the Gradle window.
 
-## 0.1.0-alpha3
+## Tests
 
-- Przy starcie silnik ponownie czyta zmienione ustawienia, również gdy ekran pozycji załadował go przed zapisem. Android odmawia startu w trybie innym niż QUOTE.
-- Import odrzuca m.in. wartości poza zakresem SQLite. Błąd zapisu którejkolwiek kategorii wycofuje transakcję baz danych. Dziennik JSONL jest uzupełniany po zatwierdzeniu. Nagłe przerwanie procesu podczas zatwierdzania w trybie WAL nie gwarantuje spójności między plikami.
-- Testy lokalne: python -m pytest -q tests/test_android_api.py tests/test_android_entry.py tests/test_android_wallet.py tests/test_data_transfer.py
-- Do sprawdzenia na urządzeniu: otwórz zapisane pozycje, zmień kwotę przy zatrzymanym bocie, uruchom go i sprawdź kwotę bazową w logu. Sprawdź również start po zmianie trybu ML.
+Local tests:
 
-### Testy trwałości i ML
+```bash
+python -m pytest -q tests/test_android_api.py tests/test_android_entry.py tests/test_android_wallet.py tests/test_data_transfer.py
+```
 
-W katalogu głównym repozytorium uruchom `python tools/check_android_ml.py`. Na Windows testy trwałości wykonuje Python 3 w Ubuntu pod WSL, na Linuksie lokalny Python 3. Testy używają baz tymczasowych. Wymagają m.in. fork, SIGKILL i RLIMIT_FSIZE.
+### Persistence and ML tests
 
-Zestaw ML działa w środowisku Pythona, z którego uruchomiono skrypt. Zainstaluj w nim zależności projektu, pytest i pakiety z `ml/requirements-ml.txt`. Skrypt sprawdza dostępność bibliotek ML przed uruchomieniem pytest. W samym pytest testy wymagające opcjonalnych bibliotek mogą być pomijane. Wynik pełnej weryfikacji powinien mieć zero pominięć.
+From the repository root run `python tools/check_android_ml.py`. On Windows the persistence tests run under Python 3 in Ubuntu on WSL; on Linux they use the local Python 3. The tests use temporary databases and need, among others, `fork`, `SIGKILL` and `RLIMIT_FSIZE`.
 
-## Stan poprzedniej wersji na 14.12.2026
+The ML suite runs in the Python environment that launched the script. Install the project dependencies, pytest and the packages from `ml/requirements-ml.txt` in it. The script checks that the ML libraries are available before running pytest. Inside pytest, tests that need optional libraries may be skipped; a full verification should report zero skips.
 
-- Buduje się i działa na KM1070 (Android 10, arm64). Tylko tryb papier.
-- Są ekrany z makiet: Start, transakcje i wykresy, portfel demo i podgląd adresów, kreator, konfiguracja, klucze, doradca AI, samouczek, eksport, import, model ML.
-- Bot działa w procesie apki (osobny proces blokuje DuraSpeed na MediaTek; Stop zamyka proces i otwiera ekran na nowo).
-- Eksport i import robi `data_transfer.py` (zip z sumami, bez `.env` i kluczy). Panel webowy jeszcze go nie używa.
-- Nie ma: limitu danych 200 MB i retencji 30 dni, powiadomień o zdarzeniach, przełącznika "trenuj ML tylko przy ładowaniu".
-- Nie sprawdzone: noc ze zgaszonym ekranem, inne urządzenia.
+## Status
 
-## Co sprawdzić po pierwszym uruchomieniu
+- Builds and runs on Android 10, arm64. Paper mode only (the engine refuses to start in any mode other than QUOTE).
+- Screens: Start, trades and charts, demo wallet and address preview, wizard, configuration, keys, AI advisor, tutorial, export, import, ML model.
+- The bot runs inside the app process (a separate process is killed by DuraSpeed on MediaTek devices; Stop ends the process and reopens the screen).
+- Export and import are handled by `data_transfer.py` (a zip with checksums, without `.env` and keys). Import rejects out-of-range SQLite values, and a write error in any category rolls back the database transaction. The JSONL journal is completed after commit; an abrupt process kill during a WAL commit does not guarantee consistency between files.
+- Not implemented: a 200 MB data limit and 30-day retention, event notifications, a "train ML only while charging" switch.
+- Not verified: an overnight run with the screen off, other devices.
 
-- W logu: linia `ML: numpy ...`, potem `Start dex_bot (QUOTE` i kolejne skany.
-- Stop z apki i z powiadomienia; po zatrzymaniu ekran pokazuje "Bot zatrzymany".
-- Noc ze zgaszonym ekranem (najpierw włącz "Praca w tle bez oszczędzania baterii").
+## What to check after the first run
 
-## Dokumenty
+- In the log: the line `ML: numpy ...`, then `Start dex_bot (QUOTE` and subsequent scans.
+- Stop from the app and from the notification; after stopping, the screen shows "Bot stopped".
+- Overnight with the screen off (first enable "Background activity without battery optimisation").
 
-- Projekt: `docs/superpowers/specs/2026-12-14-android-port-design.md`
-- Plan etapu 1: `docs/superpowers/plans/2026-12-14-android-port-m1.md` (dalej: zadanie 3, pierwszy build)
-- Makiety: `docs/design/android/`
+## Documents
 
-## Zasady pracy
-
+- Design: `docs/superpowers/specs/2026-12-14-android-port-design.md`
+- Stage 1 plan: `docs/superpowers/plans/2026-12-14-android-port-m1.md`
+- Mockups: `docs/design/android/`
