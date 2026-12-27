@@ -109,3 +109,7 @@ Katalog micro należy do agent, UID 10001 ma prawo przejścia i odczytu raportu.
 Usługa udostępnia control.sock do statusu i start/stop wyłącznie cryptobot-gecko.
 Po zmianie usługi skopiuj pliki i wykonaj systemctl --user daemon-reload oraz
 systemctl --user restart cryptobot-candles. WebUI wymaga zaufanej sieci lub autoryzacji.
+
+## Licencja
+
+MITNC-1.1 (MIT + No Capture), zob. [LICENSE](LICENSE).
