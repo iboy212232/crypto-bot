@@ -148,5 +148,4 @@ is not installed.
 
 - `ml/README.md` — instructions for the ML package,
 - `ml/INTEGRATION_NOTES.md` — integration notes,
-- `docs/reports/` — reports of stages 1–3 and the audit,
 - `docs/wiki/code.md` — a map of the whole project.

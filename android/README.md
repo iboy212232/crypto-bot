@@ -59,6 +59,3 @@ The ML suite runs in the Python environment that launched the script. Install th
 
 ## Documents
 
-- Design: `docs/superpowers/specs/2026-12-14-android-port-design.md`
-- Stage 1 plan: `docs/superpowers/plans/2026-12-14-android-port-m1.md`
-- Mockups: `docs/design/android/`

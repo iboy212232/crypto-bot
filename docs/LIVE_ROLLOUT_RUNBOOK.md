@@ -1,6 +1,5 @@
 # Live rollout runbook (staged, SOL)
 
-Design: `docs/superpowers/specs/2026-12-03-staged-live-rollout-design.md`.
 Do the steps in order. Do not skip ahead.
 
 ## 1. Shadow week (no wallet, no signing)
