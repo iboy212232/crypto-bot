@@ -41,6 +41,13 @@ class TestHistoricalRetry(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(calls["n"], 3)
 
+    def test_retry_call_honours_retry_after(self):
+        waits = []
+        def func():
+            return (False, 429, None, None, {"Retry-After": "7"})
+        retry_call(func, max_attempts=2, sleep_fn=waits.append)
+        self.assertEqual(waits, [7.0])
+
 
 if __name__ == "__main__":
     unittest.main()

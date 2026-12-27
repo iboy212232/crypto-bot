@@ -39,16 +39,22 @@ def is_transient(status_code, exc=None):
 
 
 def retry_call(func, max_attempts=3, sleep_fn=time.sleep, **kwargs):
-    """Call func(); retry on transient errors. func returns (ok, status_code, result, exc)."""
+    """Call func(); retry on transient errors.
+
+    func returns (ok, status_code, result, exc), optionally with a 5th item: response
+    headers, so a 429's Retry-After is honoured.
+    """
     last = None
     for attempt in range(max_attempts):
-        ok, status, result, exc = func()
+        res = func()
+        ok, status, result, exc = res[:4]
+        headers = res[4] if len(res) > 4 else None
         if ok:
             return ok, status, result, exc
         if not is_transient(status, exc):
             return ok, status, result, exc
         if attempt + 1 < max_attempts:
-            wait = retry_after_seconds({"headers": {}}, attempt) if status == 429 else min(30.0, 0.5 * (2 ** attempt))
+            wait = retry_after_seconds({"headers": headers or {}}, attempt) if status == 429 else min(30.0, 0.5 * (2 ** attempt))
             sleep_fn(wait)
         last = (ok, status, result, exc)
     return last if last is not None else (False, None, None, None)
