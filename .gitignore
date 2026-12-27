@@ -46,3 +46,9 @@ shadow_wallet.sqlite3*
 live_buys.stop
 dex_live_stage.json
 test_output*.txt
+
+# lokalne narzędzia i kopie
+.agents/
+skills-lock.json
+dex_trades.csv.bak*
+.env.bak*
