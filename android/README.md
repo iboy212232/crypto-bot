@@ -57,5 +57,3 @@ The ML suite runs in the Python environment that launched the script. Install th
 - Stop from the app and from the notification; after stopping, the screen shows "Bot stopped".
 - Overnight with the screen off (first enable "Background activity without battery optimisation").
 
-## Documents
-
