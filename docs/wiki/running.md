@@ -42,8 +42,11 @@ Recreating the `webui` container clears the logs shown in the dashboard (they li
 
 ## Data
 
-On the host: `/DATA/AppData/cryptobot/data` (`/app/data` in the container). Change the paths
-in the `volumes:` section of `docker-compose.yml`.
+The stack stores persistent state in Docker volumes: `cryptobot-data`, `cryptobot-db`,
+`cryptobot-models` and `cryptobot-ntfy`. Their names can be changed in `.env` with
+`CRYPTBOT_DATA_VOLUME`, `CRYPTBOT_DB_VOLUME`, `CRYPTBOT_MODELS_VOLUME` and
+`NTFY_DATA_VOLUME`. Container paths remain `/app/data`, `/app/db`, `/app/ml/models` and
+`/var/cache/ntfy`. Back up and migrate existing bind-mounted data before switching to these volumes.
 
 | File | Contents |
 |---|---|
