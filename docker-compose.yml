@@ -6,15 +6,14 @@ services:
       - serve
     restart: unless-stopped
     environment:
-      TZ: Europe/Warsaw
+      TZ: ${TZ:-UTC}
       # the same port in the container and on the host; the bot connects through http://ntfy:7777
       NTFY_LISTEN_HTTP: :7777
-      NTFY_BASE_URL: http://192.168.1.10:7777
+      NTFY_BASE_URL: ${NTFY_BASE_URL:-http://localhost:7777}
       NTFY_BEHIND_PROXY: "false"
       NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
     volumes:
-      # ntfy cache next to the bot data (the old /opt/stacks/ntfy directory was removed)
-      - /DATA/AppData/cryptobot/data/ntfy:/var/cache/ntfy
+      - ntfy-data:/var/cache/ntfy
     ports:
       # Without authentication. LAN by default (phone); NTFY_BIND_ADDRESS=127.0.0.1 narrows it to the host.
       - "${NTFY_BIND_ADDRESS:-0.0.0.0}:7777:7777"
@@ -39,11 +38,12 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      LIVE_MODE: off
+      LIVE_MODE: ${LIVE_MODE:-quote}
+      LIVE_CONFIRM: ${LIVE_CONFIRM:-}
       # Ustaw GUI_AUTH_TOKEN in .env: without it anyone on the LAN/Tailscale controls the dashboard.
       GUI_AUTH_TOKEN: ${GUI_AUTH_TOKEN:-}
       GUI_ALLOWED_HOSTS: ${GUI_ALLOWED_HOSTS:-}
-      TZ: Europe/Warsaw
+      TZ: ${TZ:-UTC}
       NTFY_URL: http://ntfy:7777
       # ML/memory: empty = local SQLite. NEVER point the Market Data database here
       # (ml/ml_base/db.py calls init_schema() on every connect()).
@@ -62,11 +62,20 @@ services:
       GUI_HOST: 0.0.0.0
       GUI_PORT: 8765
     volumes:
-      - /DATA/AppData/cryptobot/data:/app/data
-      - /mnt/storage/cryptobot-db:/app/db
+      - cryptobot-data:/app/data
+      - cryptobot-db:/app/db
       # models trained by the bot survive container recreation
-      - /DATA/AppData/cryptobot/data/models:/app/ml/models
+      - cryptobot-models:/app/ml/models
     ports:
       - "${GUI_BIND_ADDRESS:-0.0.0.0}:8765:8765"
       - 127.0.0.1:8766:8766
-networks: {}
+
+volumes:
+  cryptobot-data:
+    name: ${CRYPTBOT_DATA_VOLUME:-cryptobot-data}
+  cryptobot-db:
+    name: ${CRYPTBOT_DB_VOLUME:-cryptobot-db}
+  cryptobot-models:
+    name: ${CRYPTBOT_MODELS_VOLUME:-cryptobot-models}
+  ntfy-data:
+    name: ${NTFY_DATA_VOLUME:-cryptobot-ntfy}

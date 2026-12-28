@@ -6,16 +6,19 @@ file with Postgres is in the git history (`docker-compose.old.yml`).
 
 ## 1. Where the data is
 
-Everything in a single bind mount `/DATA/AppData/cryptobot/data` → `/app/data`:
+The stack uses Docker volumes: `cryptobot-data` → `/app/data`,
+`cryptobot-db` → `/app/db`, `cryptobot-models` → `/app/ml/models`, and
+`cryptobot-ntfy` → `/var/cache/ntfy`. Set `CRYPTBOT_DATA_VOLUME`, `CRYPTBOT_DB_VOLUME`,
+`CRYPTBOT_MODELS_VOLUME` or `NTFY_DATA_VOLUME` in `.env` to use custom volume names.
+Back up and migrate existing bind-mounted data before switching to these volumes.
 
 | File | What it is |
 |---|---|
-| `/app/db/ml_events.sqlite3` | the ML database (SQLite, ~6.28 GB), a separate volume `/mnt/storage/cryptobot-db`, path from `CRYPTBOT_DB_PATH` |
+| `/app/db/ml_events.sqlite3` | the ML database (SQLite), stored in `cryptobot-db` |
 | `dex_memory.json`, `dex_memory.jsonl` | bot memory and trades |
 | `dex_state.json`, `dex_execution.jsonl` | state and execution |
 | `dex_trades.csv`, `dex_live_trades.csv` | paper and LIVE trades |
-| `models/` | ML models (mount `/app/ml/models`) |
-| `ntfy/` | the ntfy server cache |
+| `/app/ml/models` | ML models |
 
 The bot uses **SQLite**. With an empty `DATABASE_URL` it connects to no Postgres.
 

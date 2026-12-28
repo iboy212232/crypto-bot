@@ -70,8 +70,11 @@ Dashboard: <http://127.0.0.1:8765>. The bot starts together with it and its logs
 docker compose down       # stop; data stays on disk
 ```
 
-Data is stored in `/DATA/AppData/cryptobot/` (for a different disk layout, edit the `volumes:`
-section in `docker-compose.yml`).
+Persistent data uses Docker volumes: `cryptobot-data`, `cryptobot-db`, `cryptobot-models` and
+`cryptobot-ntfy`. Override their names in `.env` with `CRYPTBOT_DATA_VOLUME`,
+`CRYPTBOT_DB_VOLUME`, `CRYPTBOT_MODELS_VOLUME` and `NTFY_DATA_VOLUME`. Set `TZ`,
+`NTFY_BASE_URL`, `GUI_BIND_ADDRESS` and `NTFY_BIND_ADDRESS` when running outside the default
+local setup. Back up and migrate existing bind-mounted data before switching to these volumes.
 
 Without Docker (Python 3.12):
 
@@ -161,8 +164,8 @@ candle counter reads the database live.
 
 #### Persistent Micro AI panel on a server
 
-The web UI uses the existing `/app/data` volume. Put the export in
-`/DATA/AppData/cryptobot/data/micro/panel.json` and leave `MICRO_AI_DIR` unset.
+The web UI uses the `cryptobot-data` volume mounted at `/app/data`. Put the export at
+`/app/data/micro/panel.json` inside the volume and leave `MICRO_AI_DIR` unset.
 When updating, build the image from `main`, keep the data volume and use the base
 `compose.yaml` without the old `overlay.yml`. The report is replaced independently of the image.
 The web UI requires a trusted network or authentication.
